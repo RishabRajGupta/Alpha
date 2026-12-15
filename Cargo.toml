@@ -1,0 +1,21 @@
+# Root workspace: alpha (ADR-0022)
+[workspace]
+resolver = "2"
+members = ["crates/alpha-mls"]
+
+[workspace.metadata.alpha]
+name = "alpha"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.94"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

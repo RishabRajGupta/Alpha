@@ -1,0 +1,69 @@
+# cargo-deny policy for Alpha (v1.0 §5, §20; v1.2 §5).
+# Enforces: no git/libgit2, crates.io only, licence allow-list, advisory checks.
+
+[graph]
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "wasm32-unknown-unknown",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+unused-allowed-license = "allow"
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+]
+confidence-threshold = 0.9
+
+# OpenMLS depends on Cryspen's unmodified hpke-rs crates (file-level MPL-2.0,
+# compatible with Apache-2.0 binaries). Scoped explicitly rather than allowing
+# MPL-2.0 workspace-wide (see ADR-0007 / ADR-0013).
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "hpke-rs"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "hpke-rs-crypto"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "hpke-rs-rust-crypto"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+deny = [
+  # Non-negotiable: Alpha is an independent VCS. No git, no libgit2, ever.
+  { crate = "git2", reason = "Alpha must never use git or libgit2" },
+  { crate = "libgit2-sys", reason = "Alpha must never use git or libgit2" },
+  { crate = "gix", reason = "Alpha must never use git (gitoxide)" },
+  { crate = "gix-features", reason = "Alpha must never use git (gitoxide)" },
+  { crate = "gitoxide", reason = "Alpha must never use git (gitoxide)" },
+  { crate = "git-repository", reason = "Alpha must never use git (gitoxide)" },
+  { crate = "openssl-sys", reason = "TLS is rustls only (v1.0 §5.1)" },
+  { crate = "openssl", reason = "TLS is rustls only (v1.0 §5.1)" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,21 @@
+[package]
+name = "alpha-mls"
+description = "Alpha MLS (RFC 9420) glue over OpenMLS. Core crate: no OS access, wasm32-unknown-unknown compatible."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+openmls = { version = "=0.10.0-rc.3", default-features = false, features = ["js"] }
+openmls_rust_crypto = "=0.7.0-rc.3"
+openmls_basic_credential = "=0.7.0-rc.3"
+openmls_traits = "=0.7.0-rc.3"
+thiserror = "2"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

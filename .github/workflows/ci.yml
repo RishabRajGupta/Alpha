@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: ""
+
+jobs:
+  checks:
+    name: fmt / clippy / test / deny / audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo tools
+        run: cargo install --locked cargo-deny cargo-audit
+      - run: scripts/ci.sh fmt
+      - run: scripts/ci.sh clippy
+      - run: scripts/ci.sh test
+      - run: scripts/ci.sh deny
+      - run: scripts/ci.sh audit
+
+  wasm32:
+    name: wasm32 build + tests (core crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install wasm-bindgen test runner (must match the wasm-bindgen crate version)
+        run: |
+          V=$(cargo metadata --format-version 1 | python3 -c "import json,sys; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='wasm-bindgen'))")
+          cargo install --locked wasm-bindgen-cli --version "$V"
+      - run: scripts/ci.sh wasm
+      - run: scripts/ci.sh wasm-test
+
+  guardrails:
+    name: CI guardrail self-test (seeded defects must fail)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/verify-ci-guardrails.sh
+
+  fuzz:
+    name: fuzz (60 s per target)
+    runs-on: ubuntu-latest
+    # Fuzz targets arrive with P0-4 (CBOR), P0-6 (chunk header), P0-5 (objects).
+    if: ${{ hashFiles('fuzz/Cargo.toml') != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install --locked cargo-fuzz
+      - name: Run every fuzz target for 60 seconds
+        run: |
+          for t in $(cargo +nightly fuzz list); do
+            cargo +nightly fuzz run "$t" -- -max_total_time=60
+          done

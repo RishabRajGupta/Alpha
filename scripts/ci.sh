@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Single source of truth for the Alpha CI gates. The GitHub workflow calls this
+# script, and so do the guardrail self-tests, so what CI runs is what we test.
+#
+# Usage: scripts/ci.sh <fmt|clippy|test|deny|audit|wasm|wasm-test|all>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Core crates (v1.1 E7, ADR-0007). Must stay alloc-only and build for wasm32.
+CORE_CRATES=(alpha-crypto alpha-format alpha-chunker alpha-vcs alpha-refs alpha-proto alpha-mls)
+WASM_TARGET=wasm32-unknown-unknown
+
+wasm_build() {
+  local args=() skipped=()
+  for c in "${CORE_CRATES[@]}"; do
+    if [ -d "crates/$c" ]; then args+=(-p "$c"); else skipped+=("$c"); fi
+  done
+  if [ "${#args[@]}" -eq 0 ]; then echo "no core crates present" >&2; exit 1; fi
+  if [ "${#skipped[@]}" -gt 0 ]; then
+    echo "note: core crates not yet created (phase order): ${skipped[*]}"
+    if [ "${ALPHA_REQUIRE_ALL_CORE:-0}" = "1" ]; then
+      echo "error: ALPHA_REQUIRE_ALL_CORE=1 but crates are missing" >&2
+      exit 1
+    fi
+  fi
+  cargo build --target "$WASM_TARGET" "${args[@]}"
+}
+
+case "${1:-all}" in
+  fmt)       cargo fmt --check ;;
+  clippy)    cargo clippy --all-targets -- -D warnings ;;
+  test)      cargo test --workspace ;;
+  deny)      cargo deny check ;;
+  audit)     cargo audit ;;
+  wasm)      wasm_build ;;
+  wasm-test) cargo test --target "$WASM_TARGET" -p alpha-mls ;;
+  all)
+    "$0" fmt
+    "$0" clippy
+    "$0" test
+    "$0" deny
+    "$0" audit
+    "$0" wasm
+    "$0" wasm-test
+    ;;
+  *) echo "unknown gate: $1" >&2; exit 2 ;;
+esac
