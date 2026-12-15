@@ -26,8 +26,12 @@ fn xof(seed: &str, len: usize) -> Vec<u8> {
 }
 
 fn keys(tag: u8) -> EpochKeys {
-    derive_epoch_keys(SUITE_ID_V1, &EpochSecret::from_bytes([tag; 32]), &[0x50; 16])
-        .expect("derive epoch keys")
+    derive_epoch_keys(
+        SUITE_ID_V1,
+        &EpochSecret::from_bytes([tag; 32]),
+        &[0x50; 16],
+    )
+    .expect("derive epoch keys")
 }
 
 fn chunk_ids(cdc: &FastCdc, k: &EpochKeys, data: &[u8]) -> Vec<[u8; 32]> {
@@ -86,8 +90,16 @@ fn insertion_shifts_cut_points_only_locally() {
     let a = chunk_ids(&cdc, &k, &orig);
     let b = chunk_ids(&cdc, &k, &edited);
     let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let suffix = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
-    assert!(prefix >= 1 && suffix >= 1, "prefix {prefix} suffix {suffix}");
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    assert!(
+        prefix >= 1 && suffix >= 1,
+        "prefix {prefix} suffix {suffix}"
+    );
     assert!(
         a.len() - prefix - suffix <= 2 && b.len() - prefix - suffix <= 2,
         "edit must touch at most 2 chunks (a={}, b={}, prefix={prefix}, suffix={suffix})",
@@ -167,7 +179,13 @@ fn seal_open_roundtrip_and_bucket_selection() {
         Bucket::for_len(MAX_CHUNK_SIZE + 1),
         Err(ChunkError::PlaintextTooLarge(MAX_CHUNK_SIZE + 1))
     );
-    assert!(seal_chunk(&k.dedup_secret, &k.blind_id_key, &vec![0; MAX_CHUNK_SIZE + 1], false).is_err());
+    assert!(seal_chunk(
+        &k.dedup_secret,
+        &k.blind_id_key,
+        &vec![0; MAX_CHUNK_SIZE + 1],
+        false
+    )
+    .is_err());
 }
 
 #[test]
@@ -182,7 +200,10 @@ fn open_rejects_tampering_and_malformed_headers() {
         b[idx] = val;
         b
     };
-    assert_eq!(open_chunk(r, &mutate(0, b'X')).unwrap_err(), ChunkError::BadMagic);
+    assert_eq!(
+        open_chunk(r, &mutate(0, b'X')).unwrap_err(),
+        ChunkError::BadMagic
+    );
     assert_eq!(
         open_chunk(r, &mutate(4, 2)).unwrap_err(),
         ChunkError::UnsupportedMajorVersion(2)
@@ -281,8 +302,14 @@ fn packed_chunk_serves_per_file_refs() {
         length: a.len() as u32,
         ..s.chunk_ref.clone()
     };
-    assert_eq!(open_chunk(&ref_a, &s.stored).unwrap().expose_plaintext(), &a);
-    assert_eq!(open_chunk(&ref_b, &s.stored).unwrap().expose_plaintext(), &b);
+    assert_eq!(
+        open_chunk(&ref_a, &s.stored).unwrap().expose_plaintext(),
+        &a
+    );
+    assert_eq!(
+        open_chunk(&ref_b, &s.stored).unwrap().expose_plaintext(),
+        &b
+    );
 }
 
 #[test]

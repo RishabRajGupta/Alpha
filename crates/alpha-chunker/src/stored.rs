@@ -165,8 +165,8 @@ pub fn seal_chunk(
     packed: bool,
 ) -> Result<SealedChunk, ChunkError> {
     let bucket = Bucket::for_len(plaintext.len())?;
-    let length =
-        u32::try_from(plaintext.len()).map_err(|_| ChunkError::PlaintextTooLarge(plaintext.len()))?;
+    let length = u32::try_from(plaintext.len())
+        .map_err(|_| ChunkError::PlaintextTooLarge(plaintext.len()))?;
 
     let plaintext_hash = blake3_hash(plaintext);
     let content_key = derive_chunk_content_key(dedup, &plaintext_hash);
@@ -217,7 +217,9 @@ pub fn open_chunk(chunk_ref: &ChunkRef, stored: &[u8]) -> Result<Plaintext<Vec<u
 
     let start = usize::try_from(chunk_ref.offset).map_err(|_| ChunkError::ChunkRefOutOfBounds)?;
     let len = usize::try_from(chunk_ref.length).map_err(|_| ChunkError::ChunkRefOutOfBounds)?;
-    let end = start.checked_add(len).ok_or(ChunkError::ChunkRefOutOfBounds)?;
+    let end = start
+        .checked_add(len)
+        .ok_or(ChunkError::ChunkRefOutOfBounds)?;
     if end > header.bucket.size() {
         return Err(ChunkError::ChunkRefOutOfBounds);
     }
