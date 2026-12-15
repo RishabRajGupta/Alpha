@@ -3,6 +3,7 @@
 resolver = "2"
 members = [
   "crates/alpha-crypto",
+  "crates/alpha-format",
   "crates/alpha-mls",
 ]
 

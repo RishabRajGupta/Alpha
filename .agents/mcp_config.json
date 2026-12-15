@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "serena": {
+      "command": "/Users/rishabrajgupta/.local/bin/serena",
+      "args": [
+        "start-mcp-server",
+        "--context", "ide-assistant",
+        "--project", "/Users/rishabrajgupta/Desktop/Files/Programs/Projects/Alpha"
+      ]
+    }
+  }
+}

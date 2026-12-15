@@ -1,0 +1,23 @@
+[package]
+name = "alpha-format"
+description = "Alpha Format v1 canonical CBOR codec, 22 object schemas, ObjectId, and SignedObject envelope. Core crate: #![no_std] + alloc, wasm32-unknown-unknown compatible."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+ciborium = { version = "0.2", default-features = false }
+thiserror = { version = "2", default-features = false }
+unicode-normalization = { version = "0.1", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc", "derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
