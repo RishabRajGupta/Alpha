@@ -95,3 +95,72 @@ pub enum FormatError {
     #[error("ALPHA-E-FORMAT-099: not implemented")]
     NotImplemented,
 }
+
+impl FormatError {
+    /// Numeric `NNN` part of the `ALPHA-E-FORMAT-NNN` code.
+    #[must_use]
+    pub const fn code(&self) -> u16 {
+        match self {
+            Self::MalformedCbor => 1,
+            Self::NonShortestInteger => 2,
+            Self::UnsortedMapKeys => 3,
+            Self::DuplicateMapKey => 4,
+            Self::FloatForbidden => 5,
+            Self::TagForbidden => 6,
+            Self::IndefiniteLength => 7,
+            Self::UnsupportedSimpleValue => 8,
+            Self::TrailingBytes => 9,
+            Self::InvalidUtf8 => 10,
+            Self::NonNfcText => 11,
+            Self::DepthLimitExceeded => 12,
+            Self::ArrayTooLarge(_) => 13,
+            Self::ByteStringTooLarge(_) => 14,
+            Self::UnknownRequiredKey(_) => 15,
+            Self::MissingField(_) => 16,
+            Self::InvalidFieldValue => 17,
+            Self::UnsupportedMajorVersion(_) => 18,
+            Self::InvalidObjectKind(_) => 19,
+            Self::SchemaInvariantViolation => 20,
+            Self::Crypto(_) => 21,
+            Self::NotImplemented => 99,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::format;
+
+    #[test]
+    fn code_matches_display_prefix() {
+        let all = [
+            FormatError::MalformedCbor,
+            FormatError::NonShortestInteger,
+            FormatError::UnsortedMapKeys,
+            FormatError::DuplicateMapKey,
+            FormatError::FloatForbidden,
+            FormatError::TagForbidden,
+            FormatError::IndefiniteLength,
+            FormatError::UnsupportedSimpleValue,
+            FormatError::TrailingBytes,
+            FormatError::InvalidUtf8,
+            FormatError::NonNfcText,
+            FormatError::DepthLimitExceeded,
+            FormatError::ArrayTooLarge(1),
+            FormatError::ByteStringTooLarge(1),
+            FormatError::UnknownRequiredKey(1),
+            FormatError::MissingField(1),
+            FormatError::InvalidFieldValue,
+            FormatError::UnsupportedMajorVersion(2),
+            FormatError::InvalidObjectKind(99),
+            FormatError::SchemaInvariantViolation,
+            FormatError::Crypto(CryptoError::SignatureInvalid),
+            FormatError::NotImplemented,
+        ];
+        for e in all {
+            let prefix = format!("ALPHA-E-FORMAT-{:03}:", e.code());
+            assert!(format!("{e}").starts_with(&prefix), "{e}");
+        }
+    }
+}

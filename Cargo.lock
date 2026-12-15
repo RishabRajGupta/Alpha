@@ -47,6 +47,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-chunker"
+version = "0.0.0"
+dependencies = [
+ "alpha-crypto",
+ "alpha-format",
+ "blake3",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "alpha-crypto"
 version = "0.0.0"
 dependencies = [

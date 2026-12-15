@@ -1,0 +1,23 @@
+[package]
+name = "alpha-chunker"
+description = "Alpha FastCDC content-defined chunking, padding buckets, and ALP1 keyed chunk sealing (format-v1 §4-§5). Core crate: #![no_std] + alloc, wasm32-unknown-unknown compatible."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+thiserror = { version = "2", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+blake3 = "1.8"
+proptest = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

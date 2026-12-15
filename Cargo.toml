@@ -4,6 +4,7 @@ resolver = "2"
 members = [
   "crates/alpha-crypto",
   "crates/alpha-format",
+  "crates/alpha-chunker",
   "crates/alpha-mls",
 ]
 

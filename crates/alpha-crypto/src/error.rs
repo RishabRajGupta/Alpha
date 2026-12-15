@@ -50,3 +50,46 @@ pub enum CryptoError {
     #[error("ALPHA-E-CRYPTO-009: non-contributory key agreement rejected")]
     NonContributoryKeyAgreement,
 }
+
+impl CryptoError {
+    /// Numeric `NNN` part of the `ALPHA-E-CRYPTO-NNN` code.
+    #[must_use]
+    pub const fn code(&self) -> u16 {
+        match self {
+            Self::UnsupportedSuite(_) => 1,
+            Self::InvalidEncoding => 2,
+            Self::AeadEncryptFailed => 3,
+            Self::AeadAuthFailed => 4,
+            Self::SignatureInvalid => 5,
+            Self::InvalidDomain => 6,
+            Self::InvalidHkdfLength => 7,
+            Self::Argon2Failed => 8,
+            Self::NonContributoryKeyAgreement => 9,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::format;
+
+    #[test]
+    fn code_matches_display_prefix() {
+        let all = [
+            CryptoError::UnsupportedSuite(7),
+            CryptoError::InvalidEncoding,
+            CryptoError::AeadEncryptFailed,
+            CryptoError::AeadAuthFailed,
+            CryptoError::SignatureInvalid,
+            CryptoError::InvalidDomain,
+            CryptoError::InvalidHkdfLength,
+            CryptoError::Argon2Failed,
+            CryptoError::NonContributoryKeyAgreement,
+        ];
+        for e in all {
+            let prefix = format!("ALPHA-E-CRYPTO-{:03}:", e.code());
+            assert!(format!("{e}").starts_with(&prefix), "{e}");
+        }
+    }
+}
