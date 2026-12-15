@@ -1,7 +1,10 @@
 # Root workspace: alpha (ADR-0022)
 [workspace]
 resolver = "2"
-members = ["crates/alpha-mls"]
+members = [
+  "crates/alpha-crypto",
+  "crates/alpha-mls",
+]
 
 [workspace.metadata.alpha]
 name = "alpha"
