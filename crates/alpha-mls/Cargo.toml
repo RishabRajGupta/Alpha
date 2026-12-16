@@ -11,11 +11,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
 openmls = { version = "=0.10.0-rc.3", default-features = false, features = ["js"] }
 openmls_rust_crypto = "=0.7.0-rc.3"
 openmls_basic_credential = "=0.7.0-rc.3"
 openmls_traits = "=0.7.0-rc.3"
 thiserror = "2"
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen-test = "0.3"

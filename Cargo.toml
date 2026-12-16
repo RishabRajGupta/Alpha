@@ -8,6 +8,7 @@ members = [
   "crates/alpha-vcs",
   "crates/alpha-refs",
   "crates/alpha-store",
+  "crates/alpha-proto",
   "crates/alpha-cli",
   "crates/alpha-mls",
   "crates/alpha-ffi",

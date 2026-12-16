@@ -133,10 +133,26 @@ dependencies = [
 name = "alpha-mls"
 version = "0.0.0"
 dependencies = [
+ "alpha-crypto",
+ "alpha-format",
+ "alpha-proto",
+ "alpha-refs",
+ "alpha-vcs",
  "openmls",
  "openmls_basic_credential",
  "openmls_rust_crypto",
  "openmls_traits",
+ "thiserror",
+ "wasm-bindgen-test",
+ "zeroize",
+]
+
+[[package]]
+name = "alpha-proto"
+version = "0.0.0"
+dependencies = [
+ "alpha-crypto",
+ "alpha-format",
  "thiserror",
  "wasm-bindgen-test",
 ]
