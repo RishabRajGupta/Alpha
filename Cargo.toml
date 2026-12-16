@@ -6,6 +6,7 @@ members = [
   "crates/alpha-format",
   "crates/alpha-chunker",
   "crates/alpha-mls",
+  "crates/alpha-ffi",
 ]
 
 [workspace.metadata.alpha]

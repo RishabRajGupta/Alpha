@@ -23,6 +23,9 @@ wasm_build() {
       exit 1
     fi
   fi
+  if [ -d "crates/alpha-ffi" ]; then
+    args+=(-p "alpha-ffi")
+  fi
   cargo build --target "$WASM_TARGET" "${args[@]}"
 }
 
@@ -33,7 +36,7 @@ case "${1:-all}" in
   deny)      cargo deny check ;;
   audit)     cargo audit ;;
   wasm)      wasm_build ;;
-  wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-mls ;;
+  wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-mls -p alpha-ffi ;;
   all)
     "$0" fmt
     "$0" clippy

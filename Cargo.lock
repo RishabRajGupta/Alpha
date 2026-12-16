@@ -81,6 +81,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-ffi"
+version = "0.0.0"
+dependencies = [
+ "alpha-chunker",
+ "alpha-crypto",
+ "alpha-format",
+ "alpha-mls",
+ "getrandom",
+ "thiserror",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+ "zeroize",
+]
+
+[[package]]
 name = "alpha-format"
 version = "0.0.0"
 dependencies = [

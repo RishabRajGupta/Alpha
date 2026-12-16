@@ -412,6 +412,11 @@ pub fn decode_transcript(mut bytes: &[u8]) -> Result<CrossTargetTranscript, Spik
     arr.copy_from_slice(cnt_bytes);
     let count = u32::from_be_bytes(arr) as usize;
     bytes = rest;
+    if count > bytes.len() / 8 {
+        return Err(SpikeError::Step(String::from(
+            "transcript count exceeds input",
+        )));
+    }
 
     let mut joiner_storage = Vec::with_capacity(count);
     for _ in 0..count {
