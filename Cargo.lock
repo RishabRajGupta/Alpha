@@ -122,6 +122,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-refs"
+version = "0.0.0"
+dependencies = [
+ "alpha-crypto",
+ "alpha-format",
+ "thiserror",
+ "wasm-bindgen-test",
+ "zeroize",
+]
+
+[[package]]
+name = "alpha-store"
+version = "0.0.0"
+dependencies = [
+ "alpha-chunker",
+ "alpha-crypto",
+ "alpha-format",
+ "alpha-refs",
+ "alpha-vcs",
+ "tempfile",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "alpha-vcs"
+version = "0.0.0"
+dependencies = [
+ "alpha-chunker",
+ "alpha-crypto",
+ "alpha-format",
+ "thiserror",
+ "wasm-bindgen-test",
+ "zeroize",
+]
+
+[[package]]
 name = "argon2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

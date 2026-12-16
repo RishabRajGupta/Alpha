@@ -36,7 +36,7 @@ case "${1:-all}" in
   deny)      cargo deny check ;;
   audit)     cargo audit ;;
   wasm)      wasm_build ;;
-  wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-mls -p alpha-ffi ;;
+  wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-vcs -p alpha-refs -p alpha-mls -p alpha-ffi ;;
   all)
     "$0" fmt
     "$0" clippy

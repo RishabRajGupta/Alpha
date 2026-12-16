@@ -1,0 +1,23 @@
+[package]
+name = "alpha-store"
+description = "Alpha local .alpha/ crash-safe encrypted repository store, Argon2id keystore, .alphabundle offline export/import, and single-copy amber durability state (ADR-0004)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-chunker = { version = "0.0.0", path = "../alpha-chunker" }
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
+thiserror = { version = "2", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tempfile = "3"
