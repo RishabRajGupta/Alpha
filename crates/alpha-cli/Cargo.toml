@@ -1,0 +1,27 @@
+[package]
+name = "alpha-cli"
+description = "Alpha CLI binary (`alpha`) for local-only encrypted VCS operations (P1-4, ADR-0022)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "alpha"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+alpha-store = { version = "0.0.0", path = "../alpha-store" }
+alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
+getrandom = "0.4"
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+tempfile = "3"

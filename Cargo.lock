@@ -61,6 +61,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-cli"
+version = "0.0.0"
+dependencies = [
+ "alpha-crypto",
+ "alpha-format",
+ "alpha-refs",
+ "alpha-store",
+ "alpha-vcs",
+ "getrandom",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "alpha-crypto"
 version = "0.0.0"
 dependencies = [
