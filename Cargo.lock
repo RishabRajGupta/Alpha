@@ -148,6 +148,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-node"
+version = "0.0.0"
+dependencies = [
+ "alpha-chunker",
+ "alpha-crypto",
+ "alpha-format",
+ "alpha-mls",
+ "alpha-proto",
+ "alpha-refs",
+ "alpha-store",
+ "tempfile",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "alpha-proto"
 version = "0.0.0"
 dependencies = [
