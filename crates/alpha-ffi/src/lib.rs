@@ -68,6 +68,10 @@ pub enum AlphaStatus {
     NodeError = 18,
     /// Authority quorum/ref-log sequencer failure (`ALPHA-E-GOV-NNN`).
     AuthorityError = 19,
+    /// Collaboration inbox or guest-grant failure (`ALPHA-E-COLLAB-NNN`).
+    CollabError = 20,
+    /// Governance policy, CR quorum, or audit chain failure (`ALPHA-E-GOV-NNN`).
+    GovError = 21,
     /// Panic intercepted at FFI boundary (`ALPHA-E-FFI-098`).
     InternalPanic = 98,
 }
@@ -1257,4 +1261,192 @@ pub unsafe extern "C" fn alpha_sync_session_free(handle: *mut AlphaSyncSessionHa
         // SAFETY: Reclaims the Box allocated by `alpha_sync_session_create`.
         unsafe { drop(Box::from_raw(handle)) };
     }
+}
+
+/// Seals and signs a contribution payload into an encrypted inbox CBOR message (`P3-3`).
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers for their specified lengths.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_inbox_seal(
+    sender_sk_32: *const u8,
+    recipient_agreement_pk_32: *const u8,
+    branch_ptr: *const u8,
+    branch_len: usize,
+    msg_ptr: *const u8,
+    msg_len: usize,
+    snapshot_id_32: *const u8,
+    bundle_ptr: *const u8,
+    bundle_len: usize,
+    timestamp_ms: u64,
+    out_wire_buf: *mut AlphaByteBuf,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_wire_buf.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: Caller guarantees 32-byte keys & snapshot id, and valid UTF-8/byte slices.
+        let sk = unsafe { read_fixed::<32>(sender_sk_32)? };
+        // SAFETY: Caller guarantees 32-byte public key.
+        let rpk = unsafe { read_fixed::<32>(recipient_agreement_pk_32)? };
+        // SAFETY: Caller guarantees valid UTF-8 branch.
+        let branch = unsafe { read_utf8(branch_ptr, branch_len)? };
+        // SAFETY: Caller guarantees valid UTF-8 message.
+        let msg = unsafe { read_utf8(msg_ptr, msg_len)? };
+        // SAFETY: Caller guarantees 32-byte snapshot id.
+        let snap = unsafe { read_fixed::<32>(snapshot_id_32)? };
+        // SAFETY: Caller guarantees valid bundle byte slice.
+        let bundle = unsafe { read_bytes(bundle_ptr, bundle_len)? };
+        let wire = wasm::wasm_inbox_seal(&sk, &rpk, branch, msg, &snap, bundle, timestamp_ms)?;
+        // SAFETY: `out_wire_buf` was checked non-null above.
+        unsafe { ptr::write(out_wire_buf, AlphaByteBuf::from_vec(wire)) };
+        Ok(())
+    })
+}
+
+/// Opens and authenticates an encrypted inbox CBOR message, returning the decrypted message (`P3-3`).
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers for their specified lengths.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_inbox_open(
+    recipient_sk_32: *const u8,
+    wire_ptr: *const u8,
+    wire_len: usize,
+    out_msg_buf: *mut AlphaByteBuf,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_msg_buf.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: Caller guarantees 32-byte secret key and valid wire slice.
+        let sk = unsafe { read_fixed::<32>(recipient_sk_32)? };
+        // SAFETY: Caller guarantees valid wire byte slice.
+        let wire = unsafe { read_bytes(wire_ptr, wire_len)? };
+        let (_sender_pk, _branch, msg, _snap) = wasm::wasm_inbox_open(&sk, wire)?;
+        // SAFETY: `out_msg_buf` was checked non-null above.
+        unsafe { ptr::write(out_msg_buf, AlphaByteBuf::from_vec(msg.into_bytes())) };
+        Ok(())
+    })
+}
+
+/// Issues a signed `GuestGrant` CBOR object (`P3-3`).
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_grant_issue(
+    author_sk_32: *const u8,
+    guest_pk_32: *const u8,
+    snapshot_id_32: *const u8,
+    expires_at: u64,
+    max_downloads: u64,
+    out_grant_buf: *mut AlphaByteBuf,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_grant_buf.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: Caller guarantees 32-byte keys & snapshot id.
+        let sk = unsafe { read_fixed::<32>(author_sk_32)? };
+        // SAFETY: Caller guarantees 32-byte guest public key.
+        let gpk = unsafe { read_fixed::<32>(guest_pk_32)? };
+        // SAFETY: Caller guarantees 32-byte snapshot id.
+        let snap = unsafe { read_fixed::<32>(snapshot_id_32)? };
+        let bytes = wasm::wasm_grant_issue(&sk, &gpk, &snap, expires_at, max_downloads)?;
+        // SAFETY: `out_grant_buf` was checked non-null above.
+        unsafe { ptr::write(out_grant_buf, AlphaByteBuf::from_vec(bytes)) };
+        Ok(())
+    })
+}
+
+/// Verifies a signed `GuestGrant` against `guest_pk_32` and `now_ms` (`P3-3`).
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers for their specified lengths.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_grant_verify(
+    grant_ptr: *const u8,
+    grant_len: usize,
+    guest_pk_32: *const u8,
+    now_ms: u64,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        // SAFETY: Caller guarantees valid grant slice and 32-byte guest public key.
+        let grant = unsafe { read_bytes(grant_ptr, grant_len)? };
+        // SAFETY: Caller guarantees 32-byte guest public key.
+        let gpk = unsafe { read_fixed::<32>(guest_pk_32)? };
+        let _ = wasm::wasm_grant_verify(grant, &gpk, now_ms)?;
+        Ok(())
+    })
+}
+
+/// Evaluates CR approval quorum & CI checks from canonical CBOR arrays (`P3-3`).
+///
+/// # Safety
+/// `target_ref_id_16`, `cr_id_16`, and `head_snapshot_id_32` must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_cr_evaluate_quorum(
+    target_ref_id_16: *const u8,
+    cr_id_16: *const u8,
+    head_snapshot_id_32: *const u8,
+    required_approvals: usize,
+    approvals_cbor_array_ptr: *const u8,
+    approvals_cbor_array_len: usize,
+    checks_cbor_array_ptr: *const u8,
+    checks_cbor_array_len: usize,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        // SAFETY: Caller guarantees 16-byte/32-byte fixed IDs.
+        let ref_id = unsafe { read_fixed::<16>(target_ref_id_16)? };
+        // SAFETY: Caller guarantees 16-byte CR id.
+        let cr_id = unsafe { read_fixed::<16>(cr_id_16)? };
+        // SAFETY: Caller guarantees 32-byte snapshot id.
+        let snap = unsafe { read_fixed::<32>(head_snapshot_id_32)? };
+        // SAFETY: Caller guarantees valid CBOR array byte slices.
+        let apps_raw = unsafe { read_bytes(approvals_cbor_array_ptr, approvals_cbor_array_len)? };
+        // SAFETY: Caller guarantees valid CBOR array byte slices.
+        let chks_raw = unsafe { read_bytes(checks_cbor_array_ptr, checks_cbor_array_len)? };
+        let apps = decode_cbor_bytes_array(apps_raw)?;
+        let chks = decode_cbor_bytes_array(chks_raw)?;
+        wasm::wasm_cr_evaluate_quorum(&ref_id, &cr_id, &snap, required_approvals, &apps, &chks)
+    })
+}
+
+/// Verifies a hash-chained, Ed25519-signed audit log encoded as a canonical CBOR array of record bytes (`P3-3`).
+///
+/// # Safety
+/// `audit_cbor_array_ptr` must be valid for `audit_cbor_array_len` bytes.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_audit_verify(
+    audit_cbor_array_ptr: *const u8,
+    audit_cbor_array_len: usize,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        // SAFETY: Caller guarantees valid CBOR array byte slice.
+        let raw = unsafe { read_bytes(audit_cbor_array_ptr, audit_cbor_array_len)? };
+        let records = decode_cbor_bytes_array(raw)?;
+        wasm::wasm_audit_verify(&records)
+    })
+}
+
+fn decode_cbor_bytes_array(raw: &[u8]) -> Result<Vec<Vec<u8>>, FfiError> {
+    let val = alpha_format::decode_canonical(raw)?;
+    let alpha_format::CborValue::Array(items) = val else {
+        return Err(FfiError::InvalidArgument);
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let alpha_format::CborValue::Bytes(bs) = item else {
+            return Err(FfiError::InvalidArgument);
+        };
+        out.push(bs);
+    }
+    Ok(out)
 }

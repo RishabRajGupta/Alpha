@@ -87,6 +87,14 @@ typedef enum AlphaStatus {
    */
   ALPHA_STATUS_AUTHORITY_ERROR = 19,
   /**
+   * Collaboration inbox or guest-grant failure (`ALPHA-E-COLLAB-NNN`).
+   */
+  ALPHA_STATUS_COLLAB_ERROR = 20,
+  /**
+   * Governance policy, CR quorum, or audit chain failure (`ALPHA-E-GOV-NNN`).
+   */
+  ALPHA_STATUS_GOV_ERROR = 21,
+  /**
    * Panic intercepted at FFI boundary (`ALPHA-E-FFI-098`).
    */
   ALPHA_STATUS_INTERNAL_PANIC = 98,
@@ -548,6 +556,83 @@ enum AlphaStatus alpha_sync_session_pull_repo(struct AlphaSyncSessionHandle *ses
  * `handle` must be null or a pointer previously returned by `alpha_sync_session_create`.
  */
 void alpha_sync_session_free(struct AlphaSyncSessionHandle *handle);
+
+/**
+ * Seals and signs a contribution payload into an encrypted inbox CBOR message (`P3-3`).
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers for their specified lengths.
+ */
+enum AlphaStatus alpha_inbox_seal(const uint8_t *sender_sk_32,
+                                  const uint8_t *recipient_agreement_pk_32,
+                                  const uint8_t *branch_ptr,
+                                  size_t branch_len,
+                                  const uint8_t *msg_ptr,
+                                  size_t msg_len,
+                                  const uint8_t *snapshot_id_32,
+                                  const uint8_t *bundle_ptr,
+                                  size_t bundle_len,
+                                  uint64_t timestamp_ms,
+                                  struct AlphaByteBuf *out_wire_buf);
+
+/**
+ * Opens and authenticates an encrypted inbox CBOR message, returning the decrypted message (`P3-3`).
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers for their specified lengths.
+ */
+enum AlphaStatus alpha_inbox_open(const uint8_t *recipient_sk_32,
+                                  const uint8_t *wire_ptr,
+                                  size_t wire_len,
+                                  struct AlphaByteBuf *out_msg_buf);
+
+/**
+ * Issues a signed `GuestGrant` CBOR object (`P3-3`).
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_grant_issue(const uint8_t *author_sk_32,
+                                   const uint8_t *guest_pk_32,
+                                   const uint8_t *snapshot_id_32,
+                                   uint64_t expires_at,
+                                   uint64_t max_downloads,
+                                   struct AlphaByteBuf *out_grant_buf);
+
+/**
+ * Verifies a signed `GuestGrant` against `guest_pk_32` and `now_ms` (`P3-3`).
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers for their specified lengths.
+ */
+enum AlphaStatus alpha_grant_verify(const uint8_t *grant_ptr,
+                                    size_t grant_len,
+                                    const uint8_t *guest_pk_32,
+                                    uint64_t now_ms);
+
+/**
+ * Evaluates CR approval quorum & CI checks from canonical CBOR arrays (`P3-3`).
+ *
+ * # Safety
+ * `target_ref_id_16`, `cr_id_16`, and `head_snapshot_id_32` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_cr_evaluate_quorum(const uint8_t *target_ref_id_16,
+                                          const uint8_t *cr_id_16,
+                                          const uint8_t *head_snapshot_id_32,
+                                          size_t required_approvals,
+                                          const uint8_t *approvals_cbor_array_ptr,
+                                          size_t approvals_cbor_array_len,
+                                          const uint8_t *checks_cbor_array_ptr,
+                                          size_t checks_cbor_array_len);
+
+/**
+ * Verifies a hash-chained, Ed25519-signed audit log encoded as a canonical CBOR array of record bytes (`P3-3`).
+ *
+ * # Safety
+ * `audit_cbor_array_ptr` must be valid for `audit_cbor_array_len` bytes.
+ */
+enum AlphaStatus alpha_audit_verify(const uint8_t *audit_cbor_array_ptr,
+                                    size_t audit_cbor_array_len);
 
 #ifdef __cplusplus
 }  // extern "C"

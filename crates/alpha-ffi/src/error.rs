@@ -4,8 +4,10 @@ use core::ffi::CStr;
 
 use alpha_authority::AuthorityError;
 use alpha_chunker::ChunkError;
+use alpha_collab::CollabError;
 use alpha_crypto::CryptoError;
 use alpha_format::FormatError;
+use alpha_gov::GovError;
 use alpha_mls::spike::SpikeError;
 #[cfg(not(target_arch = "wasm32"))]
 use alpha_net::NetError;
@@ -75,6 +77,12 @@ pub enum FfiError {
     #[cfg(not(target_arch = "wasm32"))]
     #[error("{0}")]
     Net(#[from] NetError),
+    /// Underlying `alpha-collab` failure (`ALPHA-E-COLLAB-NNN`).
+    #[error("{0}")]
+    Collab(#[from] CollabError),
+    /// Underlying `alpha-gov` failure (`ALPHA-E-GOV-NNN`).
+    #[error("{0}")]
+    Gov(#[from] GovError),
 }
 
 const fn crypto_code_cstr(err: &CryptoError) -> &'static CStr {
@@ -220,6 +228,8 @@ impl FfiError {
             Self::Node(_) => AlphaStatus::NodeError,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Net(_) => AlphaStatus::NetError,
+            Self::Collab(_) => AlphaStatus::CollabError,
+            Self::Gov(_) => AlphaStatus::GovError,
         }
     }
 
@@ -247,6 +257,8 @@ impl FfiError {
             Self::Node(_) => "ALPHA-E-NODE-001",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Net(_) => "ALPHA-E-NET-001",
+            Self::Collab(e) => collab_code_str(e),
+            Self::Gov(e) => gov_code_str(e),
         }
     }
 
@@ -274,6 +286,8 @@ impl FfiError {
             Self::Node(_) => c"ALPHA-E-NODE-001",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Net(_) => c"ALPHA-E-NET-001",
+            Self::Collab(e) => collab_code_cstr(e),
+            Self::Gov(e) => gov_code_cstr(e),
         }
     }
 }
@@ -391,5 +405,61 @@ const fn store_code_cstr(err: &StoreError) -> &'static CStr {
         StoreError::Chunk(_) => c"ALPHA-E-STORE-012",
         StoreError::Crypto(_) => c"ALPHA-E-STORE-013",
         StoreError::NotImplemented => c"ALPHA-E-STORE-099",
+    }
+}
+
+const fn collab_code_str(err: &CollabError) -> &'static str {
+    match err {
+        CollabError::Crypto(_) => "ALPHA-E-COLLAB-001",
+        CollabError::Format(_) => "ALPHA-E-COLLAB-002",
+        CollabError::GrantExpired => "ALPHA-E-COLLAB-003",
+        CollabError::DownloadQuotaExceeded => "ALPHA-E-COLLAB-004",
+        CollabError::GrantRecipientMismatch => "ALPHA-E-COLLAB-005",
+        CollabError::InboxAuthFailed => "ALPHA-E-COLLAB-006",
+        CollabError::NotImplemented => "ALPHA-E-COLLAB-099",
+    }
+}
+
+const fn collab_code_cstr(err: &CollabError) -> &'static CStr {
+    match err {
+        CollabError::Crypto(_) => c"ALPHA-E-COLLAB-001",
+        CollabError::Format(_) => c"ALPHA-E-COLLAB-002",
+        CollabError::GrantExpired => c"ALPHA-E-COLLAB-003",
+        CollabError::DownloadQuotaExceeded => c"ALPHA-E-COLLAB-004",
+        CollabError::GrantRecipientMismatch => c"ALPHA-E-COLLAB-005",
+        CollabError::InboxAuthFailed => c"ALPHA-E-COLLAB-006",
+        CollabError::NotImplemented => c"ALPHA-E-COLLAB-099",
+    }
+}
+
+const fn gov_code_str(err: &GovError) -> &'static str {
+    match err {
+        GovError::Crypto(_) => "ALPHA-E-GOV-001",
+        GovError::Format(_) => "ALPHA-E-GOV-002",
+        GovError::InsufficientApprovals { .. } => "ALPHA-E-GOV-003",
+        GovError::DuplicateApprover => "ALPHA-E-GOV-004",
+        GovError::InsufficientRank => "ALPHA-E-GOV-005",
+        GovError::TargetMismatch => "ALPHA-E-GOV-006",
+        GovError::RequiredCheckMissing(_) => "ALPHA-E-GOV-007",
+        GovError::CheckNotPassed(_) => "ALPHA-E-GOV-008",
+        GovError::UntrustedSigner => "ALPHA-E-GOV-009",
+        GovError::AuditChainBroken => "ALPHA-E-GOV-010",
+        GovError::NotImplemented => "ALPHA-E-GOV-099",
+    }
+}
+
+const fn gov_code_cstr(err: &GovError) -> &'static CStr {
+    match err {
+        GovError::Crypto(_) => c"ALPHA-E-GOV-001",
+        GovError::Format(_) => c"ALPHA-E-GOV-002",
+        GovError::InsufficientApprovals { .. } => c"ALPHA-E-GOV-003",
+        GovError::DuplicateApprover => c"ALPHA-E-GOV-004",
+        GovError::InsufficientRank => c"ALPHA-E-GOV-005",
+        GovError::TargetMismatch => c"ALPHA-E-GOV-006",
+        GovError::RequiredCheckMissing(_) => c"ALPHA-E-GOV-007",
+        GovError::CheckNotPassed(_) => c"ALPHA-E-GOV-008",
+        GovError::UntrustedSigner => c"ALPHA-E-GOV-009",
+        GovError::AuditChainBroken => c"ALPHA-E-GOV-010",
+        GovError::NotImplemented => c"ALPHA-E-GOV-099",
     }
 }

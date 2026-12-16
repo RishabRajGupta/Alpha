@@ -611,3 +611,203 @@ pub fn wasm_sync_session_free(mut handle: WasmSyncSessionId) -> Result<(), FfiEr
             .ok_or(FfiError::InvalidHandle)
     })
 }
+
+struct WasmCsprng;
+impl alpha_crypto::Rng for WasmCsprng {
+    fn fill(&mut self, dest: &mut [u8]) {
+        let _ = getrandom::fill(dest);
+    }
+}
+
+pub fn wasm_inbox_seal(
+    sender_signing_secret: &[u8; 32],
+    recipient_agreement_pk: &[u8; 32],
+    branch: &str,
+    message: &str,
+    snapshot_id: &[u8; 32],
+    bundle_bytes: &[u8],
+    timestamp_ms: u64,
+) -> Result<Vec<u8>, FfiError> {
+    let mut rng = WasmCsprng;
+    let sk = SecretKey::from_bytes(*sender_signing_secret);
+    let mut id = [0u8; 16];
+    if getrandom::fill(&mut id).is_err() {
+        return Err(FfiError::RngFailed);
+    }
+    let payload = alpha_collab::ContributionPayload {
+        id,
+        target_branch: branch.to_string(),
+        message: message.to_string(),
+        snapshot_id: alpha_format::ObjectId(*snapshot_id),
+        bundle_bytes: bundle_bytes.to_vec(),
+        timestamp_ms,
+    };
+    let enc = alpha_collab::seal_inbox_message(&mut rng, &sk, *recipient_agreement_pk, &payload)?;
+    Ok(enc.to_cbor_bytes()?)
+}
+
+pub fn wasm_inbox_open(
+    recipient_agreement_secret: &[u8; 32],
+    wire_bytes: &[u8],
+) -> Result<([u8; 32], String, String, [u8; 32]), FfiError> {
+    let sk = SecretKey::from_bytes(*recipient_agreement_secret);
+    let enc = alpha_collab::EncryptedInboxMessage::from_cbor_bytes(wire_bytes)?;
+    let dec = alpha_collab::open_inbox_message(&sk, &enc)?;
+    Ok((
+        dec.sender_identity_pk,
+        dec.payload.target_branch,
+        dec.payload.message,
+        dec.payload.snapshot_id.0,
+    ))
+}
+
+pub fn wasm_grant_issue(
+    author_signing_secret: &[u8; 32],
+    guest_pk: &[u8; 32],
+    snapshot_id: &[u8; 32],
+    expires_at: u64,
+    max_downloads: u64,
+) -> Result<Vec<u8>, FfiError> {
+    let sk = SecretKey::from_bytes(*author_signing_secret);
+    let grant = alpha_collab::issue_guest_grant(
+        &sk,
+        *guest_pk,
+        alpha_format::ObjectId(*snapshot_id),
+        Vec::new(),
+        expires_at,
+        max_downloads,
+    )?;
+    Ok(alpha_format::encode_canonical(&grant.to_cbor())?)
+}
+
+pub fn wasm_grant_verify(
+    grant_cbor_bytes: &[u8],
+    guest_pk: &[u8; 32],
+    now_ms: u64,
+) -> Result<u64, FfiError> {
+    let grant = alpha_format::SignedObject::<alpha_format::GuestGrant>::decode_and_verify(
+        grant_cbor_bytes,
+    )?;
+    let mut tracker = alpha_collab::GuestGrantTracker::new();
+    Ok(tracker.consume_download(&grant, guest_pk, now_ms)?)
+}
+
+pub fn wasm_cr_evaluate_quorum(
+    target_ref_id: &[u8; 16],
+    cr_id: &[u8; 16],
+    head_snapshot_id: &[u8; 32],
+    required_approvals: usize,
+    approval_cbors: &[Vec<u8>],
+    check_cbors: &[Vec<u8>],
+) -> Result<(), FfiError> {
+    let mut approvals = Vec::with_capacity(approval_cbors.len());
+    for bytes in approval_cbors {
+        approvals
+            .push(alpha_format::SignedObject::<alpha_format::Approval>::decode_and_verify(bytes)?);
+    }
+    let mut checks = Vec::with_capacity(check_cbors.len());
+    for bytes in check_cbors {
+        checks.push(
+            alpha_format::SignedObject::<alpha_format::CheckResult>::decode_and_verify(bytes)?,
+        );
+    }
+    let policy = alpha_gov::BranchPolicy {
+        target_ref_id: *target_ref_id,
+        required_approvals,
+        min_rank: alpha_format::Rank::Maintainer,
+        required_checks: vec!["ci/test".into()],
+        trusted_reporters: Vec::new(),
+        trusted_deployers: Vec::new(),
+    };
+    Ok(alpha_gov::evaluate_cr_quorum(
+        &policy,
+        *cr_id,
+        alpha_format::ObjectId(*head_snapshot_id),
+        &approvals,
+        &checks,
+    )?)
+}
+
+pub fn wasm_audit_verify(encoded_records: &[Vec<u8>]) -> Result<(), FfiError> {
+    use alpha_format::{decode_canonical, encode_canonical, CborValue};
+    let mut expected_prev = [0u8; 32];
+    for (idx, bs) in encoded_records.iter().enumerate() {
+        let CborValue::Map(m) = decode_canonical(bs)? else {
+            return Err(alpha_gov::GovError::AuditChainBroken.into());
+        };
+        let seq = m
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (CborValue::Unsigned(0), CborValue::Unsigned(n)) => Some(*n),
+                _ => None,
+            })
+            .ok_or(alpha_gov::GovError::AuditChainBroken)?;
+        let prev_hash: [u8; 32] = m
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (CborValue::Unsigned(1), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+                _ => None,
+            })
+            .ok_or(alpha_gov::GovError::AuditChainBroken)?;
+        let event_kind = m
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (CborValue::Unsigned(2), CborValue::Text(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .ok_or(alpha_gov::GovError::AuditChainBroken)?;
+        let actor_pk: [u8; 32] = m
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (CborValue::Unsigned(3), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+                _ => None,
+            })
+            .ok_or(alpha_gov::GovError::AuditChainBroken)?;
+        let target_bytes: [u8; 32] = m
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (CborValue::Unsigned(4), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+                _ => None,
+            })
+            .ok_or(alpha_gov::GovError::AuditChainBroken)?;
+        let ts = m
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (CborValue::Unsigned(5), CborValue::Unsigned(n)) => Some(*n),
+                _ => None,
+            })
+            .ok_or(alpha_gov::GovError::AuditChainBroken)?;
+        let sig: [u8; 64] = m
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (CborValue::Unsigned(6), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+                _ => None,
+            })
+            .ok_or(alpha_gov::GovError::AuditChainBroken)?;
+        let expected_seq = u64::try_from(idx + 1).unwrap_or(u64::MAX);
+        if seq != expected_seq || prev_hash != expected_prev {
+            return Err(alpha_gov::GovError::AuditChainBroken.into());
+        }
+        let body = encode_canonical(&CborValue::Map(vec![
+            (CborValue::Unsigned(0), CborValue::Unsigned(seq)),
+            (CborValue::Unsigned(1), CborValue::Bytes(prev_hash.to_vec())),
+            (CborValue::Unsigned(2), CborValue::Text(event_kind)),
+            (CborValue::Unsigned(3), CborValue::Bytes(actor_pk.to_vec())),
+            (
+                CborValue::Unsigned(4),
+                CborValue::Bytes(target_bytes.to_vec()),
+            ),
+            (CborValue::Unsigned(5), CborValue::Unsigned(ts)),
+        ]))?;
+        alpha_crypto::ed25519_verify_domain_strict(
+            alpha_crypto::SUITE_ID_V1,
+            alpha_crypto::domains::SIG_AUDIT,
+            &actor_pk,
+            &body,
+            &sig,
+        )
+        .map_err(|_| alpha_gov::GovError::AuditChainBroken)?;
+        expected_prev = alpha_crypto::blake3_hash(&body);
+    }
+    Ok(())
+}

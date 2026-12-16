@@ -24,8 +24,10 @@ undocumented_unsafe_blocks = "deny"
 [dependencies]
 alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
 alpha-chunker = { version = "0.0.0", path = "../alpha-chunker" }
+alpha-collab = { version = "0.0.0", path = "../alpha-collab" }
 alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
 alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-gov = { version = "0.0.0", path = "../alpha-gov" }
 alpha-mls = { version = "0.0.0", path = "../alpha-mls" }
 alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
 alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
