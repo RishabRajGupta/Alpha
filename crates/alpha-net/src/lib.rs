@@ -533,3 +533,188 @@ pub fn reconcile_heads<O: ObjectStore>(
     let outcome = merge_trees_three_way(objects, base_tree.as_ref(), &ours_tree, &theirs_tree)?;
     Ok(ReconcileOutcome::Merged(outcome))
 }
+
+/// Remote relay `/health` metadata returned by `alpha-server`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RemoteNodeHealth {
+    pub node_id: String,
+    pub auth_pk: String,
+    pub failure_domain: String,
+    pub protocol: String,
+    pub version: u8,
+    pub node_cert_hex: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn net_hex_encode(bytes: &[u8]) -> String {
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(LUT[(b >> 4) as usize] as char);
+        out.push(LUT[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn net_hex_decode(s: &str) -> Result<Vec<u8>, NetError> {
+    let t = s.trim();
+    if !t.len().is_multiple_of(2) {
+        return Err(NetError::TransportFailed);
+    }
+    let mut out = Vec::with_capacity(t.len() / 2);
+    for i in (0..t.len()).step_by(2) {
+        let b = u8::from_str_radix(&t[i..i + 2], 16).map_err(|_| NetError::TransportFailed)?;
+        out.push(b);
+    }
+    Ok(out)
+}
+
+/// Fetches `/health` from a remote `alpha-server` (`http://` or `https://`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn http_fetch_health(base_url: &str) -> Result<RemoteNodeHealth, NetError> {
+    let url = format!("{}/health", base_url.trim_end_matches('/'));
+    let mut resp = ureq::get(&url)
+        .call()
+        .map_err(|_| NetError::TransportFailed)?;
+    resp.body_mut()
+        .read_json::<RemoteNodeHealth>()
+        .map_err(|_| NetError::TransportFailed)
+}
+
+/// Decodes `node_id`, `auth_pk`, and `SignedObject<NodeCert>` from `/health`.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::type_complexity)]
+pub fn parse_remote_health(
+    h: &RemoteNodeHealth,
+) -> Result<([u8; 32], [u8; 32], SignedObject<NodeCert>), NetError> {
+    let nid: [u8; 32] = net_hex_decode(&h.node_id)?
+        .try_into()
+        .map_err(|_| NetError::TransportFailed)?;
+    let apk: [u8; 32] = net_hex_decode(&h.auth_pk)?
+        .try_into()
+        .map_err(|_| NetError::TransportFailed)?;
+    let cert_bytes = net_hex_decode(&h.node_cert_hex)?;
+    let cert = SignedObject::<NodeCert>::decode_and_verify(&cert_bytes)?;
+    Ok((nid, apk, cert))
+}
+
+/// Posts a sealed X25519 `EncryptedInboxMessage` to `{base_url}/v1/inbox/{repo_id_hex}`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn http_post_inbox(
+    base_url: &str,
+    repo_id_hex: &str,
+    wire_bytes: &[u8],
+) -> Result<(), NetError> {
+    let url = format!("{}/v1/inbox/{repo_id_hex}", base_url.trim_end_matches('/'));
+    ureq::post(&url)
+        .header("content-type", "application/octet-stream")
+        .send(wire_bytes)
+        .map_err(|_| NetError::TransportFailed)?;
+    Ok(())
+}
+
+/// Fetches sealed `EncryptedInboxMessage` blobs from `{base_url}/v1/inbox/{repo_id_hex}`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn http_get_inbox(base_url: &str, repo_id_hex: &str) -> Result<Vec<Vec<u8>>, NetError> {
+    let url = format!("{}/v1/inbox/{repo_id_hex}", base_url.trim_end_matches('/'));
+    let mut resp = ureq::get(&url)
+        .call()
+        .map_err(|_| NetError::TransportFailed)?;
+    let hex_items = resp
+        .body_mut()
+        .read_json::<Vec<String>>()
+        .map_err(|_| NetError::TransportFailed)?;
+    let mut out = Vec::with_capacity(hex_items.len());
+    for h in hex_items {
+        out.push(net_hex_decode(&h)?);
+    }
+    Ok(out)
+}
+
+/// Registers a signed `GuestGrant` + encrypted payload on `{base_url}/v1/share`, returning the full share URL.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn http_register_share(
+    base_url: &str,
+    grant_cbor_bytes: &[u8],
+    payload_bytes: &[u8],
+) -> Result<String, NetError> {
+    #[derive(serde::Deserialize)]
+    struct Resp {
+        share_path: String,
+    }
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/v1/share");
+    let body = serde_json::json!({
+        "grant_hex": net_hex_encode(grant_cbor_bytes),
+        "payload_hex": net_hex_encode(payload_bytes),
+    });
+    let mut resp = ureq::post(&url)
+        .send_json(&body)
+        .map_err(|_| NetError::TransportFailed)?;
+    let parsed = resp
+        .body_mut()
+        .read_json::<Resp>()
+        .map_err(|_| NetError::TransportFailed)?;
+    Ok(format!("{base}{}", parsed.share_path))
+}
+
+/// Fetches a shared payload from a full `{base_url}/v1/share/{token}` URL.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn http_fetch_share(share_url: &str) -> Result<Vec<u8>, NetError> {
+    let mut resp = ureq::get(share_url)
+        .call()
+        .map_err(|_| NetError::TransportFailed)?;
+    resp.body_mut()
+        .read_to_vec()
+        .map_err(|_| NetError::TransportFailed)
+}
+
+/// Native-only HTTP/HTTPS [`SyncTransport`] talking to remote `alpha-server` instances over `/v1/sync`.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct HttpSyncTransport {
+    pub authority_url: String,
+    pub storage_urls: BTreeMap<[u8; 32], String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HttpSyncTransport {
+    #[must_use]
+    pub fn new(authority_url: String, storage_urls: BTreeMap<[u8; 32], String>) -> Self {
+        Self {
+            authority_url,
+            storage_urls,
+        }
+    }
+
+    fn post_sync_frame(base_url: &str, frame: &[u8]) -> Result<Vec<u8>, NetError> {
+        let url = format!("{}/v1/sync", base_url.trim_end_matches('/'));
+        let mut resp = ureq::post(&url)
+            .header("content-type", "application/octet-stream")
+            .send(frame)
+            .map_err(|_| NetError::TransportFailed)?;
+        resp.body_mut()
+            .read_to_vec()
+            .map_err(|_| NetError::TransportFailed)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SyncTransport for HttpSyncTransport {
+    fn send_to_authority(&mut self, frame: &[u8]) -> Result<Vec<u8>, NetError> {
+        Self::post_sync_frame(&self.authority_url, frame)
+    }
+
+    fn send_to_storage(&mut self, node_id: &[u8; 32], frame: &[u8]) -> Result<Vec<u8>, NetError> {
+        let base = self
+            .storage_urls
+            .get(node_id)
+            .ok_or(NetError::TransportFailed)?;
+        Self::post_sync_frame(base, frame)
+    }
+
+    fn storage_node_ids(&self) -> Vec<[u8; 32]> {
+        self.storage_urls.keys().copied().collect()
+    }
+}

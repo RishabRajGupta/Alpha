@@ -46,6 +46,10 @@ crate = "hpke-rs-crypto"
 allow = ["MPL-2.0"]
 crate = "hpke-rs-rust-crypto"
 
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-roots"
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

@@ -7,8 +7,14 @@ interface Props {
   busy: boolean;
   onSeal: (recipientPk: string, branch: string, message: string, payload: string) => Promise<string>;
   onOpen: (sealedHex: string) => Promise<DecryptedInbox>;
-  onIssueGrant: (subject: string, ttlSecs: number, maxDownloads: number) => Promise<void>;
+  onIssueGrant: (
+    subject: string,
+    ttlSecs: number,
+    maxDownloads: number,
+    relayUrl?: string
+  ) => Promise<void>;
   onVerifyGrant: (grantHex: string, guestPkHex: string) => Promise<void>;
+  onFetchShareUrl: (shareUrl: string) => Promise<string>;
   onCopy: (text: string, label: string) => void;
 }
 
@@ -20,6 +26,7 @@ export function InboxGrantsView({
   onOpen,
   onIssueGrant,
   onVerifyGrant,
+  onFetchShareUrl,
   onCopy,
 }: Props) {
   const [recipPk, setRecipPk] = useState(inboxPubkey);
@@ -32,6 +39,9 @@ export function InboxGrantsView({
   const [subject, setSubject] = useState(inboxPubkey);
   const [ttlMins, setTtlMins] = useState(60);
   const [maxDownloads, setMaxDownloads] = useState(3);
+  const [relayUrl, setRelayUrl] = useState("");
+  const [fetchUrl, setFetchUrl] = useState("");
+  const [fetchedShare, setFetchedShare] = useState<string | null>(null);
 
   const handleSeal = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,7 +60,14 @@ export function InboxGrantsView({
   const handleIssue = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!subject.trim() || busy) return;
-    await onIssueGrant(subject.trim(), ttlMins * 60, maxDownloads);
+    await onIssueGrant(subject.trim(), ttlMins * 60, maxDownloads, relayUrl.trim() || undefined);
+  };
+
+  const handleFetchShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fetchUrl.trim() || busy) return;
+    const data = await onFetchShareUrl(fetchUrl.trim());
+    setFetchedShare(data);
   };
 
   return (
@@ -190,6 +207,19 @@ export function InboxGrantsView({
             />
           </div>
 
+          <div className="field">
+            <label className="field-label" htmlFor="grant-relay">
+              Relay URL for Shareable Link (Optional)
+            </label>
+            <input
+              id="grant-relay"
+              className="input mono"
+              placeholder="http://127.0.0.1:8787"
+              value={relayUrl}
+              onChange={(e) => setRelayUrl(e.target.value)}
+            />
+          </div>
+
           <button type="submit" className="btn btn-primary" disabled={busy}>
             Issue Signed Guest Grant
           </button>
@@ -209,18 +239,52 @@ export function InboxGrantsView({
                     guest:{g.guestPubkeyHex.slice(0, 12)} · exp {new Date(g.expiresAt).toLocaleTimeString()}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={busy || g.remainingDownloads === 0}
-                  onClick={() => onVerifyGrant(g.grantCborHex, g.guestPubkeyHex)}
-                >
-                  Consume & Verify
-                </button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {g.shareUrl && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => onCopy(g.shareUrl!, "Shareable Link")}
+                    >
+                      Copy Shareable Link
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={busy || g.remainingDownloads === 0}
+                    onClick={() => onVerifyGrant(g.grantCborHex, g.guestPubkeyHex)}
+                  >
+                    Consume & Verify
+                  </button>
+                </div>
               </div>
             ))
           )}
         </div>
+
+        <form onSubmit={handleFetchShare} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <label className="field-label" htmlFor="fetch-share-url">
+            Fetch Shared Link
+          </label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              id="fetch-share-url"
+              className="input mono"
+              placeholder="https://relay.example.com/v1/share/..."
+              value={fetchUrl}
+              onChange={(e) => setFetchUrl(e.target.value)}
+            />
+            <button type="submit" className="btn btn-secondary" disabled={busy || !fetchUrl.trim()}>
+              Fetch
+            </button>
+          </div>
+          {fetchedShare !== null && (
+            <div className="list-row mono" style={{ fontSize: 11 }}>
+              {fetchedShare}
+            </div>
+          )}
+        </form>
       </section>
     </div>
   );

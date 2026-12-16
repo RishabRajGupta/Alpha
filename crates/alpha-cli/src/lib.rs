@@ -20,7 +20,8 @@ use alpha_format::{
 };
 use alpha_gov::{evaluate_cr_quorum, AuditChain, AuditRecord, BranchPolicy, GovError};
 use alpha_net::{
-    pull_from_network, push_snapshot_to_network, reconcile_heads, InProcessSyncTransport, NetError,
+    http_fetch_health, http_fetch_share, http_post_inbox, parse_remote_health, pull_from_network,
+    push_snapshot_to_network, reconcile_heads, HttpSyncTransport, InProcessSyncTransport, NetError,
     ReconcileOutcome,
 };
 use alpha_node::{NodeChunkStorage, NodeError, StorageNode, NODE_CLASS_STORAGE};
@@ -1105,6 +1106,7 @@ struct NetworkRecord {
 struct StorageNodeRecord {
     dir: String,
     operator: String,
+    url: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1196,9 +1198,14 @@ fn load_storage_nodes(repo: &LocalRepo) -> Result<Vec<StorageNodeRecord>, CliFai
                 "ALPHA-E-FORMAT-001: invalid storage node entry".into(),
             ));
         };
+        let url = m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Text(ks), CborValue::Text(vs)) if ks == "url" => Some(vs.clone()),
+            _ => None,
+        });
         out.push(StorageNodeRecord {
             dir: cbor_text_field(&m, "dir")?,
             operator: cbor_text_field(&m, "operator")?,
+            url,
         });
     }
     Ok(out)
@@ -1208,7 +1215,7 @@ fn save_storage_nodes(repo: &LocalRepo, nodes: &[StorageNodeRecord]) -> Result<(
     let arr = nodes
         .iter()
         .map(|n| {
-            CborValue::Map(vec![
+            let mut entries = vec![
                 (
                     CborValue::Text("dir".into()),
                     CborValue::Text(n.dir.clone()),
@@ -1217,7 +1224,11 @@ fn save_storage_nodes(repo: &LocalRepo, nodes: &[StorageNodeRecord]) -> Result<(
                     CborValue::Text("operator".into()),
                     CborValue::Text(n.operator.clone()),
                 ),
-            ])
+            ];
+            if let Some(ref u) = n.url {
+                entries.push((CborValue::Text("url".into()), CborValue::Text(u.clone())));
+            }
+            CborValue::Map(entries)
         })
         .collect();
     let bytes = encode_canonical(&CborValue::Array(arr))?;
@@ -1488,19 +1499,37 @@ fn cmd_storage(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     }
     let mut repo = open_repo(env)?;
     match args[0].as_str() {
-        "add" if args.len() == 2 || (args.len() == 4 && args[2] == "--operator") => {
+        "add" if args.len() >= 2 => {
             let dir = args[1].clone();
-            let operator = if args.len() == 4 {
-                args[3].clone()
-            } else {
-                format!("operator-{}", load_storage_nodes(&repo)?.len() + 1)
-            };
-            fs::create_dir_all(&dir).map_err(|_| StoreError::Io)?;
+            let mut operator = format!("operator-{}", load_storage_nodes(&repo)?.len() + 1);
+            let mut url: Option<String> = None;
+            let mut idx = 2;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--operator" if idx + 1 < args.len() => {
+                        operator = args[idx + 1].clone();
+                        idx += 2;
+                    }
+                    "--url" if idx + 1 < args.len() => {
+                        url = Some(args[idx + 1].clone());
+                        idx += 2;
+                    }
+                    _ => {
+                        return Err(CliFailure::Usage(
+                            "usage: alpha storage add <node_dir> [--operator <op>] [--url <http(s)://...>]",
+                        ));
+                    }
+                }
+            }
+            if url.is_none() {
+                fs::create_dir_all(&dir).map_err(|_| StoreError::Io)?;
+            }
             let mut nodes = load_storage_nodes(&repo)?;
-            if !nodes.iter().any(|n| n.dir == dir) {
+            if !nodes.iter().any(|n| n.dir == dir && n.url == url) {
                 nodes.push(StorageNodeRecord {
                     dir: dir.clone(),
                     operator: operator.clone(),
+                    url: url.clone(),
                 });
                 save_storage_nodes(&repo, &nodes)?;
             }
@@ -1674,7 +1703,6 @@ fn cmd_push(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     }
     let now_ms = env.clock.now_ms();
     let mut repo = open_repo(env)?;
-    let net_rec = load_network_record(&repo)?;
     let nodes_rec = load_storage_nodes(&repo)?;
     let epoch_keys = repo.active_epoch_keys()?;
     let head = read_head(&repo)?;
@@ -1696,6 +1724,68 @@ fn cmd_push(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     let local_snap = sm.head(&branch_ref_id).map(|(_, oid)| oid).ok_or_else(|| {
         CliFailure::Msg("ALPHA-E-REPO-001: branch has no snapshots to push".into())
     })?;
+
+    let remote_urls: Vec<String> = nodes_rec.iter().filter_map(|n| n.url.clone()).collect();
+    if !remote_urls.is_empty() {
+        let mut storage_urls = BTreeMap::new();
+        let mut certs = BTreeMap::new();
+        let mut primary_auth_pk: Option<[u8; 32]> = None;
+        for u in remote_urls {
+            let h = http_fetch_health(&u)?;
+            let (nid, apk, cert) = parse_remote_health(&h)?;
+            if primary_auth_pk.is_none() {
+                primary_auth_pk = Some(apk);
+            }
+            storage_urls.insert(nid, u);
+            certs.insert(nid, cert);
+        }
+        let auth_pk = primary_auth_pk
+            .ok_or_else(|| CliFailure::Msg("ALPHA-E-NET-001: no remote authority found".into()))?;
+        let auth_url = storage_urls
+            .values()
+            .next()
+            .cloned()
+            .ok_or_else(|| CliFailure::Msg("ALPHA-E-NET-001: no remote URL".into()))?;
+        let mut transport = HttpSyncTransport::new(auth_url, storage_urls);
+        let id_keys = repo.keystore().get_identity_keys()?;
+        let mut remote_sm = RefLogStateMachine::new(*repo.project_id());
+        let project_id = *repo.project_id();
+        let r_min = repo.durability().r_min;
+        let accept_single = repo.durability().single_copy_risk_accepted;
+        let mut rng = DynRng(&mut *env.rng);
+        let report = push_snapshot_to_network(
+            &mut transport,
+            &repo,
+            &mut rng,
+            &id_keys.signing_secret,
+            &epoch_keys,
+            project_id,
+            branch_ref_id,
+            meta.ref_class,
+            None,
+            local_snap,
+            &mut remote_sm,
+            0,
+            now_ms,
+            r_min,
+            accept_single,
+            &certs,
+            &auth_pk,
+            &[auth_pk],
+            1,
+        )?;
+        let _ = repo.update_eligible_replicas(report.durability.eligible_durable_replicas)?;
+        env.out_line(&format!(
+            "Pushed {} seq={} chunks={} replicas={} (remote HTTP).",
+            meta.name,
+            report.seq,
+            report.uploaded_chunks,
+            report.durability.eligible_durable_replicas
+        ));
+        return Ok(EXIT_OK);
+    }
+
+    let net_rec = load_network_record(&repo)?;
 
     let mut cluster = {
         let mut rng = DynRng(&mut *env.rng);
@@ -1724,7 +1814,6 @@ fn cmd_pull(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     }
     let now_ms = env.clock.now_ms();
     let mut repo = open_repo(env)?;
-    let net_rec = load_network_record(&repo)?;
     let nodes_rec = load_storage_nodes(&repo)?;
     let head = read_head(&repo)?;
     let branch_ref_id = match head {
@@ -1735,6 +1824,55 @@ fn cmd_pull(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             ));
         }
     };
+    let remote_urls: Vec<String> = nodes_rec.iter().filter_map(|n| n.url.clone()).collect();
+    if !remote_urls.is_empty() {
+        let mut storage_urls = BTreeMap::new();
+        let mut primary_auth_pk: Option<[u8; 32]> = None;
+        for u in remote_urls {
+            let h = http_fetch_health(&u)?;
+            let (nid, apk, _) = parse_remote_health(&h)?;
+            if primary_auth_pk.is_none() {
+                primary_auth_pk = Some(apk);
+            }
+            storage_urls.insert(nid, u);
+        }
+        let auth_pk = primary_auth_pk
+            .ok_or_else(|| CliFailure::Msg("ALPHA-E-NET-001: no remote authority found".into()))?;
+        let auth_url = storage_urls
+            .values()
+            .next()
+            .cloned()
+            .ok_or_else(|| CliFailure::Msg("ALPHA-E-NET-001: no remote URL".into()))?;
+        let mut transport = HttpSyncTransport::new(auth_url, storage_urls);
+        let ek = repo.active_epoch_keys()?;
+        let project_id = *repo.project_id();
+        let mut sm = RefLogStateMachine::replay_signed_store(project_id, &repo)?;
+        let local_head = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+        let report = pull_from_network(
+            &mut transport,
+            &mut repo,
+            &ek,
+            project_id,
+            &mut sm,
+            &[auth_pk],
+            1,
+            now_ms,
+        )?;
+        let remote_snap = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+        if let Some(rs) = remote_snap {
+            if Some(rs) != local_head {
+                repo.pin_root(rs)?;
+                materialize_snapshot_to_worktree(&repo, &env.cwd, local_head, rs)?;
+            }
+        }
+        env.out_line(&format!(
+            "Pulled {} entries (remote HTTP).",
+            report.applied_entries
+        ));
+        return Ok(EXIT_OK);
+    }
+
+    let net_rec = load_network_record(&repo)?;
     let mut cluster = {
         let mut rng = DynRng(&mut *env.rng);
         load_network_cluster(&net_rec, &nodes_rec, *repo.project_id(), now_ms, &mut rng)?
@@ -2186,6 +2324,7 @@ fn cmd_contribute(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> 
     let mut branch = String::from("main");
     let mut message: Option<String> = None;
     let mut out_path: Option<String> = None;
+    let mut relay_url: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -2205,16 +2344,20 @@ fn cmd_contribute(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> 
                 out_path = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--url" if i + 1 < args.len() => {
+                relay_url = Some(args[i + 1].clone());
+                i += 2;
+            }
             _ => {
                 return Err(CliFailure::Usage(
-                    "usage: alpha contribute --to <pubkey_hex> [--branch <branch>] -m <msg> --out <file>",
+                    "usage: alpha contribute --to <pubkey_hex> [--branch <branch>] -m <msg> --out <file> [--url <http(s)://...>]",
                 ));
             }
         }
     }
     let (Some(to_s), Some(msg_s), Some(out_s)) = (to_hex, message, out_path) else {
         return Err(CliFailure::Usage(
-            "usage: alpha contribute --to <pubkey_hex> [--branch <branch>] -m <msg> --out <file>",
+            "usage: alpha contribute --to <pubkey_hex> [--branch <branch>] -m <msg> --out <file> [--url <http(s)://...>]",
         ));
     };
 
@@ -2245,7 +2388,12 @@ fn cmd_contribute(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> 
     let enc = seal_inbox_message(&mut rng, &id_keys.signing_secret, recipient_pk, &payload)?;
     let wire = enc.to_cbor_bytes()?;
     fs::write(&out_s, &wire).map_err(|_| StoreError::Io)?;
-    env.out_line(&format!("Sealed contribution to {out_s}."));
+    if let Some(url) = relay_url {
+        http_post_inbox(&url, &hex_encode(repo.project_id()), &wire)?;
+        env.out_line(&format!("Sealed and relayed contribution to {url}."));
+    } else {
+        env.out_line(&format!("Sealed contribution to {out_s}."));
+    }
     Ok(EXIT_OK)
 }
 
@@ -2328,8 +2476,14 @@ fn cmd_grant(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             ));
             Ok(EXIT_OK)
         }
+        "fetch" if args.len() == 4 && args[2] == "--out" => {
+            let data = http_fetch_share(&args[1])?;
+            fs::write(&args[3], &data).map_err(|_| StoreError::Io)?;
+            env.out_line(&format!("Downloaded {} bytes to {}.", data.len(), args[3]));
+            Ok(EXIT_OK)
+        }
         _ => Err(CliFailure::Usage(
-            "usage: alpha grant <issue ... | verify <file>>",
+            "usage: alpha grant <issue ... | verify <file> | fetch <url> --out <file>>",
         )),
     }
 }

@@ -366,10 +366,10 @@ export function App() {
                 nodes={nodes}
                 lastSync={lastSync}
                 busy={busy}
-                onAddReplica={async (nodeId, domain) => {
+                onAddReplica={async (nodeId, domain, url) => {
                   setBusy(true);
                   try {
-                    const dur = await alphaApi.storageAdd(nodeId, domain);
+                    const dur = await alphaApi.storageAdd(nodeId, domain, url);
                     await refreshAll();
                     pushToast({
                       kind: dur.state === "Healthy" ? "success" : "warning",
@@ -468,14 +468,27 @@ export function App() {
                     setBusy(false);
                   }
                 }}
-                onIssueGrant={async (subject, ttlSecs, maxDl) => {
+                onIssueGrant={async (subject, ttlSecs, maxDl, relayUrl) => {
                   setBusy(true);
                   try {
-                    const g = await alphaApi.grantIssue(subject, ttlSecs, maxDl);
+                    const g = await alphaApi.grantIssue(subject, ttlSecs, maxDl, relayUrl);
                     setGrants((prev) => [g, ...prev]);
                     pushToast({ kind: "success", title: "Issued signed guest grant", detail: g.id });
                   } catch (err) {
                     handleError("Grant issuance failed", err);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onFetchShareUrl={async (shareUrl) => {
+                  setBusy(true);
+                  try {
+                    const data = await alphaApi.grantFetchUrl(shareUrl);
+                    pushToast({ kind: "success", title: "Fetched shared link" });
+                    return data;
+                  } catch (err) {
+                    handleError("Fetch shared link failed", err);
+                    throw err;
                   } finally {
                     setBusy(false);
                   }

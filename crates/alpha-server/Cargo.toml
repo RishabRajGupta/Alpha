@@ -1,0 +1,34 @@
+[package]
+name = "alpha-server"
+description = "Internet-ready HTTP/1.1 + HTTP/2 relay, storage node, zero-knowledge inbox, and guest-share server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "alpha-server"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
+alpha-collab = { version = "0.0.0", path = "../alpha-collab" }
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-node = { version = "0.0.0", path = "../alpha-node" }
+alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
+
+[dev-dependencies]
+alpha-net = { version = "0.0.0", path = "../alpha-net" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+alpha-store = { version = "0.0.0", path = "../alpha-store" }
+alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
+tempfile = "3"

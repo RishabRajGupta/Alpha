@@ -56,8 +56,8 @@ export const alphaApi = {
   repoMerge: (sourceBranch: string) => call<RepoStatus>("repo_merge", { sourceBranch }),
 
   storageList: () => call<StorageNodeItem[]>("storage_list"),
-  storageAdd: (nodeId: string, failureDomain: string) =>
-    call<DurabilityInfo>("storage_add", { nodeId, failureDomain }),
+  storageAdd: (nodeId: string, failureDomain: string, url?: string) =>
+    call<DurabilityInfo>("storage_add", { nodeId, failureDomain, url: url || null }),
   storageVerify: () => call<DurabilityInfo>("storage_verify"),
   syncPush: () => call<SyncResult>("sync_push"),
   syncPull: () => call<SyncResult>("sync_pull"),
@@ -67,10 +67,11 @@ export const alphaApi = {
   inboxSeal: (recipientPubkeyHex: string, branch: string, message: string, payload: string) =>
     call<string>("inbox_seal", { recipientPubkeyHex, branch, message, payload }),
   inboxOpen: (sealedCborHex: string) => call<DecryptedInbox>("inbox_open", { sealedCborHex }),
-  grantIssue: (subject: string, ttlSecs: number, maxDownloads: number) =>
-    call<GrantItem>("grant_issue", { subject, ttlSecs, maxDownloads }),
+  grantIssue: (subject: string, ttlSecs: number, maxDownloads: number, relayUrl?: string) =>
+    call<GrantItem>("grant_issue", { subject, ttlSecs, maxDownloads, relayUrl: relayUrl || null }),
   grantVerify: (grantCborHex: string, guestPubkeyHex: string) =>
     call<GrantVerify>("grant_verify", { grantCborHex, guestPubkeyHex }),
+  grantFetchUrl: (shareUrl: string) => call<string>("grant_fetch_url", { shareUrl }),
 
   crList: () => call<CrItem[]>("cr_list"),
   crCreate: (title: string, branch: string) => call<CrItem>("cr_create", { title, branch }),

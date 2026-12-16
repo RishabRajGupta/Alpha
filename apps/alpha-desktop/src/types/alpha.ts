@@ -63,6 +63,7 @@ export interface StorageNodeItem {
   nodeIdShort: string;
   failureDomain: string;
   status: string;
+  url?: string | null;
 }
 
 export interface SyncResult {
@@ -90,6 +91,7 @@ export interface GrantItem {
   maxDownloads: number;
   remainingDownloads: number;
   grantCborHex: string;
+  shareUrl?: string | null;
 }
 
 export interface GrantVerify {

@@ -6,7 +6,7 @@ interface Props {
   nodes: StorageNodeItem[];
   lastSync: SyncResult | null;
   busy: boolean;
-  onAddReplica: (nodeId: string, failureDomain: string) => Promise<void>;
+  onAddReplica: (nodeId: string, failureDomain: string, url?: string) => Promise<void>;
   onVerifyReplicas: () => Promise<void>;
   onPush: () => Promise<void>;
   onPull: () => Promise<void>;
@@ -26,6 +26,7 @@ export function ReplicasSyncView({
 }: Props) {
   const [nodeId, setNodeId] = useState("node-eu-1");
   const [domain, setDomain] = useState("eu-west-1");
+  const [remoteUrl, setRemoteUrl] = useState("");
 
   const pct = Math.min(100, Math.round((durability.eligibleReplicas / Math.max(1, durability.rMin)) * 100));
   const isHealthy = durability.state === "Healthy";
@@ -34,9 +35,10 @@ export function ReplicasSyncView({
   const submitNode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nodeId.trim() || !domain.trim() || busy) return;
-    await onAddReplica(nodeId.trim(), domain.trim());
+    await onAddReplica(nodeId.trim(), domain.trim(), remoteUrl.trim() || undefined);
     setNodeId(`node-${nodes.length + 2}`);
     setDomain(`region-${nodes.length + 2}`);
+    setRemoteUrl("");
   };
 
   return (
@@ -102,6 +104,7 @@ export function ReplicasSyncView({
                     <div style={{ fontWeight: 500 }}>{n.nodeIdShort}</div>
                     <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
                       domain:{n.failureDomain} · id:{n.nodeId}
+                      {n.url ? ` · ${n.url}` : ""}
                     </div>
                   </div>
                   <span className="pill pill-emerald">{n.status}</span>
@@ -139,6 +142,18 @@ export function ReplicasSyncView({
                 value={domain}
                 onChange={(e) => setDomain(e.target.value)}
                 required
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="remote-url-input">
+                Remote Relay URL (Optional http:// or https://)
+              </label>
+              <input
+                id="remote-url-input"
+                className="input mono"
+                placeholder="https://relay.example.com or http://127.0.0.1:8787"
+                value={remoteUrl}
+                onChange={(e) => setRemoteUrl(e.target.value)}
               />
             </div>
             <button type="submit" className="btn btn-primary" disabled={busy}>

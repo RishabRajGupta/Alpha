@@ -21,8 +21,9 @@ use alpha_format::{
 };
 use alpha_gov::{evaluate_cr_quorum, AuditChain, BranchPolicy};
 use alpha_net::{
-    pull_from_network, push_snapshot_to_network, reconcile_heads, InProcessSyncTransport,
-    ReconcileOutcome,
+    http_fetch_health, http_fetch_share, http_register_share, parse_remote_health,
+    pull_from_network, push_snapshot_to_network, reconcile_heads, HttpSyncTransport,
+    InProcessSyncTransport, ReconcileOutcome,
 };
 use alpha_node::{InMemoryNodeStorage, StorageNode, NODE_CLASS_STORAGE};
 use alpha_refs::{
@@ -134,6 +135,7 @@ pub struct StorageNodeDto {
     pub node_id_short: String,
     pub failure_domain: String,
     pub status: String,
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -167,6 +169,7 @@ pub struct GrantDto {
     pub max_downloads: u64,
     pub remaining_downloads: u64,
     pub grant_cbor_hex: String,
+    pub share_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,6 +254,7 @@ struct StorageNodeEntry {
     failure_domain: String,
     secret: [u8; 32],
     node_pk: [u8; 32],
+    url: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1164,7 +1168,8 @@ pub fn storage_list_inner(vault: &mut SessionVault) -> Result<Vec<StorageNodeDto
                 node_id: full[..16].to_string(),
                 node_id_short: n.label.clone(),
                 failure_domain: n.failure_domain.clone(),
-                status: "Online".to_string(),
+                status: if n.url.is_some() { "Remote".to_string() } else { "Online".to_string() },
+                url: n.url.clone(),
             }
         })
         .collect())
@@ -1174,6 +1179,7 @@ pub fn storage_add_inner(
     vault: &mut SessionVault,
     node_id: &str,
     failure_domain: &str,
+    url: Option<&str>,
 ) -> Result<DurabilityDto, ApiError> {
     let s = require_session(vault)?;
     if node_id.trim().is_empty() || failure_domain.trim().is_empty() {
@@ -1181,15 +1187,17 @@ pub fn storage_add_inner(
             "ALPHA-E-NET-002: node_id and failure_domain must be non-empty",
         ));
     }
+    let clean_url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     let secret = blake3_hash(format!("{node_id}::{failure_domain}").as_bytes());
     let sk = SecretKey::from_bytes(secret);
     let node_pk = ed25519_public_key(&sk);
-    if !s.storage_entries.iter().any(|n| n.node_pk == node_pk) {
+    if !s.storage_entries.iter().any(|n| n.node_pk == node_pk && n.url == clean_url) {
         s.storage_entries.push(StorageNodeEntry {
             label: node_id.trim().to_string(),
             failure_domain: failure_domain.trim().to_string(),
             secret,
             node_pk,
+            url: clean_url,
         });
         s.cluster = None;
     }
@@ -1227,7 +1235,6 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         ));
     }
     let now_ms = OsClock.now_ms();
-    ensure_cluster(s, now_ms)?;
     let ek = s
         .repo
         .active_epoch_keys()
@@ -1255,6 +1262,75 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         .head(&branch_ref_id)
         .map(|(_, oid)| oid)
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-REPO-001: branch has no snapshots to push"))?;
+    let remote_urls: Vec<String> = s
+        .storage_entries
+        .iter()
+        .filter_map(|n| n.url.clone())
+        .collect();
+    if !remote_urls.is_empty() {
+        let mut storage_urls = BTreeMap::new();
+        let mut certs = BTreeMap::new();
+        let mut primary_auth_pk: Option<[u8; 32]> = None;
+        for u in remote_urls {
+            let h = http_fetch_health(&u).map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let (nid, apk, cert) =
+                parse_remote_health(&h).map_err(|e| ApiError::from_msg(e.to_string()))?;
+            if primary_auth_pk.is_none() {
+                primary_auth_pk = Some(apk);
+            }
+            storage_urls.insert(nid, u);
+            certs.insert(nid, cert);
+        }
+        let auth_pk = primary_auth_pk
+            .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: no remote authority"))?;
+        let auth_url = storage_urls
+            .values()
+            .next()
+            .cloned()
+            .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: no remote URL"))?;
+        let mut transport = HttpSyncTransport::new(auth_url, storage_urls);
+        let project_id = *s.repo.project_id();
+        let r_min = s.repo.durability().r_min;
+        let accept_single = s.repo.durability().single_copy_risk_accepted;
+        let mut remote_sm = RefLogStateMachine::new(project_id);
+        let mut rng = OsRng;
+        let report = push_snapshot_to_network(
+            &mut transport,
+            &s.repo,
+            &mut rng,
+            &id_keys.signing_secret,
+            &ek,
+            project_id,
+            branch_ref_id,
+            meta.ref_class,
+            None,
+            snap_id,
+            &mut remote_sm,
+            0,
+            now_ms,
+            r_min,
+            accept_single,
+            &certs,
+            &auth_pk,
+            &[auth_pk],
+            1,
+        )
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        s.repo
+            .update_eligible_replicas(report.durability.eligible_durable_replicas)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let dur = durability_dto(&s.repo);
+        return Ok(SyncResultDto {
+            action: "push".to_string(),
+            seq: report.seq,
+            applied_entries: 1,
+            uploaded_chunks: report.uploaded_chunks,
+            durability: dur,
+            summary: format!("Pushed seq={} ({} chunks, remote HTTP)", report.seq, report.uploaded_chunks),
+        });
+    }
+
+    ensure_cluster(s, now_ms)?;
 
     let project_id = *s.repo.project_id();
     let r_min = s.repo.durability().r_min;
@@ -1325,7 +1401,6 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
 pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiError> {
     let s = require_session(vault)?;
     let now_ms = OsClock.now_ms();
-    ensure_cluster(s, now_ms)?;
     let ek = s
         .repo
         .active_epoch_keys()
@@ -1333,6 +1408,55 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
     let project_id = *s.repo.project_id();
     let mut sm = RefLogStateMachine::replay_signed_store(project_id, &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+
+    let remote_urls: Vec<String> = s
+        .storage_entries
+        .iter()
+        .filter_map(|n| n.url.clone())
+        .collect();
+    if !remote_urls.is_empty() {
+        let mut storage_urls = BTreeMap::new();
+        let mut primary_auth_pk: Option<[u8; 32]> = None;
+        for u in remote_urls {
+            let h = http_fetch_health(&u).map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let (nid, apk, _) =
+                parse_remote_health(&h).map_err(|e| ApiError::from_msg(e.to_string()))?;
+            if primary_auth_pk.is_none() {
+                primary_auth_pk = Some(apk);
+            }
+            storage_urls.insert(nid, u);
+        }
+        let auth_pk = primary_auth_pk
+            .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: no remote authority"))?;
+        let auth_url = storage_urls
+            .values()
+            .next()
+            .cloned()
+            .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: no remote URL"))?;
+        let mut transport = HttpSyncTransport::new(auth_url, storage_urls);
+        let report = pull_from_network(
+            &mut transport,
+            &mut s.repo,
+            &ek,
+            project_id,
+            &mut sm,
+            &[auth_pk],
+            1,
+            now_ms,
+        )
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let dur = durability_dto(&s.repo);
+        return Ok(SyncResultDto {
+            action: "pull".to_string(),
+            seq: report.last_seq,
+            applied_entries: report.applied_entries,
+            uploaded_chunks: 0,
+            durability: dur,
+            summary: format!("Pulled {} entries (remote HTTP, seq={})", report.applied_entries, report.last_seq),
+        });
+    }
+
+    ensure_cluster(s, now_ms)?;
     let cluster = s
         .cluster
         .as_mut()
@@ -1487,6 +1611,7 @@ pub fn grant_issue_inner(
     subject: &str,
     ttl_secs: u64,
     max_downloads: u64,
+    relay_url: Option<&str>,
 ) -> Result<GrantDto, ApiError> {
     let s = require_session(vault)?;
     let now_ms = OsClock.now_ms();
@@ -1520,6 +1645,19 @@ pub fn grant_issue_inner(
     .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let bytes = encode_canonical(&grant.to_cbor())
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let effective_relay = relay_url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .or_else(|| s.storage_entries.iter().find_map(|n| n.url.clone()));
+    let share_url = if let Some(ref base) = effective_relay {
+        let payload = format!("alpha-snapshot:{}", hex_encode(snap_id.as_bytes()));
+        Some(
+            http_register_share(base, &bytes, payload.as_bytes())
+                .map_err(|e| ApiError::from_msg(e.to_string()))?,
+        )
+    } else {
+        None
+    };
     let dto = GrantDto {
         id: format!("grant-{}", s.grants.len() + 1),
         guest_pubkey_hex: hex_encode(&guest_pk),
@@ -1527,9 +1665,15 @@ pub fn grant_issue_inner(
         max_downloads,
         remaining_downloads: max_downloads,
         grant_cbor_hex: hex_encode(&bytes),
+        share_url,
     };
     s.grants.push(dto.clone());
     Ok(dto)
+}
+
+pub fn grant_fetch_url_inner(share_url: &str) -> Result<String, ApiError> {
+    let data = http_fetch_share(share_url.trim()).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
 pub fn grant_verify_inner(
@@ -1865,11 +2009,12 @@ fn storage_add(
     state: tauri::State<'_, Mutex<SessionVault>>,
     node_id: String,
     failure_domain: String,
+    url: Option<String>,
 ) -> Result<DurabilityDto, ApiError> {
     let mut vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    storage_add_inner(&mut vault, &node_id, &failure_domain)
+    storage_add_inner(&mut vault, &node_id, &failure_domain, url.as_deref())
 }
 
 #[tauri::command]
@@ -1947,11 +2092,17 @@ fn grant_issue(
     subject: String,
     ttl_secs: u64,
     max_downloads: u64,
+    relay_url: Option<String>,
 ) -> Result<GrantDto, ApiError> {
     let mut vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    grant_issue_inner(&mut vault, &subject, ttl_secs, max_downloads)
+    grant_issue_inner(&mut vault, &subject, ttl_secs, max_downloads, relay_url.as_deref())
+}
+
+#[tauri::command]
+fn grant_fetch_url(share_url: String) -> Result<String, ApiError> {
+    grant_fetch_url_inner(&share_url)
 }
 
 #[tauri::command]
@@ -2045,6 +2196,7 @@ pub fn run() {
             inbox_open,
             grant_issue,
             grant_verify,
+            grant_fetch_url,
             cr_list,
             cr_create,
             cr_approve,
@@ -2099,9 +2251,9 @@ mod tests {
         let _ = repo_checkout_inner(&mut vault, "main").expect("back to main");
 
         // 4. Add 2 storage replicas in distinct failure domains -> Amber (9) promotes to Healthy (0)
-        let d1 = storage_add_inner(&mut vault, "node-east", "us-east-1").expect("add1");
+        let d1 = storage_add_inner(&mut vault, "node-east", "us-east-1", None).expect("add1");
         assert_eq!(d1.exit_code, 9);
-        let d2 = storage_add_inner(&mut vault, "node-west", "eu-west-1").expect("add2");
+        let d2 = storage_add_inner(&mut vault, "node-west", "eu-west-1", None).expect("add2");
         assert_eq!(d2.exit_code, 0);
         let push = sync_push_inner(&mut vault).expect("push");
         assert_eq!(push.seq, 1);
@@ -2116,7 +2268,7 @@ mod tests {
         let opened = inbox_open_inner(&mut vault, &sealed).expect("open");
         assert_eq!(opened.message, "hello ui");
 
-        let grant = grant_issue_inner(&mut vault, &pk, 3600, 2).expect("grant");
+        let grant = grant_issue_inner(&mut vault, &pk, 3600, 2, None).expect("grant");
         let gv = grant_verify_inner(&mut vault, &grant.grant_cbor_hex, &pk).expect("verify grant");
         assert!(gv.valid);
         assert_eq!(gv.remaining_downloads, 1);
