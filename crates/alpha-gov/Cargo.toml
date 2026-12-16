@@ -1,0 +1,20 @@
+[package]
+name = "alpha-gov"
+description = "Governance policy enforcement, multi-approver CR quorum, CI check attestations, and audit log verification (P3-2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+thiserror = { version = "2", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc", "derive"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

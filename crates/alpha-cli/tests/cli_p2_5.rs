@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::Path;
 
-use alpha_cli::{run_cli, CliEnv, EXIT_NOT_IMPLEMENTED, EXIT_OK, EXIT_SINGLE_COPY_AMBER};
+use alpha_cli::{run_cli, CliEnv, EXIT_OK, EXIT_SINGLE_COPY_AMBER};
 use alpha_crypto::{Argon2idParams, Clock, Rng};
 
 struct StepClock(u64);
@@ -48,17 +48,6 @@ fn run(env: &mut CliEnv, args: &[&str]) -> i32 {
     env.stdout.clear();
     env.stderr.clear();
     run_cli(args, env)
-}
-
-#[test]
-fn cli_phase3_commands_still_return_not_implemented() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut env = make_env(dir.path(), b"p2-5-pw", 0xA1FA_0001);
-    for cmd in ["inbox", "contribute"] {
-        let code = run(&mut env, &["alpha", cmd]);
-        assert_eq!(code, EXIT_NOT_IMPLEMENTED, "cmd `{cmd}` must exit 6");
-        assert!(env.stderr_str().contains("NotImplemented"));
-    }
 }
 
 #[test]

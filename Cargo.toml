@@ -14,6 +14,8 @@ members = [
   "crates/alpha-net",
   "crates/alpha-cli",
   "crates/alpha-mls",
+  "crates/alpha-collab",
+  "crates/alpha-gov",
   "crates/alpha-ffi",
 ]
 

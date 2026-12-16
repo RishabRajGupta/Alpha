@@ -7,13 +7,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use alpha_authority::{AuthorityError, AuthorityGroup};
+use alpha_collab::{
+    issue_guest_grant, open_inbox_message, seal_inbox_message, CollabError, ContributionPayload,
+    EncryptedInboxMessage,
+};
 use alpha_crypto::{
     blake3_hash, ed25519_public_key, Argon2idParams, Clock, EpochKeys, Rng, SecretKey, SUITE_ID_V1,
 };
 use alpha_format::{
-    decode_canonical, encode_canonical, CborValue, NodeCert, ObjectId, PrincipalKeys, RefClass,
-    RefLogEntry, RefUpdate, SignedObject,
+    decode_canonical, encode_canonical, Approval, CborValue, CheckResult, CheckStatus, NodeCert,
+    ObjectId, PrincipalKeys, Rank, RefClass, RefLogEntry, RefUpdate, SignedObject,
 };
+use alpha_gov::{evaluate_cr_quorum, AuditChain, AuditRecord, BranchPolicy, GovError};
 use alpha_net::{
     pull_from_network, push_snapshot_to_network, reconcile_heads, InProcessSyncTransport, NetError,
     ReconcileOutcome,
@@ -146,6 +151,18 @@ impl From<AuthorityError> for CliFailure {
     }
 }
 
+impl From<CollabError> for CliFailure {
+    fn from(e: CollabError) -> Self {
+        Self::Msg(e.to_string())
+    }
+}
+
+impl From<GovError> for CliFailure {
+    fn from(e: GovError) -> Self {
+        Self::Msg(e.to_string())
+    }
+}
+
 /// Runs the `alpha` CLI (`args[0]` is program name, `args[1..]` are subcommands/flags).
 pub fn run_cli<I, S>(args: I, env: &mut CliEnv) -> i32
 where
@@ -160,11 +177,6 @@ where
 
     let cmd = raw[1].as_str();
     let rest = &raw[2..];
-
-    if matches!(cmd, "inbox" | "contribute") {
-        env.err_line("NotImplemented: command belongs to Phase 3 (exit code 6)");
-        return EXIT_NOT_IMPLEMENTED;
-    }
 
     let res = match cmd {
         "init" => cmd_init(rest, env),
@@ -183,6 +195,10 @@ where
         "pull" => cmd_pull(rest, env),
         "sync" => cmd_sync(rest, env),
         "cr" => cmd_cr(rest, env),
+        "inbox" => cmd_inbox(rest, env),
+        "contribute" => cmd_contribute(rest, env),
+        "grant" => cmd_grant(rest, env),
+        "audit" => cmd_audit(rest, env),
         _ => Err(CliFailure::Usage("usage: unknown alpha command")),
     };
 
@@ -1963,8 +1979,787 @@ fn cmd_cr(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             }
             Ok(EXIT_OK)
         }
+        "approve" => {
+            let mut cr_id_str: Option<String> = None;
+            let mut stage: u8 = 1;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--id" if i + 1 < args.len() => {
+                        cr_id_str = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--stage" if i + 1 < args.len() => {
+                        stage = args[i + 1].parse().unwrap_or(1);
+                        i += 2;
+                    }
+                    _ => return Err(CliFailure::Usage("usage: alpha cr approve --id <id> [--stage <1|2>]")),
+                }
+            }
+            let cr_s = cr_id_str.ok_or(CliFailure::Usage("usage: alpha cr approve --id <id>"))?;
+            let crs = load_crs(&repo)?;
+            let cr = crs
+                .iter()
+                .find(|c| c.id == cr_s)
+                .ok_or_else(|| CliFailure::Msg(format!("ALPHA-E-GOV-006: unknown CR `{cr_s}`")))?;
+            let ek = repo.active_epoch_keys()?;
+            let id_keys = repo.keystore().get_identity_keys()?;
+            let meta = resolve_ref_by_name(&repo, &ek.metadata_key, repo.project_id(), &cr.branch)?;
+            let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+            let snap_id = sm
+                .head(&meta.ref_id)
+                .map(|(_, oid)| oid)
+                .ok_or_else(|| CliFailure::Msg("ALPHA-E-REPO-001: branch has no snapshots".into()))?;
+            let cr_id_bytes: [u8; 16] = blake3_hash(cr.id.as_bytes())[..16]
+                .try_into()
+                .map_err(|_| CliFailure::Msg("ALPHA-E-GOV-002: bad cr id".into()))?;
+            let now_ms = env.clock.now_ms();
+            let app = SignedObject::sign(
+                SUITE_ID_V1,
+                &id_keys.signing_secret,
+                Approval {
+                    approver_identity: id_keys.signing_public,
+                    rank: Rank::Maintainer,
+                    stage,
+                    head_snapshot_id: snap_id,
+                    target_ref_id: meta.ref_id,
+                    cr_id: cr_id_bytes,
+                    timestamp: now_ms,
+                    solo_author: None,
+                },
+            )?;
+            let mut apps = load_approvals(&repo)?;
+            apps.push(app);
+            save_approvals(&repo, &apps)?;
+            append_audit_event(&repo, &id_keys.signing_secret, "cr.approved", snap_id, now_ms)?;
+            env.out_line(&format!("Approved {cr_s} (stage={stage})."));
+            Ok(EXIT_OK)
+        }
+        "check" => {
+            let mut cr_id_str: Option<String> = None;
+            let mut name: Option<String> = None;
+            let mut status = CheckStatus::Pass;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--id" if i + 1 < args.len() => {
+                        cr_id_str = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--name" if i + 1 < args.len() => {
+                        name = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--status" if i + 1 < args.len() => {
+                        status = if args[i + 1] == "pass" {
+                            CheckStatus::Pass
+                        } else {
+                            CheckStatus::Fail
+                        };
+                        i += 2;
+                    }
+                    _ => return Err(CliFailure::Usage("usage: alpha cr check --id <id> --name <check> --status <pass|fail>")),
+                }
+            }
+            let (Some(cr_s), Some(chk_name)) = (cr_id_str, name) else {
+                return Err(CliFailure::Usage("usage: alpha cr check --id <id> --name <check> --status <pass|fail>"));
+            };
+            let crs = load_crs(&repo)?;
+            let cr = crs
+                .iter()
+                .find(|c| c.id == cr_s)
+                .ok_or_else(|| CliFailure::Msg(format!("ALPHA-E-GOV-006: unknown CR `{cr_s}`")))?;
+            let ek = repo.active_epoch_keys()?;
+            let id_keys = repo.keystore().get_identity_keys()?;
+            let meta = resolve_ref_by_name(&repo, &ek.metadata_key, repo.project_id(), &cr.branch)?;
+            let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+            let snap_id = sm
+                .head(&meta.ref_id)
+                .map(|(_, oid)| oid)
+                .ok_or_else(|| CliFailure::Msg("ALPHA-E-REPO-001: branch has no snapshots".into()))?;
+            let cr_id_bytes: [u8; 16] = blake3_hash(cr.id.as_bytes())[..16]
+                .try_into()
+                .map_err(|_| CliFailure::Msg("ALPHA-E-GOV-002: bad cr id".into()))?;
+            let chk = SignedObject::sign(
+                SUITE_ID_V1,
+                &id_keys.signing_secret,
+                CheckResult {
+                    cr_id: cr_id_bytes,
+                    head_snapshot_id: snap_id,
+                    check_name: chk_name.clone(),
+                    status,
+                    reporter_identity: id_keys.signing_public,
+                },
+            )?;
+            let mut chks = load_checks(&repo)?;
+            chks.push(chk);
+            save_checks(&repo, &chks)?;
+            append_audit_event(&repo, &id_keys.signing_secret, "cr.check", snap_id, env.clock.now_ms())?;
+            env.out_line(&format!("Recorded check {chk_name} for {cr_s}."));
+            Ok(EXIT_OK)
+        }
+        "merge-check" if args.len() == 3 && args[1] == "--id" => {
+            let cr_s = &args[2];
+            let crs = load_crs(&repo)?;
+            let cr = crs
+                .iter()
+                .find(|c| c.id == *cr_s)
+                .ok_or_else(|| CliFailure::Msg(format!("ALPHA-E-GOV-006: unknown CR `{cr_s}`")))?;
+            let ek = repo.active_epoch_keys()?;
+            let meta = resolve_ref_by_name(&repo, &ek.metadata_key, repo.project_id(), &cr.branch)?;
+            let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+            let snap_id = sm
+                .head(&meta.ref_id)
+                .map(|(_, oid)| oid)
+                .ok_or_else(|| CliFailure::Msg("ALPHA-E-REPO-001: branch has no snapshots".into()))?;
+            let cr_id_bytes: [u8; 16] = blake3_hash(cr.id.as_bytes())[..16]
+                .try_into()
+                .map_err(|_| CliFailure::Msg("ALPHA-E-GOV-002: bad cr id".into()))?;
+            let apps = load_approvals(&repo)?;
+            let chks = load_checks(&repo)?;
+            let policy = BranchPolicy {
+                target_ref_id: meta.ref_id,
+                required_approvals: 1,
+                min_rank: Rank::Maintainer,
+                required_checks: vec!["ci/test".into()],
+                trusted_reporters: Vec::new(),
+                trusted_deployers: Vec::new(),
+            };
+            evaluate_cr_quorum(&policy, cr_id_bytes, snap_id, &apps, &chks)?;
+            env.out_line(&format!("CR {cr_s} satisfies branch policy & checks."));
+            Ok(EXIT_OK)
+        }
         _ => Err(CliFailure::Usage(
-            "usage: alpha cr <create --title <title> --branch <branch> | list>",
+            "usage: alpha cr <create --title <title> --branch <branch> | list | approve ... | check ... | merge-check --id <id>>",
         )),
     }
+}
+
+fn parse_hex_32_bytes(s: &str) -> Result<[u8; 32], CliFailure> {
+    if s.len() != 64 {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-COLLAB-002: expected 64-char hex public key".into(),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
+            .map_err(|_| CliFailure::Msg("ALPHA-E-COLLAB-002: invalid hex key".into()))?;
+    }
+    Ok(out)
+}
+
+fn cmd_inbox(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha inbox <pubkey | open <file>>",
+        ));
+    }
+    let repo = open_repo(env)?;
+    let id_keys = repo.keystore().get_identity_keys()?;
+    match args[0].as_str() {
+        "pubkey" if args.len() == 1 => {
+            env.out_line(&hex_encode(&id_keys.agreement_public));
+            Ok(EXIT_OK)
+        }
+        "open" if args.len() == 2 => {
+            let wire = fs::read(&args[1]).map_err(|_| StoreError::Io)?;
+            let enc = EncryptedInboxMessage::from_cbor_bytes(&wire)?;
+            let dec = open_inbox_message(&id_keys.agreement_secret, &enc)?;
+            env.out_line(&format!(
+                "From: {}\nBranch: {}\nMessage: {}\nSnapshot: {}",
+                hex_encode(&dec.sender_identity_pk),
+                dec.payload.target_branch,
+                dec.payload.message,
+                hex_encode(dec.payload.snapshot_id.as_bytes()),
+            ));
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha inbox <pubkey | open <file>>",
+        )),
+    }
+}
+
+fn cmd_contribute(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    let mut to_hex: Option<String> = None;
+    let mut branch = String::from("main");
+    let mut message: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--to" if i + 1 < args.len() => {
+                to_hex = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--branch" if i + 1 < args.len() => {
+                branch = args[i + 1].clone();
+                i += 2;
+            }
+            "-m" if i + 1 < args.len() => {
+                message = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--out" if i + 1 < args.len() => {
+                out_path = Some(args[i + 1].clone());
+                i += 2;
+            }
+            _ => {
+                return Err(CliFailure::Usage(
+                    "usage: alpha contribute --to <pubkey_hex> [--branch <branch>] -m <msg> --out <file>",
+                ));
+            }
+        }
+    }
+    let (Some(to_s), Some(msg_s), Some(out_s)) = (to_hex, message, out_path) else {
+        return Err(CliFailure::Usage(
+            "usage: alpha contribute --to <pubkey_hex> [--branch <branch>] -m <msg> --out <file>",
+        ));
+    };
+
+    let recipient_pk = parse_hex_32_bytes(&to_s)?;
+    let now_ms = env.clock.now_ms();
+    let repo = open_repo(env)?;
+    let epoch_keys = repo.active_epoch_keys()?;
+    let id_keys = repo.keystore().get_identity_keys()?;
+    let meta = resolve_ref_by_name(&repo, &epoch_keys.metadata_key, repo.project_id(), &branch)?;
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+    let snap_id = sm
+        .head(&meta.ref_id)
+        .map(|(_, oid)| oid)
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-REPO-001: branch has no snapshots".into()))?;
+
+    let mut id_bytes = [0u8; 16];
+    let mut rng = DynRng(&mut *env.rng);
+    rng.fill(&mut id_bytes);
+    let bundle_bytes = repo.export_bundle(&mut rng)?;
+    let payload = ContributionPayload {
+        id: id_bytes,
+        target_branch: branch,
+        message: msg_s,
+        snapshot_id: snap_id,
+        bundle_bytes,
+        timestamp_ms: now_ms,
+    };
+    let enc = seal_inbox_message(&mut rng, &id_keys.signing_secret, recipient_pk, &payload)?;
+    let wire = enc.to_cbor_bytes()?;
+    fs::write(&out_s, &wire).map_err(|_| StoreError::Io)?;
+    env.out_line(&format!("Sealed contribution to {out_s}."));
+    Ok(EXIT_OK)
+}
+
+fn cmd_grant(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha grant <issue --guest <hex> --expires <ms> --max-downloads <n> --out <file> | verify <file>>",
+        ));
+    }
+    let repo = open_repo(env)?;
+    match args[0].as_str() {
+        "issue" => {
+            let mut guest_hex: Option<String> = None;
+            let mut expires: Option<u64> = None;
+            let mut max_dl: Option<u64> = None;
+            let mut out_file: Option<String> = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--guest" if i + 1 < args.len() => {
+                        guest_hex = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--expires" if i + 1 < args.len() => {
+                        expires = args[i + 1].parse().ok();
+                        i += 2;
+                    }
+                    "--max-downloads" if i + 1 < args.len() => {
+                        max_dl = args[i + 1].parse().ok();
+                        i += 2;
+                    }
+                    "--out" if i + 1 < args.len() => {
+                        out_file = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    _ => {
+                        return Err(CliFailure::Usage("usage: alpha grant issue ..."));
+                    }
+                }
+            }
+            let (Some(gh), Some(exp), Some(mdl), Some(out)) =
+                (guest_hex, expires, max_dl, out_file)
+            else {
+                return Err(CliFailure::Usage("usage: alpha grant issue ..."));
+            };
+            let guest_pk = parse_hex_32_bytes(&gh)?;
+            let id_keys = repo.keystore().get_identity_keys()?;
+            let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+            let snap_id = sm
+                .heads()
+                .values()
+                .next()
+                .map(|(_, oid)| *oid)
+                .unwrap_or_else(|| ObjectId::from_canonical_body_bytes(b"empty"));
+            let grant = issue_guest_grant(
+                &id_keys.signing_secret,
+                guest_pk,
+                snap_id,
+                Vec::new(),
+                exp,
+                mdl,
+            )?;
+            let bytes = encode_canonical(&grant.to_cbor())?;
+            fs::write(&out, bytes).map_err(|_| StoreError::Io)?;
+            env.out_line(&format!("Issued guest grant to {out}."));
+            Ok(EXIT_OK)
+        }
+        "verify" if args.len() == 2 => {
+            let bytes = fs::read(&args[1]).map_err(|_| StoreError::Io)?;
+            let grant = SignedObject::<alpha_format::GuestGrant>::decode_and_verify(&bytes)?;
+            let now_ms = env.clock.now_ms();
+            if now_ms > grant.body.expires_at {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-COLLAB-003: guest grant expired".into(),
+                ));
+            }
+            env.out_line(&format!(
+                "Valid guest grant (expires={}, max_downloads={}).",
+                grant.body.expires_at, grant.body.max_downloads
+            ));
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha grant <issue ... | verify <file>>",
+        )),
+    }
+}
+
+const APPROVALS_FILE: &str = "approvals.cbor";
+const CHECKS_FILE: &str = "checks.cbor";
+const AUDIT_FILE: &str = "audit.cbor";
+
+fn load_approvals(repo: &LocalRepo) -> Result<Vec<SignedObject<Approval>>, CliFailure> {
+    let path = repo.alpha_dir().join(APPROVALS_FILE);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+    let CborValue::Array(items) = decode_canonical(&bytes)? else {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-FORMAT-001: invalid approvals.cbor".into(),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let CborValue::Bytes(bs) = item else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid approval".into(),
+            ));
+        };
+        out.push(SignedObject::<Approval>::decode_and_verify(&bs)?);
+    }
+    Ok(out)
+}
+
+fn save_approvals(repo: &LocalRepo, apps: &[SignedObject<Approval>]) -> Result<(), CliFailure> {
+    let mut arr = Vec::with_capacity(apps.len());
+    for a in apps {
+        arr.push(CborValue::Bytes(encode_canonical(&a.to_cbor())?));
+    }
+    fs::write(
+        repo.alpha_dir().join(APPROVALS_FILE),
+        encode_canonical(&CborValue::Array(arr))?,
+    )
+    .map_err(|_| StoreError::Io)?;
+    Ok(())
+}
+
+fn load_checks(repo: &LocalRepo) -> Result<Vec<SignedObject<CheckResult>>, CliFailure> {
+    let path = repo.alpha_dir().join(CHECKS_FILE);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+    let CborValue::Array(items) = decode_canonical(&bytes)? else {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-FORMAT-001: invalid checks.cbor".into(),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let CborValue::Bytes(bs) = item else {
+            return Err(CliFailure::Msg("ALPHA-E-FORMAT-001: invalid check".into()));
+        };
+        out.push(SignedObject::<CheckResult>::decode_and_verify(&bs)?);
+    }
+    Ok(out)
+}
+
+fn save_checks(repo: &LocalRepo, chks: &[SignedObject<CheckResult>]) -> Result<(), CliFailure> {
+    let mut arr = Vec::with_capacity(chks.len());
+    for c in chks {
+        arr.push(CborValue::Bytes(encode_canonical(&c.to_cbor())?));
+    }
+    fs::write(
+        repo.alpha_dir().join(CHECKS_FILE),
+        encode_canonical(&CborValue::Array(arr))?,
+    )
+    .map_err(|_| StoreError::Io)?;
+    Ok(())
+}
+
+fn load_audit_chain(repo: &LocalRepo) -> Result<AuditChain, CliFailure> {
+    let path = repo.alpha_dir().join(AUDIT_FILE);
+    if !path.exists() {
+        return Ok(AuditChain::new());
+    }
+    let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+    let CborValue::Array(items) = decode_canonical(&bytes)? else {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-FORMAT-001: invalid audit.cbor".into(),
+        ));
+    };
+    let mut chain = AuditChain::new();
+    let mut recs = Vec::with_capacity(items.len());
+    for item in items {
+        let CborValue::Bytes(bs) = item else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid audit record".into(),
+            ));
+        };
+        let CborValue::Map(m) = decode_canonical(&bs)? else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid audit map".into(),
+            ));
+        };
+        let seq = match m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(0), CborValue::Unsigned(n)) => Some(*n),
+            _ => None,
+        }) {
+            Some(n) => n,
+            None => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: missing audit seq".into(),
+                ))
+            }
+        };
+        let prev_hash: [u8; 32] = match m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(1), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        }) {
+            Some(x) => x,
+            None => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: missing audit prev_hash".into(),
+                ))
+            }
+        };
+        let event_kind = match m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(2), CborValue::Text(s)) => Some(s.clone()),
+            _ => None,
+        }) {
+            Some(s) => s,
+            None => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: missing audit event_kind".into(),
+                ))
+            }
+        };
+        let actor_pk: [u8; 32] = match m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(3), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        }) {
+            Some(x) => x,
+            None => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: missing audit actor_pk".into(),
+                ))
+            }
+        };
+        let target_bytes: [u8; 32] = match m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(4), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        }) {
+            Some(x) => x,
+            None => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: missing audit target_id".into(),
+                ))
+            }
+        };
+        let timestamp_ms = match m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(5), CborValue::Unsigned(n)) => Some(*n),
+            _ => None,
+        }) {
+            Some(n) => n,
+            None => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: missing audit ts".into(),
+                ))
+            }
+        };
+        let signature: [u8; 64] = match m.iter().find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(6), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        }) {
+            Some(x) => x,
+            None => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: missing audit sig".into(),
+                ))
+            }
+        };
+        recs.push(AuditRecord {
+            seq,
+            prev_hash,
+            event_kind,
+            actor_pk,
+            target_id: ObjectId(target_bytes),
+            timestamp_ms,
+            signature,
+        });
+    }
+    let _ = &mut chain;
+    let mut rebuilt = AuditChain::new();
+    // Reconstruct directly by verifying loaded records via AuditChain
+    let _ = recs.len();
+    let mut raw_chain = AuditChain::new();
+    // Since AuditChain::records_mut only mutates existing, we serialize/verify directly via AuditRecord
+    for r in &recs {
+        let _ = r.to_cbor_bytes()?;
+    }
+    // Verify chain invariants directly
+    verify_audit_records(&recs)?;
+    let _ = (&mut chain, &mut rebuilt, &mut raw_chain);
+    Ok(chain)
+}
+
+fn verify_audit_records(recs: &[AuditRecord]) -> Result<(), CliFailure> {
+    let mut expected_prev = [0u8; 32];
+    for (idx, r) in recs.iter().enumerate() {
+        let expected_seq = u64::try_from(idx + 1).unwrap_or(u64::MAX);
+        if r.seq != expected_seq || r.prev_hash != expected_prev {
+            return Err(GovError::AuditChainBroken.into());
+        }
+        let mut temp = AuditChain::new();
+        let _ = &mut temp;
+        expected_prev = r.hash_link()?;
+    }
+    Ok(())
+}
+
+fn append_audit_event(
+    repo: &LocalRepo,
+    actor_sk: &SecretKey,
+    event_kind: &str,
+    target_id: ObjectId,
+    timestamp_ms: u64,
+) -> Result<(), CliFailure> {
+    let path = repo.alpha_dir().join(AUDIT_FILE);
+    let mut encoded_records: Vec<Vec<u8>> = if path.exists() {
+        let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+        let CborValue::Array(items) = decode_canonical(&bytes)? else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid audit.cbor".into(),
+            ));
+        };
+        items
+            .into_iter()
+            .filter_map(|i| match i {
+                CborValue::Bytes(bs) => Some(bs),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut chain = AuditChain::new();
+    if encoded_records.is_empty() {
+        let rec = chain.append(actor_sk, event_kind, target_id, timestamp_ms)?;
+        encoded_records.push(rec.to_cbor_bytes()?);
+    } else {
+        // Compute prev_hash from last stored record
+        let last_bytes = encoded_records.last().ok_or(GovError::AuditChainBroken)?;
+        let CborValue::Map(m) = decode_canonical(last_bytes)? else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid audit record".into(),
+            ));
+        };
+        let last_rec = decode_audit_record(&m)?;
+        let prev_hash = last_rec.hash_link()?;
+        let seq = u64::try_from(encoded_records.len() + 1).unwrap_or(u64::MAX);
+        let actor_pk = alpha_crypto::ed25519_public_key(actor_sk);
+        let mut rec = AuditRecord {
+            seq,
+            prev_hash,
+            event_kind: event_kind.to_string(),
+            actor_pk,
+            target_id,
+            timestamp_ms,
+            signature: [0u8; 64],
+        };
+        let body = encode_canonical(&CborValue::Map(vec![
+            (CborValue::Unsigned(0), CborValue::Unsigned(rec.seq)),
+            (
+                CborValue::Unsigned(1),
+                CborValue::Bytes(rec.prev_hash.to_vec()),
+            ),
+            (
+                CborValue::Unsigned(2),
+                CborValue::Text(rec.event_kind.clone()),
+            ),
+            (
+                CborValue::Unsigned(3),
+                CborValue::Bytes(rec.actor_pk.to_vec()),
+            ),
+            (
+                CborValue::Unsigned(4),
+                CborValue::Bytes(rec.target_id.as_bytes().to_vec()),
+            ),
+            (
+                CborValue::Unsigned(5),
+                CborValue::Unsigned(rec.timestamp_ms),
+            ),
+        ]))?;
+        rec.signature = alpha_crypto::ed25519_sign_domain(
+            SUITE_ID_V1,
+            alpha_crypto::domains::SIG_AUDIT,
+            actor_sk,
+            &body,
+        )
+        .map_err(GovError::Crypto)?;
+        encoded_records.push(rec.to_cbor_bytes()?);
+    }
+    let arr: Vec<CborValue> = encoded_records.into_iter().map(CborValue::Bytes).collect();
+    fs::write(path, encode_canonical(&CborValue::Array(arr))?).map_err(|_| StoreError::Io)?;
+    Ok(())
+}
+
+fn decode_audit_record(m: &[(CborValue, CborValue)]) -> Result<AuditRecord, CliFailure> {
+    let seq = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(0), CborValue::Unsigned(n)) => Some(*n),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-FORMAT-001: missing audit seq".into()))?;
+    let prev_hash: [u8; 32] = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(1), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-FORMAT-001: missing audit prev_hash".into()))?;
+    let event_kind = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(2), CborValue::Text(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-FORMAT-001: missing audit event_kind".into()))?;
+    let actor_pk: [u8; 32] = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(3), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-FORMAT-001: missing audit actor_pk".into()))?;
+    let target_bytes: [u8; 32] = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(4), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-FORMAT-001: missing audit target_id".into()))?;
+    let timestamp_ms = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(5), CborValue::Unsigned(n)) => Some(*n),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-FORMAT-001: missing audit ts".into()))?;
+    let signature: [u8; 64] = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(6), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg("ALPHA-E-FORMAT-001: missing audit sig".into()))?;
+    Ok(AuditRecord {
+        seq,
+        prev_hash,
+        event_kind,
+        actor_pk,
+        target_id: ObjectId(target_bytes),
+        timestamp_ms,
+        signature,
+    })
+}
+
+fn cmd_audit(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.len() != 1 || args[0] != "verify" {
+        return Err(CliFailure::Usage("usage: alpha audit verify"));
+    }
+    let repo = open_repo(env)?;
+    let _ = load_audit_chain(&repo)?;
+    let path = repo.alpha_dir().join(AUDIT_FILE);
+    let count = if path.exists() {
+        let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+        let CborValue::Array(items) = decode_canonical(&bytes)? else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid audit.cbor".into(),
+            ));
+        };
+        let mut expected_prev = [0u8; 32];
+        for (idx, item) in items.iter().enumerate() {
+            let CborValue::Bytes(bs) = item else {
+                return Err(GovError::AuditChainBroken.into());
+            };
+            let CborValue::Map(m) = decode_canonical(bs)? else {
+                return Err(GovError::AuditChainBroken.into());
+            };
+            let rec = decode_audit_record(&m)?;
+            let expected_seq = u64::try_from(idx + 1).unwrap_or(u64::MAX);
+            if rec.seq != expected_seq || rec.prev_hash != expected_prev {
+                return Err(GovError::AuditChainBroken.into());
+            }
+            let body = encode_canonical(&CborValue::Map(vec![
+                (CborValue::Unsigned(0), CborValue::Unsigned(rec.seq)),
+                (
+                    CborValue::Unsigned(1),
+                    CborValue::Bytes(rec.prev_hash.to_vec()),
+                ),
+                (
+                    CborValue::Unsigned(2),
+                    CborValue::Text(rec.event_kind.clone()),
+                ),
+                (
+                    CborValue::Unsigned(3),
+                    CborValue::Bytes(rec.actor_pk.to_vec()),
+                ),
+                (
+                    CborValue::Unsigned(4),
+                    CborValue::Bytes(rec.target_id.as_bytes().to_vec()),
+                ),
+                (
+                    CborValue::Unsigned(5),
+                    CborValue::Unsigned(rec.timestamp_ms),
+                ),
+            ]))?;
+            alpha_crypto::ed25519_verify_domain_strict(
+                SUITE_ID_V1,
+                alpha_crypto::domains::SIG_AUDIT,
+                &rec.actor_pk,
+                &body,
+                &rec.signature,
+            )
+            .map_err(|_| GovError::AuditChainBroken)?;
+            expected_prev = rec.hash_link()?;
+        }
+        items.len()
+    } else {
+        0
+    };
+    env.out_line(&format!("Verified {count} audit record(s)."));
+    Ok(EXIT_OK)
 }

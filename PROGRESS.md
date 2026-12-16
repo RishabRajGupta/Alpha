@@ -13,7 +13,7 @@
 - `P2-4`: **DONE** — Authority group (`crates/alpha-authority`: `#![no_std]` + `alloc`, `wasm32` compatible; Raft `RaftLogPos` sequencing, `SequencedRefLogEntry` quorum signing, multi-ref CAS, `NodeCert` registry/revocation, soft-state chunk directory per `ADR-0005`, and `MlsDeliveryService` `StaleEpoch` enforcement per `ADR-0021`).
 - `P2-5`: **DONE** — Sync engine & reconciler (`crates/alpha-net`), Phase 2 `alpha-cli` subcommands (`network`, `storage`, `push`, `pull`, `sync`, `cr`), `alpha-ffi` / `wasm32` Phase 2 bindings (`alpha_sync_session_*`, `WasmSyncSessionId`, `cbindgen` header), chaos/partition tests, and `CanaryGuard` log-scrub exit gate.
 
-## Phase 3 — Collaboration, Governance & Release Hardening (Next, Blocked on Approval)
-- `P3-1`: **PENDING** — Encrypted inbox, guest grants, and `alpha inbox` / `alpha contribute` collaboration workflows (replacing remaining exit `6` stubs).
-- `P3-2`: **PENDING** — Policy enforcement, multi-approver CR quorum, CI check attestations (`CheckResult` / `DeploymentRecord`), and audit log verification.
-- `P3-3`: **PENDING** — Background storage auditing/repair, GC/pinning sweep, and final Phase 3 release gate.
+## Phase 3 — Collaboration, Governance & Release Hardening (In Progress)
+- `P3-1`: **DONE** — Encrypted inbox (`alpha-collab`, X25519+HKDF+XChaCha20-Poly1305+Ed25519), `GuestGrant` expiry/download-quota enforcement, and `alpha contribute` / `alpha inbox` / `alpha grant` CLI commands (replacing remaining Phase 3 `NotImplemented` exit `6` stubs).
+- `P3-2`: **DONE** — Policy enforcement (`alpha-gov`), multi-approver CR quorum, `CheckResult` / `DeploymentRecord` verification, tamper-evident hash-chained `AuditChain`, and `alpha cr approve/check/merge-check` + `alpha audit verify` CLI commands.
+- `P3-3`: **PENDING** — Background storage auditing/repair, GC/pinning sweep, Phase 3 `alpha-ffi`/`wasm32` bindings, and final Phase 3 release gate.

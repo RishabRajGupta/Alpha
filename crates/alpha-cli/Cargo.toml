@@ -16,8 +16,10 @@ workspace = true
 
 [dependencies]
 alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
+alpha-collab = { version = "0.0.0", path = "../alpha-collab" }
 alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
 alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-gov = { version = "0.0.0", path = "../alpha-gov" }
 alpha-net = { version = "0.0.0", path = "../alpha-net" }
 alpha-node = { version = "0.0.0", path = "../alpha-node" }
 alpha-proto = { version = "0.0.0", path = "../alpha-proto" }

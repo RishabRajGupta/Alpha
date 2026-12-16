@@ -7,9 +7,7 @@
 use std::fs;
 use std::path::Path;
 
-use alpha_cli::{
-    run_cli, CliEnv, EXIT_ERROR, EXIT_NOT_IMPLEMENTED, EXIT_OK, EXIT_SINGLE_COPY_AMBER, EXIT_USAGE,
-};
+use alpha_cli::{run_cli, CliEnv, EXIT_ERROR, EXIT_OK, EXIT_SINGLE_COPY_AMBER, EXIT_USAGE};
 use alpha_crypto::{Argon2idParams, Clock, Rng};
 use alpha_store::SINGLE_COPY_AMBER_LABEL;
 
@@ -63,12 +61,8 @@ fn cli_exit_codes_usage_and_phase2_not_implemented() {
     assert_eq!(run(&mut env, &["alpha", "unknown-cmd"]), EXIT_USAGE);
     assert_eq!(run(&mut env, &["alpha", "snapshot"]), EXIT_USAGE);
 
-    // Phase 3+ unbuilt commands -> exit 6 (NotImplemented)
-    for cmd in ["inbox", "contribute"] {
-        let code = run(&mut env, &["alpha", cmd]);
-        assert_eq!(code, EXIT_NOT_IMPLEMENTED, "cmd `{cmd}` must exit 6");
-        assert!(env.stderr_str().contains("NotImplemented"));
-    }
+    // Unrecognized subcommands -> exit 2 (usage)
+    assert_eq!(run(&mut env, &["alpha", "nonexistent-subcmd"]), EXIT_USAGE);
 
     // `status` outside a repo -> exit 1 (`ALPHA-E-STORE-002`)
     assert_eq!(run(&mut env, &["alpha", "status"]), EXIT_ERROR);

@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Core crates (v1.1 E7, ADR-0007). Must stay alloc-only and build for wasm32.
-CORE_CRATES=(alpha-crypto alpha-format alpha-chunker alpha-vcs alpha-refs alpha-proto alpha-mls)
+CORE_CRATES=(alpha-crypto alpha-format alpha-chunker alpha-vcs alpha-refs alpha-proto alpha-mls alpha-collab alpha-gov)
 WASM_TARGET=wasm32-unknown-unknown
 
 wasm_build() {
@@ -39,7 +39,7 @@ case "${1:-all}" in
   deny)      cargo deny check ;;
   audit)     cargo audit ;;
   wasm)      wasm_build ;;
-  wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-vcs -p alpha-refs -p alpha-proto -p alpha-mls -p alpha-authority -p alpha-ffi ;;
+  wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-vcs -p alpha-refs -p alpha-proto -p alpha-mls -p alpha-authority -p alpha-collab -p alpha-gov -p alpha-ffi ;;
   all)
     "$0" fmt
     "$0" clippy

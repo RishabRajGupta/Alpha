@@ -78,8 +78,10 @@ name = "alpha-cli"
 version = "0.0.0"
 dependencies = [
  "alpha-authority",
+ "alpha-collab",
  "alpha-crypto",
  "alpha-format",
+ "alpha-gov",
  "alpha-net",
  "alpha-node",
  "alpha-proto",
@@ -88,6 +90,17 @@ dependencies = [
  "alpha-vcs",
  "getrandom",
  "tempfile",
+ "zeroize",
+]
+
+[[package]]
+name = "alpha-collab"
+version = "0.0.0"
+dependencies = [
+ "alpha-crypto",
+ "alpha-format",
+ "thiserror",
+ "wasm-bindgen-test",
  "zeroize",
 ]
 
@@ -147,6 +160,17 @@ dependencies = [
  "serde_json",
  "thiserror",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "alpha-gov"
+version = "0.0.0"
+dependencies = [
+ "alpha-crypto",
+ "alpha-format",
+ "thiserror",
+ "wasm-bindgen-test",
  "zeroize",
 ]
 
