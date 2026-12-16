@@ -1,0 +1,53 @@
+[package]
+name = "alpha-desktop"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "alpha_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.4"
+zeroize = { version = "1.9", features = ["alloc", "derive"] }
+
+alpha-crypto = { path = "../../../crates/alpha-crypto" }
+alpha-format = { path = "../../../crates/alpha-format" }
+alpha-chunker = { path = "../../../crates/alpha-chunker" }
+alpha-mls = { path = "../../../crates/alpha-mls" }
+alpha-store = { path = "../../../crates/alpha-store" }
+alpha-vcs = { path = "../../../crates/alpha-vcs" }
+alpha-refs = { path = "../../../crates/alpha-refs" }
+alpha-node = { path = "../../../crates/alpha-node" }
+alpha-authority = { path = "../../../crates/alpha-authority" }
+alpha-net = { path = "../../../crates/alpha-net" }
+alpha-collab = { path = "../../../crates/alpha-collab" }
+alpha-gov = { path = "../../../crates/alpha-gov" }
+
+[dev-dependencies]
+tempfile = "3"
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+[workspace]
