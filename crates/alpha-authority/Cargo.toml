@@ -1,0 +1,22 @@
+[package]
+name = "alpha-authority"
+description = "Alpha authority group: Raft ref-log sequencing, SequencedRefLogEntry quorum, multi-ref CAS, NodeCert registry/revocation, and MLS Delivery Service (P2-4, ADR-0021). Core-compatible: #![no_std] + alloc, wasm32-unknown-unknown."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-mls = { version = "0.0.0", path = "../alpha-mls" }
+alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+thiserror = { version = "2", default-features = false }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

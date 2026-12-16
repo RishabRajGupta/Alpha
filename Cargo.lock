@@ -47,6 +47,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-authority"
+version = "0.0.0"
+dependencies = [
+ "alpha-crypto",
+ "alpha-format",
+ "alpha-mls",
+ "alpha-proto",
+ "alpha-refs",
+ "thiserror",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "alpha-chunker"
 version = "0.0.0"
 dependencies = [

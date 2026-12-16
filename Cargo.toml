@@ -10,6 +10,7 @@ members = [
   "crates/alpha-store",
   "crates/alpha-proto",
   "crates/alpha-node",
+  "crates/alpha-authority",
   "crates/alpha-cli",
   "crates/alpha-mls",
   "crates/alpha-ffi",
