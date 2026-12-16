@@ -11,6 +11,7 @@ members = [
   "crates/alpha-proto",
   "crates/alpha-node",
   "crates/alpha-authority",
+  "crates/alpha-net",
   "crates/alpha-cli",
   "crates/alpha-mls",
   "crates/alpha-ffi",

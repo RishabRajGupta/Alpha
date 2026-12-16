@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use alpha_crypto::{
-    derive_epoch_keys, ed25519_generate, x25519_generate, Clock, IdentityKeys, Rng, SUITE_ID_V1,
+    blake3_hash, derive_epoch_keys, ed25519_generate, x25519_generate, Clock, EpochSecret,
+    IdentityKeys, Rng, SecretKey, SUITE_ID_V1,
 };
 use alpha_format::{
-    Object, ObjectId, PrincipalKeys, RefClass, RefLogEntry, RefUpdate, SignedObject,
+    NodeCert, Object, ObjectId, PrincipalKeys, RefClass, RefLogEntry, RefUpdate, SignedObject,
 };
 use alpha_refs::{
     create_named_ref, init_local_epoch, open_ref_meta, rename_named_ref, resolve_ref_by_name,
@@ -23,7 +24,13 @@ use alpha_vcs::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
+use alpha_authority::AuthorityGroup;
+#[cfg(not(target_arch = "wasm32"))]
 use alpha_crypto::Argon2idParams;
+#[cfg(not(target_arch = "wasm32"))]
+use alpha_net::{pull_from_network, push_snapshot_to_network, InProcessSyncTransport};
+#[cfg(not(target_arch = "wasm32"))]
+use alpha_node::{InMemoryNodeStorage, StorageNode, NODE_CLASS_STORAGE};
 #[cfg(not(target_arch = "wasm32"))]
 use alpha_store::{DurabilityStatus, LocalRepo};
 
@@ -759,5 +766,299 @@ pub(crate) fn verify(backend: &RepoBackend) -> Result<(), FfiError> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         RepoBackend::Local(l) => verify_generic(&l.repo, l.repo.project_id()),
+    }
+}
+
+pub(crate) fn create_in_memory_with_keys(
+    project_id: [u8; 16],
+    epoch_secret_bytes: [u8; 32],
+    r_min: u8,
+    accept_single_copy: bool,
+) -> Result<RepoBackend, FfiError> {
+    let durability_exit_code = if 1 >= r_min {
+        0
+    } else if accept_single_copy {
+        9
+    } else {
+        return Err(FfiError::InvalidArgument);
+    };
+
+    let mut rng = GetRandomRng;
+    let mut keystore = InMemoryKeyStore::new();
+    let (sign_sk, sign_pk) = ed25519_generate(&mut rng);
+    let (agree_sk, agree_pk) = x25519_generate(&mut rng);
+    keystore.put_identity_keys(IdentityKeys {
+        signing_secret: sign_sk,
+        signing_public: sign_pk,
+        agreement_secret: agree_sk,
+        agreement_public: agree_pk,
+    })?;
+    let es = EpochSecret::from_bytes(epoch_secret_bytes);
+    keystore.put_epoch_secret(0, es.duplicate())?;
+    let epoch_keys = derive_epoch_keys(SUITE_ID_V1, &es, &project_id)?;
+
+    let mut refs = InMemoryRefStore::new();
+    let main_meta = create_named_ref(
+        &mut rng,
+        &mut refs,
+        &epoch_keys.metadata_key,
+        &project_id,
+        "main",
+        RefClass::Main,
+        0,
+    )?;
+
+    Ok(RepoBackend::Memory(InMemoryRepoState {
+        project_id,
+        durability_exit_code,
+        keystore,
+        refs,
+        vcs: InMemoryVcsStore::new(),
+        head_ref_id: main_meta.ref_id,
+        staged: BTreeMap::new(),
+    }))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct SyncSessionState {
+    authority: AuthorityGroup<FixedClock>,
+    root_sk: SecretKey,
+    root_pk: [u8; 32],
+    auth_pk: [u8; 32],
+    nodes: BTreeMap<[u8; 32], StorageNode<InMemoryNodeStorage, FixedClock>>,
+    certs: BTreeMap<[u8; 32], SignedObject<NodeCert>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sync_session_create(now_ms: u64) -> Result<SyncSessionState, FfiError> {
+    let mut rng = GetRandomRng;
+    let (root_sk, root_pk) = ed25519_generate(&mut rng);
+    let (auth_sk, auth_pk) = ed25519_generate(&mut rng);
+    let authority = AuthorityGroup::new(FixedClock(now_ms), root_pk, vec![auth_sk], 1)?;
+    Ok(SyncSessionState {
+        authority,
+        root_sk,
+        root_pk,
+        auth_pk,
+        nodes: BTreeMap::new(),
+        certs: BTreeMap::new(),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sync_session_register_storage_node(
+    session: &mut SyncSessionState,
+    failure_domain: &str,
+) -> Result<[u8; 32], FfiError> {
+    let mut rng = GetRandomRng;
+    let (n_sk, n_pk) = ed25519_generate(&mut rng);
+    let op_id = blake3_hash(failure_domain.as_bytes());
+    let now_ms = 1_766_000_000_000u64;
+    let cert = SignedObject::sign(
+        SUITE_ID_V1,
+        &session.root_sk,
+        NodeCert {
+            node_id: n_pk,
+            class_bits: NODE_CLASS_STORAGE,
+            operator_identity: op_id,
+            failure_domain: failure_domain.to_string(),
+            not_before: now_ms.saturating_sub(600_000),
+            not_after: now_ms.saturating_add(86_400_000),
+            capabilities: vec!["storage".into()],
+            network_id: [0xA1u8; 16],
+        },
+    )?;
+    session.authority.register_node_cert(cert.clone())?;
+    let node = StorageNode::new(InMemoryNodeStorage::new(), FixedClock(now_ms), n_sk);
+    session.nodes.insert(n_pk, node);
+    session.certs.insert(n_pk, cert);
+    Ok(n_pk)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sync_session_push_repo(
+    session: &mut SyncSessionState,
+    repo: &mut RepoBackend,
+    branch_name: &str,
+    now_ms: u64,
+) -> Result<(u64, u8), FfiError> {
+    let mut rng = GetRandomRng;
+    match repo {
+        RepoBackend::Memory(mem) => {
+            let es = mem.keystore.get_epoch_secret(0)?;
+            let ek = derive_epoch_keys(SUITE_ID_V1, &es, &mem.project_id)?;
+            let id_keys = mem.keystore.get_identity_keys()?;
+            let bundle = MemoryBundle {
+                refs: &mut mem.refs,
+                vcs: &mut mem.vcs,
+            };
+            let meta =
+                resolve_ref_by_name(&bundle, &ek.metadata_key, &mem.project_id, branch_name)?;
+            let sm = RefLogStateMachine::replay_signed_store(mem.project_id, &bundle)?;
+            let snap_id = sm
+                .head(&meta.ref_id)
+                .map(|(_, oid)| oid)
+                .ok_or(FfiError::InvalidArgument)?;
+
+            let mut remote_sm = RefLogStateMachine::new(mem.project_id);
+            let existing = session
+                .authority
+                .get_reflog_entries(&mem.project_id, 0, usize::MAX);
+            for eb in &existing {
+                let se = alpha_format::SequencedRefLogEntry::decode_and_verify(eb)?;
+                remote_sm.apply_signed_entry(&se.entry, now_ms)?;
+            }
+            let remote_head = remote_sm.head(&meta.ref_id).map(|(_, oid)| oid);
+
+            let nodes_map: BTreeMap<[u8; 32], &mut StorageNode<InMemoryNodeStorage, FixedClock>> =
+                session.nodes.iter_mut().map(|(k, v)| (*k, v)).collect();
+            let mut transport = InProcessSyncTransport {
+                authority: &mut session.authority,
+                storage_nodes: nodes_map,
+                drop_storage: false,
+            };
+            let auth_pks = [session.auth_pk];
+            let report = push_snapshot_to_network(
+                &mut transport,
+                &bundle,
+                &mut rng,
+                &id_keys.signing_secret,
+                &ek,
+                mem.project_id,
+                meta.ref_id,
+                meta.ref_class,
+                remote_head,
+                snap_id,
+                &mut remote_sm,
+                0,
+                now_ms,
+                2,
+                true,
+                &session.certs,
+                &session.root_pk,
+                &auth_pks,
+                1,
+            )?;
+            let code = report.durability.state().cli_exit_code();
+            mem.durability_exit_code = code;
+            let code_u8 = u8::try_from(code).unwrap_or(1);
+            Ok((report.seq, code_u8))
+        }
+        RepoBackend::Local(local) => {
+            let ek = local.repo.active_epoch_keys()?;
+            let id_keys = local.repo.keystore().get_identity_keys()?;
+            let project_id = *local.repo.project_id();
+            let meta =
+                resolve_ref_by_name(&local.repo, &ek.metadata_key, &project_id, branch_name)?;
+            let sm = RefLogStateMachine::replay_signed_store(project_id, &local.repo)?;
+            let snap_id = sm
+                .head(&meta.ref_id)
+                .map(|(_, oid)| oid)
+                .ok_or(FfiError::InvalidArgument)?;
+            let mut remote_sm = RefLogStateMachine::new(project_id);
+            for eb in session
+                .authority
+                .get_reflog_entries(&project_id, 0, usize::MAX)
+            {
+                let se = alpha_format::SequencedRefLogEntry::decode_and_verify(&eb)?;
+                remote_sm.apply_signed_entry(&se.entry, now_ms)?;
+            }
+            let remote_head = remote_sm.head(&meta.ref_id).map(|(_, oid)| oid);
+            let nodes_map: BTreeMap<[u8; 32], &mut StorageNode<InMemoryNodeStorage, FixedClock>> =
+                session.nodes.iter_mut().map(|(k, v)| (*k, v)).collect();
+            let mut transport = InProcessSyncTransport {
+                authority: &mut session.authority,
+                storage_nodes: nodes_map,
+                drop_storage: false,
+            };
+            let auth_pks = [session.auth_pk];
+            let report = push_snapshot_to_network(
+                &mut transport,
+                &local.repo,
+                &mut rng,
+                &id_keys.signing_secret,
+                &ek,
+                project_id,
+                meta.ref_id,
+                meta.ref_class,
+                remote_head,
+                snap_id,
+                &mut remote_sm,
+                0,
+                now_ms,
+                local.repo.durability().r_min,
+                local.repo.durability().single_copy_risk_accepted,
+                &session.certs,
+                &session.root_pk,
+                &auth_pks,
+                1,
+            )?;
+            let replicas = report.durability.eligible_durable_replicas;
+            let state = local.repo.update_eligible_replicas(replicas)?;
+            let code_u8 = u8::try_from(state.cli_exit_code()).unwrap_or(1);
+            Ok((report.seq, code_u8))
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sync_session_pull_repo(
+    session: &mut SyncSessionState,
+    repo: &mut RepoBackend,
+    now_ms: u64,
+) -> Result<usize, FfiError> {
+    match repo {
+        RepoBackend::Memory(mem) => {
+            let es = mem.keystore.get_epoch_secret(0)?;
+            let ek = derive_epoch_keys(SUITE_ID_V1, &es, &mem.project_id)?;
+            let mut bundle = MemoryBundle {
+                refs: &mut mem.refs,
+                vcs: &mut mem.vcs,
+            };
+            let mut sm = RefLogStateMachine::new(mem.project_id);
+            let nodes_map: BTreeMap<[u8; 32], &mut StorageNode<InMemoryNodeStorage, FixedClock>> =
+                session.nodes.iter_mut().map(|(k, v)| (*k, v)).collect();
+            let mut transport = InProcessSyncTransport {
+                authority: &mut session.authority,
+                storage_nodes: nodes_map,
+                drop_storage: false,
+            };
+            let auth_pks = [session.auth_pk];
+            let report = pull_from_network(
+                &mut transport,
+                &mut bundle,
+                &ek,
+                mem.project_id,
+                &mut sm,
+                &auth_pks,
+                1,
+                now_ms,
+            )?;
+            Ok(report.applied_entries)
+        }
+        RepoBackend::Local(local) => {
+            let ek = local.repo.active_epoch_keys()?;
+            let project_id = *local.repo.project_id();
+            let mut sm = RefLogStateMachine::replay_signed_store(project_id, &local.repo)?;
+            let nodes_map: BTreeMap<[u8; 32], &mut StorageNode<InMemoryNodeStorage, FixedClock>> =
+                session.nodes.iter_mut().map(|(k, v)| (*k, v)).collect();
+            let mut transport = InProcessSyncTransport {
+                authority: &mut session.authority,
+                storage_nodes: nodes_map,
+                drop_storage: false,
+            };
+            let auth_pks = [session.auth_pk];
+            let report = pull_from_network(
+                &mut transport,
+                &mut local.repo,
+                &ek,
+                project_id,
+                &mut sm,
+                &auth_pks,
+                1,
+                now_ms,
+            )?;
+            Ok(report.applied_entries)
+        }
     }
 }

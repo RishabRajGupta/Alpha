@@ -77,8 +77,12 @@ dependencies = [
 name = "alpha-cli"
 version = "0.0.0"
 dependencies = [
+ "alpha-authority",
  "alpha-crypto",
  "alpha-format",
+ "alpha-net",
+ "alpha-node",
+ "alpha-proto",
  "alpha-refs",
  "alpha-store",
  "alpha-vcs",
@@ -111,11 +115,15 @@ dependencies = [
 name = "alpha-ffi"
 version = "0.0.0"
 dependencies = [
+ "alpha-authority",
  "alpha-chunker",
  "alpha-cli",
  "alpha-crypto",
  "alpha-format",
  "alpha-mls",
+ "alpha-net",
+ "alpha-node",
+ "alpha-proto",
  "alpha-refs",
  "alpha-store",
  "alpha-vcs",
@@ -157,6 +165,24 @@ dependencies = [
  "openmls_traits",
  "thiserror",
  "wasm-bindgen-test",
+ "zeroize",
+]
+
+[[package]]
+name = "alpha-net"
+version = "0.0.0"
+dependencies = [
+ "alpha-authority",
+ "alpha-chunker",
+ "alpha-crypto",
+ "alpha-format",
+ "alpha-mls",
+ "alpha-node",
+ "alpha-proto",
+ "alpha-refs",
+ "alpha-store",
+ "alpha-vcs",
+ "thiserror",
  "zeroize",
 ]
 

@@ -15,8 +15,12 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
 alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
 alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-net = { version = "0.0.0", path = "../alpha-net" }
+alpha-node = { version = "0.0.0", path = "../alpha-node" }
+alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
 alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
 alpha-store = { version = "0.0.0", path = "../alpha-store" }
 alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }

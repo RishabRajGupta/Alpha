@@ -75,6 +75,18 @@ typedef enum AlphaStatus {
    */
   ALPHA_STATUS_STORE_ERROR = 16,
   /**
+   * Network sync/reconciliation failure (`ALPHA-E-NET-NNN`).
+   */
+  ALPHA_STATUS_NET_ERROR = 17,
+  /**
+   * Storage/relay node failure (`ALPHA-E-NODE-NNN`).
+   */
+  ALPHA_STATUS_NODE_ERROR = 18,
+  /**
+   * Authority quorum/ref-log sequencer failure (`ALPHA-E-GOV-NNN`).
+   */
+  ALPHA_STATUS_AUTHORITY_ERROR = 19,
+  /**
    * Panic intercepted at FFI boundary (`ALPHA-E-FFI-098`).
    */
   ALPHA_STATUS_INTERNAL_PANIC = 98,
@@ -99,6 +111,11 @@ typedef struct AlphaIdentityHandle AlphaIdentityHandle;
  * Opaque repository handle (in-memory or local `.alpha/`, intentionally not `#[repr(C)]`).
  */
 typedef struct AlphaRepoHandle AlphaRepoHandle;
+
+/**
+ * Opaque Phase 2 sync session handle (`[REDACTED]` Debug/Display).
+ */
+typedef struct AlphaSyncSessionHandle AlphaSyncSessionHandle;
 
 /**
  * Owned byte buffer returned across the C ABI (`alpha_free` zeroizes and frees).
@@ -466,6 +483,71 @@ enum AlphaStatus alpha_repo_branch_rename(struct AlphaRepoHandle *handle,
  * `handle` must be a valid non-null [`AlphaRepoHandle`] pointer.
  */
 enum AlphaStatus alpha_repo_verify(const struct AlphaRepoHandle *handle);
+
+/**
+ * Creates an in-memory repository handle seeded with an explicit `project_id` and `epoch_secret` (`P2-5`).
+ *
+ * # Safety
+ * `project_id_ptr` (16 bytes), `epoch_secret_ptr` (32 bytes), and `out_handle` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_create_in_memory_with_keys(const uint8_t *project_id_ptr,
+                                                       const uint8_t *epoch_secret_ptr,
+                                                       uint8_t r_min,
+                                                       bool accept_single_copy,
+                                                       struct AlphaRepoHandle **out_handle);
+
+/**
+ * Creates a Phase 2 network sync session (`AuthorityGroup` + `StorageNode`s).
+ *
+ * # Safety
+ * `out_handle` must be a valid non-null writable pointer.
+ */
+enum AlphaStatus alpha_sync_session_create(uint64_t now_ms,
+                                           struct AlphaSyncSessionHandle **out_handle);
+
+/**
+ * Registers a storage node in the given failure domain on `session`.
+ *
+ * # Safety
+ * `session`, `domain_ptr` (`domain_len` bytes), and `out_node_id_32` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_sync_session_register_storage_node(struct AlphaSyncSessionHandle *session,
+                                                          const uint8_t *domain_ptr,
+                                                          size_t domain_len,
+                                                          uint8_t *out_node_id_32);
+
+/**
+ * Pushes the branch head in `repo` to the sync session's storage nodes & authority.
+ *
+ * # Safety
+ * `session`, `repo`, `branch_ptr` (`branch_len` bytes), `out_seq`, and `out_durability_code` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_sync_session_push_repo(struct AlphaSyncSessionHandle *session,
+                                              struct AlphaRepoHandle *repo,
+                                              const uint8_t *branch_ptr,
+                                              size_t branch_len,
+                                              uint64_t now_ms,
+                                              uint64_t *out_seq,
+                                              uint8_t *out_durability_code);
+
+/**
+ * Pulls sequenced updates and encrypted chunks from `session` into `repo`.
+ *
+ * # Safety
+ * `session`, `repo`, and `out_applied_entries` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_sync_session_pull_repo(struct AlphaSyncSessionHandle *session,
+                                              struct AlphaRepoHandle *repo,
+                                              uint64_t now_ms,
+                                              size_t *out_applied_entries);
+
+/**
+ * Frees an opaque [`AlphaSyncSessionHandle`]. Null pointers are safely ignored.
+ *
+ * # Safety
+ * `handle` must be null or a pointer previously returned by `alpha_sync_session_create`.
+ */
+void alpha_sync_session_free(struct AlphaSyncSessionHandle *handle);
 
 #ifdef __cplusplus
 }  // extern "C"

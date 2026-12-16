@@ -11,6 +11,15 @@ use crate::repo_ops::{self, RepoBackend};
 use crate::{
     AlphaChunkRefHandle, AlphaEpochHandle, AlphaIdentityHandle, FfiError, ALPHA_FFI_ABI_VERSION,
 };
+use alpha_authority::AuthorityGroup;
+use alpha_crypto::{ed25519_public_key, Clock, SecretKey};
+
+struct WasmFixedClock(u64);
+impl Clock for WasmFixedClock {
+    fn now_ms(&self) -> u64 {
+        self.0
+    }
+}
 
 struct HandleRegistry {
     next_id: u32,
@@ -18,6 +27,7 @@ struct HandleRegistry {
     epochs: BTreeMap<u32, AlphaEpochHandle>,
     chunk_refs: BTreeMap<u32, AlphaChunkRefHandle>,
     repos: BTreeMap<u32, RepoBackend>,
+    sync_sessions: BTreeMap<u32, AuthorityGroup<WasmFixedClock>>,
 }
 
 impl HandleRegistry {
@@ -28,6 +38,7 @@ impl HandleRegistry {
             epochs: BTreeMap::new(),
             chunk_refs: BTreeMap::new(),
             repos: BTreeMap::new(),
+            sync_sessions: BTreeMap::new(),
         }
     }
 
@@ -514,5 +525,89 @@ pub fn wasm_repo_verify(handle: &WasmRepoId) -> Result<(), FfiError> {
         let r = reg.borrow();
         let repo = r.repos.get(&handle.0).ok_or(FfiError::InvalidHandle)?;
         repo_ops::verify(repo)
+    })
+}
+
+/// Opaque Phase 2 sync session token (`[REDACTED]` Debug/Display; zeroized on free or drop).
+pub struct WasmSyncSessionId(u32);
+
+impl fmt::Debug for WasmSyncSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl fmt::Display for WasmSyncSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl Drop for WasmSyncSessionId {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            let id = self.0;
+            self.0 = 0;
+            let _ = REGISTRY.try_with(|reg| {
+                let _ = reg.borrow_mut().sync_sessions.remove(&id);
+            });
+        }
+    }
+}
+
+pub fn wasm_sync_session_create(
+    now_ms: u64,
+    signer_secret: &[u8; 32],
+) -> Result<WasmSyncSessionId, FfiError> {
+    let sk = SecretKey::from_bytes(*signer_secret);
+    let pk = ed25519_public_key(&sk);
+    let auth = AuthorityGroup::new(WasmFixedClock(now_ms), pk, vec![sk], 1)?;
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let id = r.alloc_id()?;
+        r.sync_sessions.insert(id, auth);
+        Ok(WasmSyncSessionId(id))
+    })
+}
+
+pub fn wasm_sync_propose_update(
+    handle: &WasmSyncSessionId,
+    signed_entry_cbor: &[u8],
+) -> Result<Vec<u8>, FfiError> {
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let auth = r
+            .sync_sessions
+            .get_mut(&handle.0)
+            .ok_or(FfiError::InvalidHandle)?;
+        let seq_entry = auth.propose_ref_update(signed_entry_cbor)?;
+        Ok(seq_entry.encode()?)
+    })
+}
+
+pub fn wasm_sync_get_reflog(
+    handle: &WasmSyncSessionId,
+    project_id: &[u8; 16],
+    since_seq: u64,
+) -> Result<Vec<Vec<u8>>, FfiError> {
+    REGISTRY.with(|reg| {
+        let r = reg.borrow();
+        let auth = r
+            .sync_sessions
+            .get(&handle.0)
+            .ok_or(FfiError::InvalidHandle)?;
+        Ok(auth.get_reflog_entries(project_id, since_seq, 256))
+    })
+}
+
+pub fn wasm_sync_session_free(mut handle: WasmSyncSessionId) -> Result<(), FfiError> {
+    let id = handle.0;
+    handle.0 = 0;
+    REGISTRY.with(|reg| {
+        reg.borrow_mut()
+            .sync_sessions
+            .remove(&id)
+            .map(|_| ())
+            .ok_or(FfiError::InvalidHandle)
     })
 }

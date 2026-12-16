@@ -6,11 +6,14 @@
 ## Phase 1 — Local-Only Encrypted VCS — COMPLETE (`v0.2.0-phase1`)
 - `P1-1`..`P1-5`: **DONE** — `alpha-vcs`, `alpha-refs`, `alpha-store`, `alpha-cli` (`alpha`), and Phase 1 `alpha-ffi` / `wasm32` bindings, `proptest`, and log-scrub canary gate.
 
-## Phase 2 — Networked Sync, Authority, Storage Nodes & MLS (In Progress)
+## Phase 2 — Networked Sync, Authority, Storage Nodes & MLS — COMPLETE
 - `P2-1`: **DONE** — Wire protocol framing & canonical CBOR messages (`/alpha/sync/1` in `crates/alpha-proto`, `#![no_std]` + `alloc`, `wasm32` compatible).
 - `P2-2`: **DONE** — Production `alpha-mls` Delivery Service (`MlsDeliveryService` CAS `StaleEpoch`, single-use `KeyPackage`s, `ADR-0021`), `MlsDevice` roster verification, 100-epoch catch-up, and `KeyLogEntry` chain (`ADR-0014`).
 - `P2-3`: **DONE** — Storage & relay node (`crates/alpha-node`: `/alpha/sync/1` handlers, `ALP1` blinded chunk storage, `alpha/v1/audit-answer`, `ReplicaReceipt` diversity per `ADR-0008`, `ADR-0004` durability, MLS/ref-log relay).
 - `P2-4`: **DONE** — Authority group (`crates/alpha-authority`: `#![no_std]` + `alloc`, `wasm32` compatible; Raft `RaftLogPos` sequencing, `SequencedRefLogEntry` quorum signing, multi-ref CAS, `NodeCert` registry/revocation, soft-state chunk directory per `ADR-0005`, and `MlsDeliveryService` `StaleEpoch` enforcement per `ADR-0021`).
+- `P2-5`: **DONE** — Sync engine & reconciler (`crates/alpha-net`), Phase 2 `alpha-cli` subcommands (`network`, `storage`, `push`, `pull`, `sync`, `cr`), `alpha-ffi` / `wasm32` Phase 2 bindings (`alpha_sync_session_*`, `WasmSyncSessionId`, `cbindgen` header), chaos/partition tests, and `CanaryGuard` log-scrub exit gate.
 
-## Next (Blocked on Approval Before `P2-5`)
-- `P2-5`: **PENDING** — Client sync (`crates/alpha-net`), `alpha network` / `storage` / `sync` / `push` / `pull` CLI commands, `alpha-ffi` / `wasm32` Phase 2 bindings, `alpha-sim` deterministic chaos tests, and Phase 2 CI exit gate.
+## Phase 3 — Collaboration, Governance & Release Hardening (Next, Blocked on Approval)
+- `P3-1`: **PENDING** — Encrypted inbox, guest grants, and `alpha inbox` / `alpha contribute` collaboration workflows (replacing remaining exit `6` stubs).
+- `P3-2`: **PENDING** — Policy enforcement, multi-approver CR quorum, CI check attestations (`CheckResult` / `DeploymentRecord`), and audit log verification.
+- `P3-3`: **PENDING** — Background storage auditing/repair, GC/pinning sweep, and final Phase 3 release gate.

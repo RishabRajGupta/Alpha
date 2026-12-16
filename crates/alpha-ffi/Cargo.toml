@@ -22,6 +22,7 @@ expect_used = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [dependencies]
+alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
 alpha-chunker = { version = "0.0.0", path = "../alpha-chunker" }
 alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
 alpha-format = { version = "0.0.0", path = "../alpha-format" }
@@ -33,6 +34,9 @@ thiserror = { version = "2", default-features = false }
 zeroize = { version = "1.9", default-features = false, features = ["alloc", "derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+alpha-net = { version = "0.0.0", path = "../alpha-net" }
+alpha-node = { version = "0.0.0", path = "../alpha-node" }
+alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
 alpha-store = { version = "0.0.0", path = "../alpha-store" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

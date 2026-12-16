@@ -6,8 +6,19 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use alpha_crypto::{Argon2idParams, Clock, EpochKeys, Rng, SUITE_ID_V1};
-use alpha_format::{ObjectId, PrincipalKeys, RefClass, RefLogEntry, RefUpdate, SignedObject};
+use alpha_authority::{AuthorityError, AuthorityGroup};
+use alpha_crypto::{
+    blake3_hash, ed25519_public_key, Argon2idParams, Clock, EpochKeys, Rng, SecretKey, SUITE_ID_V1,
+};
+use alpha_format::{
+    decode_canonical, encode_canonical, CborValue, NodeCert, ObjectId, PrincipalKeys, RefClass,
+    RefLogEntry, RefUpdate, SignedObject,
+};
+use alpha_net::{
+    pull_from_network, push_snapshot_to_network, reconcile_heads, InProcessSyncTransport, NetError,
+    ReconcileOutcome,
+};
+use alpha_node::{NodeChunkStorage, NodeError, StorageNode, NODE_CLASS_STORAGE};
 use alpha_refs::{
     create_named_ref, open_ref_meta, rename_named_ref, resolve_ref_by_name, KeyStore, RefId,
     RefLogStateMachine, RefMeta, RefStore,
@@ -123,6 +134,18 @@ impl From<alpha_format::FormatError> for CliFailure {
     }
 }
 
+impl From<NetError> for CliFailure {
+    fn from(e: NetError) -> Self {
+        Self::Msg(e.to_string())
+    }
+}
+
+impl From<AuthorityError> for CliFailure {
+    fn from(e: AuthorityError) -> Self {
+        Self::Msg(e.to_string())
+    }
+}
+
 /// Runs the `alpha` CLI (`args[0]` is program name, `args[1..]` are subcommands/flags).
 pub fn run_cli<I, S>(args: I, env: &mut CliEnv) -> i32
 where
@@ -138,11 +161,8 @@ where
     let cmd = raw[1].as_str();
     let rest = &raw[2..];
 
-    if matches!(
-        cmd,
-        "network" | "storage" | "sync" | "push" | "pull" | "cr" | "inbox" | "contribute"
-    ) {
-        env.err_line("NotImplemented: command belongs to Phase 2+ (exit code 6)");
+    if matches!(cmd, "inbox" | "contribute") {
+        env.err_line("NotImplemented: command belongs to Phase 3 (exit code 6)");
         return EXIT_NOT_IMPLEMENTED;
     }
 
@@ -157,6 +177,12 @@ where
         "checkout" => cmd_checkout(rest, env),
         "merge" => cmd_merge(rest, env),
         "bundle" => cmd_bundle(rest, env),
+        "network" => cmd_network(rest, env),
+        "storage" => cmd_storage(rest, env),
+        "push" => cmd_push(rest, env),
+        "pull" => cmd_pull(rest, env),
+        "sync" => cmd_sync(rest, env),
+        "cr" => cmd_cr(rest, env),
         _ => Err(CliFailure::Usage("usage: unknown alpha command")),
     };
 
@@ -1044,6 +1070,901 @@ fn cmd_bundle(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         }
         _ => Err(CliFailure::Usage(
             "usage: alpha bundle <export <out.alphabundle> | import <in.alphabundle> <dest> --from-repo <src>>",
+        )),
+    }
+}
+
+const NETWORK_FILE: &str = "network.cbor";
+const STORAGE_NODES_FILE: &str = "storage_nodes.cbor";
+const CRS_FILE: &str = "crs.cbor";
+const AUTHORITY_STATE_FILE: &str = "authority_state.cbor";
+
+#[derive(Clone, Debug)]
+struct NetworkRecord {
+    name: String,
+    dir: String,
+}
+
+#[derive(Clone, Debug)]
+struct StorageNodeRecord {
+    dir: String,
+    operator: String,
+}
+
+#[derive(Clone, Debug)]
+struct ChangeRequestRecord {
+    id: String,
+    title: String,
+    branch: String,
+    timestamp_ms: u64,
+}
+
+fn cbor_text_field(map: &[(CborValue, CborValue)], key: &str) -> Result<String, CliFailure> {
+    map.iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Text(ks), CborValue::Text(vs)) if ks == key => Some(vs.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg(format!("ALPHA-E-FORMAT-001: missing text field `{key}`")))
+}
+
+fn cbor_u64_field(map: &[(CborValue, CborValue)], key: &str) -> Result<u64, CliFailure> {
+    map.iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Text(ks), CborValue::Unsigned(n)) if ks == key => Some(*n),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg(format!("ALPHA-E-FORMAT-001: missing u64 field `{key}`")))
+}
+
+fn cbor_bytes_field(map: &[(CborValue, CborValue)], key: &str) -> Result<Vec<u8>, CliFailure> {
+    map.iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Text(ks), CborValue::Bytes(bs)) if ks == key => Some(bs.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| CliFailure::Msg(format!("ALPHA-E-FORMAT-001: missing bytes field `{key}`")))
+}
+
+fn save_network_record(repo: &LocalRepo, rec: &NetworkRecord) -> Result<(), CliFailure> {
+    let val = CborValue::Map(vec![
+        (
+            CborValue::Text("name".into()),
+            CborValue::Text(rec.name.clone()),
+        ),
+        (
+            CborValue::Text("dir".into()),
+            CborValue::Text(rec.dir.clone()),
+        ),
+    ]);
+    let bytes = encode_canonical(&val)?;
+    fs::write(repo.alpha_dir().join(NETWORK_FILE), bytes).map_err(|_| StoreError::Io)?;
+    Ok(())
+}
+
+fn load_network_record(repo: &LocalRepo) -> Result<NetworkRecord, CliFailure> {
+    let path = repo.alpha_dir().join(NETWORK_FILE);
+    let bytes = fs::read(&path).map_err(|_| {
+        CliFailure::Msg(
+            "ALPHA-E-NET-001: no network configured; run `alpha network create` or `join`".into(),
+        )
+    })?;
+    let val = decode_canonical(&bytes)?;
+    let CborValue::Map(m) = val else {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-FORMAT-001: invalid network.cbor".into(),
+        ));
+    };
+    Ok(NetworkRecord {
+        name: cbor_text_field(&m, "name")?,
+        dir: cbor_text_field(&m, "dir")?,
+    })
+}
+
+fn load_storage_nodes(repo: &LocalRepo) -> Result<Vec<StorageNodeRecord>, CliFailure> {
+    let path = repo.alpha_dir().join(STORAGE_NODES_FILE);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+    let val = decode_canonical(&bytes)?;
+    let CborValue::Array(items) = val else {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-FORMAT-001: invalid storage_nodes.cbor".into(),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let CborValue::Map(m) = item else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid storage node entry".into(),
+            ));
+        };
+        out.push(StorageNodeRecord {
+            dir: cbor_text_field(&m, "dir")?,
+            operator: cbor_text_field(&m, "operator")?,
+        });
+    }
+    Ok(out)
+}
+
+fn save_storage_nodes(repo: &LocalRepo, nodes: &[StorageNodeRecord]) -> Result<(), CliFailure> {
+    let arr = nodes
+        .iter()
+        .map(|n| {
+            CborValue::Map(vec![
+                (
+                    CborValue::Text("dir".into()),
+                    CborValue::Text(n.dir.clone()),
+                ),
+                (
+                    CborValue::Text("operator".into()),
+                    CborValue::Text(n.operator.clone()),
+                ),
+            ])
+        })
+        .collect();
+    let bytes = encode_canonical(&CborValue::Array(arr))?;
+    fs::write(repo.alpha_dir().join(STORAGE_NODES_FILE), bytes).map_err(|_| StoreError::Io)?;
+    Ok(())
+}
+
+struct FsNodeStorage {
+    chunks_dir: PathBuf,
+}
+
+impl FsNodeStorage {
+    fn new(node_dir: &Path) -> Result<Self, CliFailure> {
+        let chunks_dir = node_dir.join("chunks");
+        fs::create_dir_all(&chunks_dir).map_err(|_| StoreError::Io)?;
+        Ok(Self { chunks_dir })
+    }
+}
+
+impl NodeChunkStorage for FsNodeStorage {
+    fn put_alp1_chunk(&mut self, chunk_id: [u8; 32], stored: &[u8]) -> Result<(), NodeError> {
+        let path = self.chunks_dir.join(hex_encode(&chunk_id));
+        fs::write(path, stored).map_err(|_| NodeError::ChunkNotFound)?;
+        Ok(())
+    }
+
+    fn get_alp1_chunk(&self, chunk_id: &[u8; 32]) -> Result<Vec<u8>, NodeError> {
+        let path = self.chunks_dir.join(hex_encode(chunk_id));
+        fs::read(path).map_err(|_| NodeError::ChunkNotFound)
+    }
+
+    fn has_alp1_chunk(&self, chunk_id: &[u8; 32]) -> Result<bool, NodeError> {
+        let path = self.chunks_dir.join(hex_encode(chunk_id));
+        Ok(path.exists())
+    }
+}
+
+struct LoadedNetwork {
+    authority: AuthorityGroup<FixedNow>,
+    root_sk: SecretKey,
+    root_pk: [u8; 32],
+    auth_sk: SecretKey,
+    auth_pk: [u8; 32],
+    nodes: BTreeMap<[u8; 32], StorageNode<FsNodeStorage, FixedNow>>,
+    certs: BTreeMap<[u8; 32], SignedObject<NodeCert>>,
+}
+
+fn load_network_cluster(
+    net_rec: &NetworkRecord,
+    nodes_rec: &[StorageNodeRecord],
+    _project_id: [u8; 16],
+    now_ms: u64,
+    rng: &mut dyn Rng,
+) -> Result<LoadedNetwork, CliFailure> {
+    let net_dir = Path::new(&net_rec.dir);
+    let path = net_dir.join(AUTHORITY_STATE_FILE);
+    let (root_sk, auth_sk, entry_bytes_list) = if path.exists() {
+        let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+        let val = decode_canonical(&bytes)?;
+        let CborValue::Map(m) = val else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid authority_state.cbor".into(),
+            ));
+        };
+        let r_arr: [u8; 32] = cbor_bytes_field(&m, "root_secret")?
+            .try_into()
+            .map_err(|_| CliFailure::Msg("ALPHA-E-FORMAT-001: invalid root_secret".into()))?;
+        let a_arr: [u8; 32] = cbor_bytes_field(&m, "auth_secret")?
+            .try_into()
+            .map_err(|_| CliFailure::Msg("ALPHA-E-FORMAT-001: invalid auth_secret".into()))?;
+        let entries_val = m
+            .iter()
+            .find_map(|(k, v)| match k {
+                CborValue::Text(ks) if ks == "entries" => Some(v.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                CliFailure::Msg("ALPHA-E-FORMAT-001: missing authority entries".into())
+            })?;
+        let CborValue::Array(arr) = entries_val else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid authority entries".into(),
+            ));
+        };
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let CborValue::Bytes(eb) = item else {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-FORMAT-001: invalid entry bytes".into(),
+                ));
+            };
+            out.push(eb);
+        }
+        (
+            SecretKey::from_bytes(r_arr),
+            SecretKey::from_bytes(a_arr),
+            out,
+        )
+    } else {
+        let mut r = [0u8; 32];
+        let mut a = [0u8; 32];
+        rng.fill(&mut r);
+        rng.fill(&mut a);
+        (
+            SecretKey::from_bytes(r),
+            SecretKey::from_bytes(a),
+            Vec::new(),
+        )
+    };
+
+    let root_pk = ed25519_public_key(&root_sk);
+    let auth_pk = ed25519_public_key(&auth_sk);
+    let mut authority =
+        AuthorityGroup::new(FixedNow(now_ms), root_pk, vec![auth_sk.duplicate()], 1)?;
+    let net_hash = blake3_hash(net_rec.name.as_bytes());
+    let mut network_id = [0u8; 16];
+    network_id.copy_from_slice(&net_hash[..16]);
+
+    let mut nodes = BTreeMap::new();
+    let mut certs = BTreeMap::new();
+    for rec in nodes_rec {
+        let n_sk = SecretKey::from_bytes(blake3_hash(rec.dir.as_bytes()));
+        let n_pk = ed25519_public_key(&n_sk);
+        let op_id = blake3_hash(rec.operator.as_bytes());
+        let cert = SignedObject::sign(
+            SUITE_ID_V1,
+            &root_sk,
+            NodeCert {
+                node_id: n_pk,
+                class_bits: NODE_CLASS_STORAGE,
+                operator_identity: op_id,
+                failure_domain: rec.operator.clone(),
+                not_before: now_ms.saturating_sub(60_000),
+                not_after: now_ms.saturating_add(86_400_000),
+                capabilities: vec!["storage".into()],
+                network_id,
+            },
+        )?;
+        authority.register_node_cert(cert.clone())?;
+        let storage = FsNodeStorage::new(Path::new(&rec.dir))?;
+        let node = StorageNode::new(storage, FixedNow(now_ms), n_sk);
+        nodes.insert(n_pk, node);
+        certs.insert(n_pk, cert);
+    }
+
+    for eb in entry_bytes_list {
+        let _ = authority.propose_ref_update(&eb)?;
+    }
+
+    Ok(LoadedNetwork {
+        authority,
+        root_sk,
+        root_pk,
+        auth_sk,
+        auth_pk,
+        nodes,
+        certs,
+    })
+}
+
+fn save_authority_cluster(
+    net_dir: &Path,
+    project_id: &[u8; 16],
+    cluster: &LoadedNetwork,
+) -> Result<(), CliFailure> {
+    let entries = cluster
+        .authority
+        .get_reflog_entries(project_id, 0, usize::MAX);
+    let mut cbor_entries = Vec::with_capacity(entries.len());
+    for eb in entries {
+        let seq_entry = alpha_format::SequencedRefLogEntry::decode_and_verify(&eb)?;
+        cbor_entries.push(CborValue::Bytes(encode_canonical(
+            &seq_entry.entry.to_cbor(),
+        )?));
+    }
+    let val = CborValue::Map(vec![
+        (
+            CborValue::Text("root_secret".into()),
+            CborValue::Bytes(cluster.root_sk.expose_secret().to_vec()),
+        ),
+        (
+            CborValue::Text("auth_secret".into()),
+            CborValue::Bytes(cluster.auth_sk.expose_secret().to_vec()),
+        ),
+        (
+            CborValue::Text("entries".into()),
+            CborValue::Array(cbor_entries),
+        ),
+    ]);
+    let bytes = encode_canonical(&val)?;
+    fs::write(net_dir.join(AUTHORITY_STATE_FILE), bytes).map_err(|_| StoreError::Io)?;
+    Ok(())
+}
+
+fn authority_sm(
+    cluster: &LoadedNetwork,
+    project_id: &[u8; 16],
+    now_ms: u64,
+) -> Result<RefLogStateMachine, CliFailure> {
+    let entries = cluster
+        .authority
+        .get_reflog_entries(project_id, 0, usize::MAX);
+    let mut sm = RefLogStateMachine::new(*project_id);
+    for eb in entries {
+        let seq_entry = alpha_format::SequencedRefLogEntry::decode_and_verify(&eb)?;
+        sm.apply_signed_entry(&seq_entry.entry, now_ms)?;
+    }
+    Ok(sm)
+}
+
+fn authority_head(
+    cluster: &LoadedNetwork,
+    project_id: &[u8; 16],
+    ref_id: &RefId,
+    now_ms: u64,
+) -> Result<Option<ObjectId>, CliFailure> {
+    let sm = authority_sm(cluster, project_id, now_ms)?;
+    Ok(sm.head(ref_id).map(|(_, oid)| oid))
+}
+
+fn cmd_network(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha network <create <name> --dir <path> | join <name> --dir <path> | status>",
+        ));
+    }
+    let repo = open_repo(env)?;
+    match args[0].as_str() {
+        "create" | "join" if args.len() == 4 && args[2] == "--dir" => {
+            let name = args[1].clone();
+            let dir = args[3].clone();
+            fs::create_dir_all(&dir).map_err(|_| StoreError::Io)?;
+            let rec = NetworkRecord {
+                name: name.clone(),
+                dir: dir.clone(),
+            };
+            save_network_record(&repo, &rec)?;
+            let verb = if args[0] == "create" {
+                "Created"
+            } else {
+                "Joined"
+            };
+            env.out_line(&format!("{verb} network {name} at {dir}."));
+            Ok(EXIT_OK)
+        }
+        "status" if args.len() == 1 => {
+            let rec = load_network_record(&repo)?;
+            let nodes = load_storage_nodes(&repo)?;
+            env.out_line(&format!(
+                "Network: {} ({}) | storage_nodes={}",
+                rec.name,
+                rec.dir,
+                nodes.len()
+            ));
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha network <create <name> --dir <path> | join <name> --dir <path> | status>",
+        )),
+    }
+}
+
+fn cmd_storage(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha storage <add <node_dir> [--operator <op>] | list | verify>",
+        ));
+    }
+    let mut repo = open_repo(env)?;
+    match args[0].as_str() {
+        "add" if args.len() == 2 || (args.len() == 4 && args[2] == "--operator") => {
+            let dir = args[1].clone();
+            let operator = if args.len() == 4 {
+                args[3].clone()
+            } else {
+                format!("operator-{}", load_storage_nodes(&repo)?.len() + 1)
+            };
+            fs::create_dir_all(&dir).map_err(|_| StoreError::Io)?;
+            let mut nodes = load_storage_nodes(&repo)?;
+            if !nodes.iter().any(|n| n.dir == dir) {
+                nodes.push(StorageNodeRecord {
+                    dir: dir.clone(),
+                    operator: operator.clone(),
+                });
+                save_storage_nodes(&repo, &nodes)?;
+            }
+            let replicas = u8::try_from(nodes.len()).unwrap_or(u8::MAX);
+            let durability = repo.update_eligible_replicas(replicas)?;
+            env.out_line(&format!(
+                "Added storage node {dir} (operator={operator}, replicas={replicas}, state={durability:?})."
+            ));
+            Ok(EXIT_OK)
+        }
+        "list" if args.len() == 1 => {
+            let nodes = load_storage_nodes(&repo)?;
+            if nodes.is_empty() {
+                env.out_line("No storage nodes registered.");
+            } else {
+                for n in &nodes {
+                    env.out_line(&format!("{} operator={}", n.dir, n.operator));
+                }
+            }
+            Ok(EXIT_OK)
+        }
+        "verify" if args.len() == 1 => {
+            let nodes = load_storage_nodes(&repo)?;
+            if nodes.is_empty() {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-STORE-008: no storage nodes configured".into(),
+                ));
+            }
+            let mut ops = BTreeSet::new();
+            for n in &nodes {
+                if !Path::new(&n.dir).exists() {
+                    return Err(CliFailure::Msg(format!(
+                        "ALPHA-E-NET-002: storage node directory missing: {}",
+                        n.dir
+                    )));
+                }
+                ops.insert(n.operator.clone());
+            }
+            env.out_line(&format!(
+                "Verified {} storage node(s) across {} distinct operator(s).",
+                nodes.len(),
+                ops.len()
+            ));
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha storage <add <node_dir> [--operator <op>] | list | verify>",
+        )),
+    }
+}
+
+fn push_current_branch(
+    repo: &mut LocalRepo,
+    env: &mut CliEnv,
+    cluster: &mut LoadedNetwork,
+    branch_ref_id: RefId,
+    branch_class: RefClass,
+    new_snapshot_id: ObjectId,
+) -> Result<alpha_net::PushReport, CliFailure> {
+    let now_ms = env.clock.now_ms();
+    let epoch_keys = repo.active_epoch_keys()?;
+    let id_keys = repo.keystore().get_identity_keys()?;
+
+    let auth_existing = cluster
+        .authority
+        .get_reflog_entries(repo.project_id(), 0, usize::MAX);
+    let local_entries = repo.list_reflog_bytes()?;
+    for eb in local_entries.iter().skip(auth_existing.len()) {
+        let _ = cluster.authority.propose_ref_update(eb)?;
+    }
+
+    let mut sm = authority_sm(cluster, repo.project_id(), now_ms)?;
+    let remote_head = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+    let r_min = repo.durability().r_min;
+    let accept_single_copy = repo.durability().single_copy_risk_accepted;
+    let project_id = *repo.project_id();
+    let active_epoch = 0;
+
+    let report = {
+        let nodes_map: BTreeMap<[u8; 32], &mut StorageNode<FsNodeStorage, FixedNow>> =
+            cluster.nodes.iter_mut().map(|(k, v)| (*k, v)).collect();
+        let mut transport = InProcessSyncTransport {
+            authority: &mut cluster.authority,
+            storage_nodes: nodes_map,
+            drop_storage: false,
+        };
+        let auth_pks = [cluster.auth_pk];
+        let mut rng = DynRng(&mut *env.rng);
+        push_snapshot_to_network(
+            &mut transport,
+            repo,
+            &mut rng,
+            &id_keys.signing_secret,
+            &epoch_keys,
+            project_id,
+            branch_ref_id,
+            branch_class,
+            remote_head,
+            new_snapshot_id,
+            &mut sm,
+            active_epoch,
+            now_ms,
+            r_min,
+            accept_single_copy,
+            &cluster.certs,
+            &cluster.root_pk,
+            &auth_pks,
+            1,
+        )?
+    };
+    let new_entries =
+        cluster
+            .authority
+            .get_reflog_entries(repo.project_id(), report.seq.saturating_sub(1), 1);
+    if let Some(eb) = new_entries.first() {
+        let seq_entry = alpha_format::SequencedRefLogEntry::decode_and_verify(eb)?;
+        let raw_entry = encode_canonical(&seq_entry.entry.to_cbor())?;
+        repo.append_reflog_bytes(report.seq, &raw_entry)?;
+    }
+    let replicas = report.durability.eligible_durable_replicas;
+    let _ = repo.update_eligible_replicas(replicas)?;
+    Ok(report)
+}
+
+fn pull_current_branch(
+    repo: &mut LocalRepo,
+    env: &mut CliEnv,
+    cluster: &mut LoadedNetwork,
+    branch_ref_id: RefId,
+) -> Result<alpha_net::PullReport, CliFailure> {
+    let now_ms = env.clock.now_ms();
+    let epoch_keys = repo.active_epoch_keys()?;
+    let project_id = *repo.project_id();
+    let mut sm = RefLogStateMachine::replay_signed_store(project_id, repo)?;
+    let local_head = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+
+    let report = {
+        let nodes_map: BTreeMap<[u8; 32], &mut StorageNode<FsNodeStorage, FixedNow>> =
+            cluster.nodes.iter_mut().map(|(k, v)| (*k, v)).collect();
+        let mut transport = InProcessSyncTransport {
+            authority: &mut cluster.authority,
+            storage_nodes: nodes_map,
+            drop_storage: false,
+        };
+        let auth_pks = [cluster.auth_pk];
+        pull_from_network(
+            &mut transport,
+            repo,
+            &epoch_keys,
+            project_id,
+            &mut sm,
+            &auth_pks,
+            1,
+            now_ms,
+        )?
+    };
+
+    let remote_snap = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+    if let Some(rs) = remote_snap {
+        if Some(rs) != local_head {
+            repo.pin_root(rs)?;
+            materialize_snapshot_to_worktree(repo, &env.cwd, local_head, rs)?;
+        }
+    }
+    Ok(report)
+}
+
+fn cmd_push(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if !args.is_empty() {
+        return Err(CliFailure::Usage("usage: alpha push"));
+    }
+    let now_ms = env.clock.now_ms();
+    let mut repo = open_repo(env)?;
+    let net_rec = load_network_record(&repo)?;
+    let nodes_rec = load_storage_nodes(&repo)?;
+    let epoch_keys = repo.active_epoch_keys()?;
+    let head = read_head(&repo)?;
+    let branch_ref_id = match head {
+        HeadTarget::Ref(id) => id,
+        HeadTarget::Detached(_) => {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-REFS-003: cannot push detached HEAD".into(),
+            ));
+        }
+    };
+    let meta = open_ref_meta(
+        &epoch_keys.metadata_key,
+        repo.project_id(),
+        &branch_ref_id,
+        &repo.get_ref_meta_ciphertext(&branch_ref_id)?,
+    )?;
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+    let local_snap = sm.head(&branch_ref_id).map(|(_, oid)| oid).ok_or_else(|| {
+        CliFailure::Msg("ALPHA-E-REPO-001: branch has no snapshots to push".into())
+    })?;
+
+    let mut cluster = {
+        let mut rng = DynRng(&mut *env.rng);
+        load_network_cluster(&net_rec, &nodes_rec, *repo.project_id(), now_ms, &mut rng)?
+    };
+
+    let report = push_current_branch(
+        &mut repo,
+        env,
+        &mut cluster,
+        branch_ref_id,
+        meta.ref_class,
+        local_snap,
+    )?;
+    save_authority_cluster(Path::new(&net_rec.dir), repo.project_id(), &cluster)?;
+    env.out_line(&format!(
+        "Pushed {} seq={} chunks={} replicas={}.",
+        meta.name, report.seq, report.uploaded_chunks, report.durability.eligible_durable_replicas
+    ));
+    Ok(EXIT_OK)
+}
+
+fn cmd_pull(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if !args.is_empty() {
+        return Err(CliFailure::Usage("usage: alpha pull"));
+    }
+    let now_ms = env.clock.now_ms();
+    let mut repo = open_repo(env)?;
+    let net_rec = load_network_record(&repo)?;
+    let nodes_rec = load_storage_nodes(&repo)?;
+    let head = read_head(&repo)?;
+    let branch_ref_id = match head {
+        HeadTarget::Ref(id) => id,
+        HeadTarget::Detached(_) => {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-REFS-003: cannot pull into detached HEAD".into(),
+            ));
+        }
+    };
+    let mut cluster = {
+        let mut rng = DynRng(&mut *env.rng);
+        load_network_cluster(&net_rec, &nodes_rec, *repo.project_id(), now_ms, &mut rng)?
+    };
+    let report = pull_current_branch(&mut repo, env, &mut cluster, branch_ref_id)?;
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+    let head_str = sm
+        .head(&branch_ref_id)
+        .map(|(_, h)| hex_encode(h.as_bytes())[..12].to_string())
+        .unwrap_or_else(|| "none".to_string());
+    env.out_line(&format!(
+        "Pulled {} entries (head={head_str}).",
+        report.applied_entries
+    ));
+    Ok(EXIT_OK)
+}
+
+fn cmd_sync(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if !args.is_empty() {
+        return Err(CliFailure::Usage("usage: alpha sync"));
+    }
+    let now_ms = env.clock.now_ms();
+    let mut repo = open_repo(env)?;
+    let net_rec = load_network_record(&repo)?;
+    let nodes_rec = load_storage_nodes(&repo)?;
+    let epoch_keys = repo.active_epoch_keys()?;
+    let id_keys = repo.keystore().get_identity_keys()?;
+    let head = read_head(&repo)?;
+    let branch_ref_id = match head {
+        HeadTarget::Ref(id) => id,
+        HeadTarget::Detached(_) => {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-REFS-003: cannot sync detached HEAD".into(),
+            ));
+        }
+    };
+    let meta = open_ref_meta(
+        &epoch_keys.metadata_key,
+        repo.project_id(),
+        &branch_ref_id,
+        &repo.get_ref_meta_ciphertext(&branch_ref_id)?,
+    )?;
+
+    let mut cluster = {
+        let mut rng = DynRng(&mut *env.rng);
+        load_network_cluster(&net_rec, &nodes_rec, *repo.project_id(), now_ms, &mut rng)?
+    };
+
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+    let local_snap = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+    let remote_snap = authority_head(&cluster, repo.project_id(), &branch_ref_id, now_ms)?;
+
+    match (local_snap, remote_snap) {
+        (None, Some(_)) => {
+            let _ = pull_current_branch(&mut repo, env, &mut cluster, branch_ref_id)?;
+        }
+        (Some(ls), None) => {
+            let _ = push_current_branch(
+                &mut repo,
+                env,
+                &mut cluster,
+                branch_ref_id,
+                meta.ref_class,
+                ls,
+            )?;
+        }
+        (Some(ls), Some(rs)) if ls == rs => {
+            env.out_line(&format!("Branch {} already in sync.", meta.name));
+            return Ok(EXIT_OK);
+        }
+        (Some(_ls), Some(rs)) => {
+            let _ = pull_current_branch(&mut repo, env, &mut cluster, branch_ref_id)?;
+            let after_pull = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?
+                .head(&branch_ref_id)
+                .map(|(_, oid)| oid);
+            if let Some(cur) = after_pull {
+                if cur != rs {
+                    let outcome = reconcile_heads(&mut repo, cur, rs)?;
+                    match outcome {
+                        ReconcileOutcome::UpToDate => {
+                            let _ = push_current_branch(
+                                &mut repo,
+                                env,
+                                &mut cluster,
+                                branch_ref_id,
+                                meta.ref_class,
+                                cur,
+                            )?;
+                        }
+                        ReconcileOutcome::FastForward(_) => {}
+                        ReconcileOutcome::Merged(merge_out) => {
+                            if !merge_out.is_clean() {
+                                return Err(CliFailure::Msg(format!(
+                                    "ALPHA-E-REPO-007: sync merge failed with {} conflict(s)",
+                                    merge_out.conflict_ids.len()
+                                )));
+                            }
+                            let principal = PrincipalKeys {
+                                identity_pubkey: id_keys.signing_public,
+                                device_pubkey: id_keys.agreement_public,
+                            };
+                            let clock = FixedNow(now_ms);
+                            let (merge_snap_id, _) = create_snapshot(
+                                &mut repo,
+                                &clock,
+                                &id_keys.signing_secret,
+                                principal,
+                                principal,
+                                merge_out.tree_id,
+                                vec![cur, rs],
+                                format!("Sync merge {}", meta.name),
+                                None,
+                            )?;
+                            let mut sm_after =
+                                RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
+                            append_reflog_update(
+                                &mut repo,
+                                &mut sm_after,
+                                now_ms,
+                                vec![RefUpdate {
+                                    ref_id: branch_ref_id,
+                                    ref_class: meta.ref_class,
+                                    old_target: Some(cur),
+                                    new_target: Some(merge_snap_id),
+                                }],
+                            )?;
+                            repo.pin_root(merge_snap_id)?;
+                            materialize_snapshot_to_worktree(
+                                &repo,
+                                &env.cwd,
+                                Some(cur),
+                                merge_snap_id,
+                            )?;
+                            let _ = push_current_branch(
+                                &mut repo,
+                                env,
+                                &mut cluster,
+                                branch_ref_id,
+                                meta.ref_class,
+                                merge_snap_id,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        (None, None) => {}
+    }
+
+    save_authority_cluster(Path::new(&net_rec.dir), repo.project_id(), &cluster)?;
+    env.out_line(&format!("Synced branch {}.", meta.name));
+    Ok(EXIT_OK)
+}
+
+fn load_crs(repo: &LocalRepo) -> Result<Vec<ChangeRequestRecord>, CliFailure> {
+    let path = repo.alpha_dir().join(CRS_FILE);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&path).map_err(|_| StoreError::Io)?;
+    let val = decode_canonical(&bytes)?;
+    let CborValue::Array(items) = val else {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-FORMAT-001: invalid crs.cbor".into(),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let CborValue::Map(m) = item else {
+            return Err(CliFailure::Msg(
+                "ALPHA-E-FORMAT-001: invalid cr record".into(),
+            ));
+        };
+        out.push(ChangeRequestRecord {
+            id: cbor_text_field(&m, "id")?,
+            title: cbor_text_field(&m, "title")?,
+            branch: cbor_text_field(&m, "branch")?,
+            timestamp_ms: cbor_u64_field(&m, "timestamp_ms")?,
+        });
+    }
+    Ok(out)
+}
+
+fn save_crs(repo: &LocalRepo, crs: &[ChangeRequestRecord]) -> Result<(), CliFailure> {
+    let arr = crs
+        .iter()
+        .map(|c| {
+            CborValue::Map(vec![
+                (CborValue::Text("id".into()), CborValue::Text(c.id.clone())),
+                (
+                    CborValue::Text("title".into()),
+                    CborValue::Text(c.title.clone()),
+                ),
+                (
+                    CborValue::Text("branch".into()),
+                    CborValue::Text(c.branch.clone()),
+                ),
+                (
+                    CborValue::Text("timestamp_ms".into()),
+                    CborValue::Unsigned(c.timestamp_ms),
+                ),
+            ])
+        })
+        .collect();
+    let bytes = encode_canonical(&CborValue::Array(arr))?;
+    fs::write(repo.alpha_dir().join(CRS_FILE), bytes).map_err(|_| StoreError::Io)?;
+    Ok(())
+}
+
+fn cmd_cr(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha cr <create --title <title> --branch <branch> | list>",
+        ));
+    }
+    let repo = open_repo(env)?;
+    match args[0].as_str() {
+        "create" if args.len() == 5 && args[1] == "--title" && args[3] == "--branch" => {
+            let title = args[2].clone();
+            let branch = args[4].clone();
+            let now_ms = env.clock.now_ms();
+            let mut crs = load_crs(&repo)?;
+            let id = format!("cr-{}", crs.len() + 1);
+            crs.push(ChangeRequestRecord {
+                id: id.clone(),
+                title: title.clone(),
+                branch: branch.clone(),
+                timestamp_ms: now_ms,
+            });
+            save_crs(&repo, &crs)?;
+            env.out_line(&format!("Created CR {id}: {title} ({branch})."));
+            Ok(EXIT_OK)
+        }
+        "list" if args.len() == 1 => {
+            let crs = load_crs(&repo)?;
+            if crs.is_empty() {
+                env.out_line("No change requests.");
+            } else {
+                for c in &crs {
+                    env.out_line(&format!("{} [{}] {}", c.id, c.branch, c.title));
+                }
+            }
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha cr <create --title <title> --branch <branch> | list>",
         )),
     }
 }

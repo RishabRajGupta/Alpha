@@ -2,10 +2,15 @@
 
 use core::ffi::CStr;
 
+use alpha_authority::AuthorityError;
 use alpha_chunker::ChunkError;
 use alpha_crypto::CryptoError;
 use alpha_format::FormatError;
 use alpha_mls::spike::SpikeError;
+#[cfg(not(target_arch = "wasm32"))]
+use alpha_net::NetError;
+#[cfg(not(target_arch = "wasm32"))]
+use alpha_node::NodeError;
 use alpha_refs::RefsError;
 #[cfg(not(target_arch = "wasm32"))]
 use alpha_store::StoreError;
@@ -59,6 +64,17 @@ pub enum FfiError {
     #[cfg(not(target_arch = "wasm32"))]
     #[error("{0}")]
     Store(#[from] StoreError),
+    /// Underlying `alpha-authority` failure (`ALPHA-E-GOV-NNN`).
+    #[error("{0}")]
+    Authority(#[from] AuthorityError),
+    /// Underlying `alpha-node` failure (`ALPHA-E-NODE-NNN`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("{0}")]
+    Node(#[from] NodeError),
+    /// Underlying `alpha-net` failure (`ALPHA-E-NET-NNN`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("{0}")]
+    Net(#[from] NetError),
 }
 
 const fn crypto_code_cstr(err: &CryptoError) -> &'static CStr {
@@ -199,6 +215,11 @@ impl FfiError {
             Self::Refs(_) => AlphaStatus::RefsError,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Store(_) => AlphaStatus::StoreError,
+            Self::Authority(_) => AlphaStatus::AuthorityError,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Node(_) => AlphaStatus::NodeError,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Net(_) => AlphaStatus::NetError,
         }
     }
 
@@ -221,6 +242,11 @@ impl FfiError {
             Self::Refs(e) => refs_code_str(e),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Store(e) => store_code_str(e),
+            Self::Authority(_) => "ALPHA-E-GOV-001",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Node(_) => "ALPHA-E-NODE-001",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Net(_) => "ALPHA-E-NET-001",
         }
     }
 
@@ -243,6 +269,11 @@ impl FfiError {
             Self::Refs(e) => refs_code_cstr(e),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Store(e) => store_code_cstr(e),
+            Self::Authority(_) => c"ALPHA-E-GOV-001",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Node(_) => c"ALPHA-E-NODE-001",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Net(_) => c"ALPHA-E-NET-001",
         }
     }
 }

@@ -1,0 +1,25 @@
+[package]
+name = "alpha-net"
+description = "Alpha sync client and reconciler: /alpha/sync/1 push/pull, ReplicaReceipt diversity verification (ADR-0008), durability promotion (ADR-0004), and concurrent branch reconciliation (P2-5)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
+alpha-chunker = { version = "0.0.0", path = "../alpha-chunker" }
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-mls = { version = "0.0.0", path = "../alpha-mls" }
+alpha-node = { version = "0.0.0", path = "../alpha-node" }
+alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+alpha-store = { version = "0.0.0", path = "../alpha-store" }
+alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
+thiserror = "2"
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }

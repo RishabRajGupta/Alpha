@@ -63,17 +63,8 @@ fn cli_exit_codes_usage_and_phase2_not_implemented() {
     assert_eq!(run(&mut env, &["alpha", "unknown-cmd"]), EXIT_USAGE);
     assert_eq!(run(&mut env, &["alpha", "snapshot"]), EXIT_USAGE);
 
-    // Phase 2+ unbuilt commands -> exit 6 (NotImplemented)
-    for cmd in [
-        "network",
-        "storage",
-        "sync",
-        "push",
-        "pull",
-        "cr",
-        "inbox",
-        "contribute",
-    ] {
+    // Phase 3+ unbuilt commands -> exit 6 (NotImplemented)
+    for cmd in ["inbox", "contribute"] {
         let code = run(&mut env, &["alpha", cmd]);
         assert_eq!(code, EXIT_NOT_IMPLEMENTED, "cmd `{cmd}` must exit 6");
         assert!(env.stderr_str().contains("NotImplemented"));

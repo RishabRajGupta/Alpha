@@ -62,6 +62,12 @@ pub enum AlphaStatus {
     RefsError = 15,
     /// Local `.alpha/` store or keystore failure (`ALPHA-E-STORE-NNN`).
     StoreError = 16,
+    /// Network sync/reconciliation failure (`ALPHA-E-NET-NNN`).
+    NetError = 17,
+    /// Storage/relay node failure (`ALPHA-E-NODE-NNN`).
+    NodeError = 18,
+    /// Authority quorum/ref-log sequencer failure (`ALPHA-E-GOV-NNN`).
+    AuthorityError = 19,
     /// Panic intercepted at FFI boundary (`ALPHA-E-FFI-098`).
     InternalPanic = 98,
 }
@@ -1066,4 +1072,189 @@ pub unsafe extern "C" fn alpha_repo_verify(handle: *const AlphaRepoHandle) -> Al
         let repo = unsafe { &*handle };
         repo_ops::verify(&repo.state)
     })
+}
+
+/// Creates an in-memory repository handle seeded with an explicit `project_id` and `epoch_secret` (`P2-5`).
+///
+/// # Safety
+/// `project_id_ptr` (16 bytes), `epoch_secret_ptr` (32 bytes), and `out_handle` must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_create_in_memory_with_keys(
+    project_id_ptr: *const u8,
+    epoch_secret_ptr: *const u8,
+    r_min: u8,
+    accept_single_copy: bool,
+    out_handle: *mut *mut AlphaRepoHandle,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: Caller guarantees 16-byte `project_id_ptr` and 32-byte `epoch_secret_ptr`.
+        let project_id = unsafe { read_fixed::<16>(project_id_ptr)? };
+        // SAFETY: Caller guarantees 32-byte `epoch_secret_ptr`.
+        let epoch_secret = unsafe { read_fixed::<32>(epoch_secret_ptr)? };
+        let state = repo_ops::create_in_memory_with_keys(
+            project_id,
+            epoch_secret,
+            r_min,
+            accept_single_copy,
+        )?;
+        let handle = AlphaRepoHandle { state };
+        // SAFETY: `out_handle` was checked non-null above.
+        unsafe { ptr::write(out_handle, Box::into_raw(Box::new(handle))) };
+        Ok(())
+    })
+}
+
+/// Opaque Phase 2 sync session handle (`[REDACTED]` Debug/Display).
+#[cfg(not(target_arch = "wasm32"))]
+pub struct AlphaSyncSessionHandle {
+    state: repo_ops::SyncSessionState,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl core::fmt::Debug for AlphaSyncSessionHandle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl core::fmt::Display for AlphaSyncSessionHandle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// Creates a Phase 2 network sync session (`AuthorityGroup` + `StorageNode`s).
+///
+/// # Safety
+/// `out_handle` must be a valid non-null writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_sync_session_create(
+    now_ms: u64,
+    out_handle: *mut *mut AlphaSyncSessionHandle,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        let state = repo_ops::sync_session_create(now_ms)?;
+        let handle = AlphaSyncSessionHandle { state };
+        // SAFETY: `out_handle` was checked non-null above.
+        unsafe { ptr::write(out_handle, Box::into_raw(Box::new(handle))) };
+        Ok(())
+    })
+}
+
+/// Registers a storage node in the given failure domain on `session`.
+///
+/// # Safety
+/// `session`, `domain_ptr` (`domain_len` bytes), and `out_node_id_32` must be valid non-null pointers.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_sync_session_register_storage_node(
+    session: *mut AlphaSyncSessionHandle,
+    domain_ptr: *const u8,
+    domain_len: usize,
+    out_node_id_32: *mut u8,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if session.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `session` is non-null and uniquely borrowed.
+        let s = unsafe { &mut *session };
+        // SAFETY: Validated non-null UTF-8 domain.
+        let domain = unsafe { read_utf8(domain_ptr, domain_len)? };
+        let nid = repo_ops::sync_session_register_storage_node(&mut s.state, domain)?;
+        // SAFETY: Caller guarantees 32-byte writable `out_node_id_32`.
+        unsafe { write_fixed(out_node_id_32, &nid)? };
+        Ok(())
+    })
+}
+
+/// Pushes the branch head in `repo` to the sync session's storage nodes & authority.
+///
+/// # Safety
+/// `session`, `repo`, `branch_ptr` (`branch_len` bytes), `out_seq`, and `out_durability_code` must be valid non-null pointers.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_sync_session_push_repo(
+    session: *mut AlphaSyncSessionHandle,
+    repo: *mut AlphaRepoHandle,
+    branch_ptr: *const u8,
+    branch_len: usize,
+    now_ms: u64,
+    out_seq: *mut u64,
+    out_durability_code: *mut u8,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if session.is_null() || repo.is_null() || out_seq.is_null() || out_durability_code.is_null()
+        {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `session` and `repo` are non-null and distinct.
+        let s = unsafe { &mut *session };
+        // SAFETY: `repo` is non-null and uniquely borrowed.
+        let r = unsafe { &mut *repo };
+        // SAFETY: Validated non-null UTF-8 branch name.
+        let branch = unsafe { read_utf8(branch_ptr, branch_len)? };
+        let (seq, code) =
+            repo_ops::sync_session_push_repo(&mut s.state, &mut r.state, branch, now_ms)?;
+        // SAFETY: `out_seq` and `out_durability_code` were checked non-null above.
+        unsafe {
+            ptr::write(out_seq, seq);
+            ptr::write(out_durability_code, code);
+        }
+        Ok(())
+    })
+}
+
+/// Pulls sequenced updates and encrypted chunks from `session` into `repo`.
+///
+/// # Safety
+/// `session`, `repo`, and `out_applied_entries` must be valid non-null pointers.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_sync_session_pull_repo(
+    session: *mut AlphaSyncSessionHandle,
+    repo: *mut AlphaRepoHandle,
+    now_ms: u64,
+    out_applied_entries: *mut usize,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if session.is_null() || repo.is_null() || out_applied_entries.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `session` and `repo` are non-null and distinct.
+        let s = unsafe { &mut *session };
+        // SAFETY: `repo` is non-null and uniquely borrowed.
+        let r = unsafe { &mut *repo };
+        let applied = repo_ops::sync_session_pull_repo(&mut s.state, &mut r.state, now_ms)?;
+        // SAFETY: `out_applied_entries` was checked non-null above.
+        unsafe { ptr::write(out_applied_entries, applied) };
+        Ok(())
+    })
+}
+
+/// Frees an opaque [`AlphaSyncSessionHandle`]. Null pointers are safely ignored.
+///
+/// # Safety
+/// `handle` must be null or a pointer previously returned by `alpha_sync_session_create`.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_sync_session_free(handle: *mut AlphaSyncSessionHandle) {
+    if !handle.is_null() {
+        // SAFETY: Reclaims the Box allocated by `alpha_sync_session_create`.
+        unsafe { drop(Box::from_raw(handle)) };
+    }
 }
