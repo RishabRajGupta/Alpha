@@ -11,6 +11,7 @@
 pub mod canary;
 mod core_ops;
 pub mod error;
+mod repo_ops;
 pub mod wasm;
 
 use core::cell::Cell;
@@ -55,6 +56,12 @@ pub enum AlphaStatus {
     ChunkError = 12,
     /// MLS group operation failure (`ALPHA-E-CRYPTO-900`).
     MlsError = 13,
+    /// Core VCS Merkle-DAG or conflict failure (`ALPHA-E-REPO-NNN`).
+    RepoError = 14,
+    /// Encrypted ref or ref-log state machine failure (`ALPHA-E-REFS-NNN`).
+    RefsError = 15,
+    /// Local `.alpha/` store or keystore failure (`ALPHA-E-STORE-NNN`).
+    StoreError = 16,
     /// Panic intercepted at FFI boundary (`ALPHA-E-FFI-098`).
     InternalPanic = 98,
 }
@@ -121,6 +128,17 @@ pub struct AlphaChunkRefHandle {
 }
 
 impl fmt::Debug for AlphaChunkRefHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// Opaque repository handle (in-memory or local `.alpha/`, intentionally not `#[repr(C)]`).
+pub struct AlphaRepoHandle {
+    pub(crate) state: repo_ops::RepoBackend,
+}
+
+impl fmt::Debug for AlphaRepoHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
     }
@@ -670,5 +688,382 @@ pub unsafe extern "C" fn alpha_signed_object_verify(
             write_fixed(out_object_id_32, &object_id)?;
         }
         Ok(())
+    })
+}
+
+// ============================================================================
+// Phase 1 Repository FFI
+// ============================================================================
+
+/// Creates an in-memory encrypted repository (`LocalEpoch` epoch 0, `main` branch).
+///
+/// # Safety
+/// `out_handle` must be a valid non-null writable pointer.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_create_in_memory(
+    r_min: u8,
+    accept_single_copy: bool,
+    out_handle: *mut *mut AlphaRepoHandle,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        let state = repo_ops::create_in_memory(r_min, accept_single_copy)?;
+        let handle = AlphaRepoHandle { state };
+        // SAFETY: `out_handle` was checked non-null above.
+        unsafe { ptr::write(out_handle, Box::into_raw(Box::new(handle))) };
+        Ok(())
+    })
+}
+
+/// Initializes a local `.alpha/` repository on disk and returns an opaque handle.
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers for their specified lengths.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_init_local(
+    path_ptr: *const u8,
+    path_len: usize,
+    passphrase_ptr: *const u8,
+    passphrase_len: usize,
+    m_cost_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+    r_min: u8,
+    accept_single_copy: bool,
+    out_handle: *mut *mut AlphaRepoHandle,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                path_ptr,
+                path_len,
+                passphrase_ptr,
+                passphrase_len,
+                m_cost_kib,
+                t_cost,
+                p_cost,
+                r_min,
+                accept_single_copy,
+            );
+            Err(FfiError::NotImplemented)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // SAFETY: Validated non-null UTF-8 path and passphrase byte slice.
+            let path = unsafe { read_utf8(path_ptr, path_len)? };
+            // SAFETY: Validated non-null passphrase byte slice.
+            let passphrase = unsafe { read_bytes(passphrase_ptr, passphrase_len)? };
+            let state = repo_ops::init_local(
+                path,
+                passphrase,
+                m_cost_kib,
+                t_cost,
+                p_cost,
+                r_min,
+                accept_single_copy,
+            )?;
+            let handle = AlphaRepoHandle { state };
+            // SAFETY: `out_handle` was checked non-null above.
+            unsafe { ptr::write(out_handle, Box::into_raw(Box::new(handle))) };
+            Ok(())
+        }
+    })
+}
+
+/// Opens an existing local `.alpha/` repository on disk and returns an opaque handle.
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers for their specified lengths.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_open_local(
+    path_ptr: *const u8,
+    path_len: usize,
+    passphrase_ptr: *const u8,
+    passphrase_len: usize,
+    out_handle: *mut *mut AlphaRepoHandle,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if out_handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (path_ptr, path_len, passphrase_ptr, passphrase_len);
+            Err(FfiError::NotImplemented)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // SAFETY: Validated non-null UTF-8 path and passphrase byte slice.
+            let path = unsafe { read_utf8(path_ptr, path_len)? };
+            // SAFETY: Validated non-null passphrase byte slice.
+            let passphrase = unsafe { read_bytes(passphrase_ptr, passphrase_len)? };
+            let state = repo_ops::open_local(path, passphrase)?;
+            let handle = AlphaRepoHandle { state };
+            // SAFETY: `out_handle` was checked non-null above.
+            unsafe { ptr::write(out_handle, Box::into_raw(Box::new(handle))) };
+            Ok(())
+        }
+    })
+}
+
+/// Drops and zeroizes an [`AlphaRepoHandle`]. Passing NULL is a safe no-op.
+///
+/// # Safety
+/// `handle` must be NULL or a live pointer returned by `alpha_repo_*` and not yet freed.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_free(handle: *mut AlphaRepoHandle) {
+    if !handle.is_null() {
+        // SAFETY: `handle` was allocated by `Box::into_raw` in `alpha-ffi` and is freed once.
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
+/// Writes the CLI durability exit code (`0` Healthy, `9` SingleCopyAmber, `1` UnderReplicatedRed).
+///
+/// # Safety
+/// `handle` and `out_cli_exit_code` must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_durability_state(
+    handle: *const AlphaRepoHandle,
+    out_cli_exit_code: *mut i32,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() || out_cli_exit_code.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and live per caller contract.
+        let repo = unsafe { &*handle };
+        let code = repo_ops::durability_state(&repo.state);
+        // SAFETY: `out_cli_exit_code` was checked non-null above.
+        unsafe { ptr::write(out_cli_exit_code, code) };
+        Ok(())
+    })
+}
+
+/// Stages a file in the repository working set prior to `alpha_repo_commit_snapshot`.
+///
+/// # Safety
+/// `handle`, `path_ptr`, and `data_ptr` must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_put_file(
+    handle: *mut AlphaRepoHandle,
+    path_ptr: *const u8,
+    path_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    executable: bool,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and uniquely borrowed for this call.
+        let repo = unsafe { &mut *handle };
+        // SAFETY: Validated non-null UTF-8 path and data byte slice.
+        let path = unsafe { read_utf8(path_ptr, path_len)? };
+        // SAFETY: Validated non-null data byte slice.
+        let data = unsafe { read_bytes(data_ptr, data_len)? };
+        repo_ops::put_file(&mut repo.state, path, data, executable)
+    })
+}
+
+/// Commits staged files on the active branch, appends a signed `RefLogEntry`, and pins the snapshot.
+///
+/// # Safety
+/// `handle`, `message_ptr`, and `out_snapshot_id_32` must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_commit_snapshot(
+    handle: *mut AlphaRepoHandle,
+    message_ptr: *const u8,
+    message_len: usize,
+    timestamp_ms: u64,
+    out_snapshot_id_32: *mut u8,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() || out_snapshot_id_32.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and uniquely borrowed for this call.
+        let repo = unsafe { &mut *handle };
+        // SAFETY: Validated non-null UTF-8 message slice.
+        let message = unsafe { read_utf8(message_ptr, message_len)? };
+        let snap_id = repo_ops::commit_snapshot(&mut repo.state, message, timestamp_ms)?;
+        // SAFETY: `out_snapshot_id_32` was checked non-null above.
+        unsafe { write_fixed(out_snapshot_id_32, &snap_id) }
+    })
+}
+
+/// Checks out a single file from `snapshot_id_32_ptr` into `out_data_buf` and `out_executable`.
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_checkout_file(
+    handle: *const AlphaRepoHandle,
+    snapshot_id_32_ptr: *const u8,
+    path_ptr: *const u8,
+    path_len: usize,
+    out_data_buf: *mut AlphaByteBuf,
+    out_executable: *mut bool,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() || out_data_buf.is_null() || out_executable.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and live per caller contract.
+        let repo = unsafe { &*handle };
+        // SAFETY: Validated non-null 32-byte snapshot id and UTF-8 path.
+        let snap_id = unsafe { read_fixed::<32>(snapshot_id_32_ptr)? };
+        // SAFETY: Validated non-null UTF-8 path.
+        let path = unsafe { read_utf8(path_ptr, path_len)? };
+        let (bytes, exec) = repo_ops::checkout_file(&repo.state, &snap_id, path)?;
+        // SAFETY: Output pointers were checked non-null above.
+        unsafe {
+            ptr::write(out_data_buf, AlphaByteBuf::from_vec(bytes));
+            ptr::write(out_executable, exec);
+        }
+        Ok(())
+    })
+}
+
+/// Computes deterministic diff lines (`A/M/D <path>\n`) between `old_snap_32_or_null` and `new_snap_32_ptr`.
+///
+/// # Safety
+/// `handle`, `new_snap_32_ptr`, and `out_diff_buf` must be valid non-null pointers; `old_snap_32_or_null` may be NULL.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_diff_trees(
+    handle: *const AlphaRepoHandle,
+    old_snap_32_or_null: *const u8,
+    new_snap_32_ptr: *const u8,
+    out_diff_buf: *mut AlphaByteBuf,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() || out_diff_buf.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and live per caller contract.
+        let repo = unsafe { &*handle };
+        let old_snap = if old_snap_32_or_null.is_null() {
+            None
+        } else {
+            // SAFETY: `old_snap_32_or_null` is non-null and points to 32 bytes.
+            Some(unsafe { read_fixed::<32>(old_snap_32_or_null)? })
+        };
+        // SAFETY: `new_snap_32_ptr` points to 32 readable bytes.
+        let new_snap = unsafe { read_fixed::<32>(new_snap_32_ptr)? };
+        let diff_bytes = repo_ops::diff_trees_op(&repo.state, old_snap.as_ref(), &new_snap)?;
+        // SAFETY: `out_diff_buf` was checked non-null above.
+        unsafe { ptr::write(out_diff_buf, AlphaByteBuf::from_vec(diff_bytes)) };
+        Ok(())
+    })
+}
+
+/// Performs a 3-way merge of `source_branch` into the active branch; rejects conflicts with `ALPHA-E-REPO-007`.
+///
+/// # Safety
+/// All pointer arguments must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_merge_refs(
+    handle: *mut AlphaRepoHandle,
+    source_branch_ptr: *const u8,
+    source_branch_len: usize,
+    timestamp_ms: u64,
+    out_merge_snapshot_id_32: *mut u8,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() || out_merge_snapshot_id_32.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and uniquely borrowed.
+        let repo = unsafe { &mut *handle };
+        // SAFETY: Validated non-null UTF-8 branch name.
+        let source_branch = unsafe { read_utf8(source_branch_ptr, source_branch_len)? };
+        let merge_id = repo_ops::merge_refs(&mut repo.state, source_branch, timestamp_ms)?;
+        // SAFETY: `out_merge_snapshot_id_32` was checked non-null above.
+        unsafe { write_fixed(out_merge_snapshot_id_32, &merge_id) }
+    })
+}
+
+/// Creates a new encrypted named branch (`RefMeta`) pointing to the active branch's snapshot (if any).
+///
+/// # Safety
+/// `handle` and `name_ptr` must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_branch_create(
+    handle: *mut AlphaRepoHandle,
+    name_ptr: *const u8,
+    name_len: usize,
+    timestamp_ms: u64,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and uniquely borrowed.
+        let repo = unsafe { &mut *handle };
+        // SAFETY: Validated non-null UTF-8 branch name.
+        let name = unsafe { read_utf8(name_ptr, name_len)? };
+        repo_ops::branch_create(&mut repo.state, name, timestamp_ms)
+    })
+}
+
+/// Renames an encrypted branch (`RefMeta`-only per `ADR-0002`), preserving its 128-bit `RefId`.
+///
+/// # Safety
+/// `handle`, `old_name_ptr`, and `new_name_ptr` must be valid non-null pointers.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_branch_rename(
+    handle: *mut AlphaRepoHandle,
+    old_name_ptr: *const u8,
+    old_name_len: usize,
+    new_name_ptr: *const u8,
+    new_name_len: usize,
+) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and uniquely borrowed.
+        let repo = unsafe { &mut *handle };
+        // SAFETY: Validated non-null UTF-8 branch names.
+        let old_name = unsafe { read_utf8(old_name_ptr, old_name_len)? };
+        // SAFETY: Validated non-null UTF-8 branch names.
+        let new_name = unsafe { read_utf8(new_name_ptr, new_name_len)? };
+        repo_ops::branch_rename(&mut repo.state, old_name, new_name)
+    })
+}
+
+/// Verifies the full ref-log chain, snapshot signatures, objects, and `ALP1` chunks in `handle`.
+///
+/// # Safety
+/// `handle` must be a valid non-null [`AlphaRepoHandle`] pointer.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub unsafe extern "C" fn alpha_repo_verify(handle: *const AlphaRepoHandle) -> AlphaStatus {
+    finish_ffi(|| {
+        if handle.is_null() {
+            return Err(FfiError::NullPointer);
+        }
+        // SAFETY: `handle` is non-null and live per caller contract.
+        let repo = unsafe { &*handle };
+        repo_ops::verify(&repo.state)
     })
 }

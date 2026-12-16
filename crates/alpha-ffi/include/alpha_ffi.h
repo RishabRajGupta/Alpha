@@ -63,6 +63,18 @@ typedef enum AlphaStatus {
    */
   ALPHA_STATUS_MLS_ERROR = 13,
   /**
+   * Core VCS Merkle-DAG or conflict failure (`ALPHA-E-REPO-NNN`).
+   */
+  ALPHA_STATUS_REPO_ERROR = 14,
+  /**
+   * Encrypted ref or ref-log state machine failure (`ALPHA-E-REFS-NNN`).
+   */
+  ALPHA_STATUS_REFS_ERROR = 15,
+  /**
+   * Local `.alpha/` store or keystore failure (`ALPHA-E-STORE-NNN`).
+   */
+  ALPHA_STATUS_STORE_ERROR = 16,
+  /**
    * Panic intercepted at FFI boundary (`ALPHA-E-FFI-098`).
    */
   ALPHA_STATUS_INTERNAL_PANIC = 98,
@@ -82,6 +94,11 @@ typedef struct AlphaEpochHandle AlphaEpochHandle;
  * Opaque identity key handle (intentionally not `#[repr(C)]` so `cbindgen` emits an opaque forward declaration).
  */
 typedef struct AlphaIdentityHandle AlphaIdentityHandle;
+
+/**
+ * Opaque repository handle (in-memory or local `.alpha/`, intentionally not `#[repr(C)]`).
+ */
+typedef struct AlphaRepoHandle AlphaRepoHandle;
 
 /**
  * Owned byte buffer returned across the C ABI (`alpha_free` zeroizes and frees).
@@ -301,6 +318,154 @@ enum AlphaStatus alpha_signed_object_verify(const uint8_t *domain_ptr,
                                             size_t signed_cbor_len,
                                             uint8_t *out_signer_pk_32,
                                             uint8_t *out_object_id_32);
+
+/**
+ * Creates an in-memory encrypted repository (`LocalEpoch` epoch 0, `main` branch).
+ *
+ * # Safety
+ * `out_handle` must be a valid non-null writable pointer.
+ */
+enum AlphaStatus alpha_repo_create_in_memory(uint8_t r_min,
+                                             bool accept_single_copy,
+                                             struct AlphaRepoHandle **out_handle);
+
+/**
+ * Initializes a local `.alpha/` repository on disk and returns an opaque handle.
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers for their specified lengths.
+ */
+enum AlphaStatus alpha_repo_init_local(const uint8_t *path_ptr,
+                                       size_t path_len,
+                                       const uint8_t *passphrase_ptr,
+                                       size_t passphrase_len,
+                                       uint32_t m_cost_kib,
+                                       uint32_t t_cost,
+                                       uint32_t p_cost,
+                                       uint8_t r_min,
+                                       bool accept_single_copy,
+                                       struct AlphaRepoHandle **out_handle);
+
+/**
+ * Opens an existing local `.alpha/` repository on disk and returns an opaque handle.
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers for their specified lengths.
+ */
+enum AlphaStatus alpha_repo_open_local(const uint8_t *path_ptr,
+                                       size_t path_len,
+                                       const uint8_t *passphrase_ptr,
+                                       size_t passphrase_len,
+                                       struct AlphaRepoHandle **out_handle);
+
+/**
+ * Drops and zeroizes an [`AlphaRepoHandle`]. Passing NULL is a safe no-op.
+ *
+ * # Safety
+ * `handle` must be NULL or a live pointer returned by `alpha_repo_*` and not yet freed.
+ */
+void alpha_repo_free(struct AlphaRepoHandle *handle);
+
+/**
+ * Writes the CLI durability exit code (`0` Healthy, `9` SingleCopyAmber, `1` UnderReplicatedRed).
+ *
+ * # Safety
+ * `handle` and `out_cli_exit_code` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_durability_state(const struct AlphaRepoHandle *handle,
+                                             int32_t *out_cli_exit_code);
+
+/**
+ * Stages a file in the repository working set prior to `alpha_repo_commit_snapshot`.
+ *
+ * # Safety
+ * `handle`, `path_ptr`, and `data_ptr` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_put_file(struct AlphaRepoHandle *handle,
+                                     const uint8_t *path_ptr,
+                                     size_t path_len,
+                                     const uint8_t *data_ptr,
+                                     size_t data_len,
+                                     bool executable);
+
+/**
+ * Commits staged files on the active branch, appends a signed `RefLogEntry`, and pins the snapshot.
+ *
+ * # Safety
+ * `handle`, `message_ptr`, and `out_snapshot_id_32` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_commit_snapshot(struct AlphaRepoHandle *handle,
+                                            const uint8_t *message_ptr,
+                                            size_t message_len,
+                                            uint64_t timestamp_ms,
+                                            uint8_t *out_snapshot_id_32);
+
+/**
+ * Checks out a single file from `snapshot_id_32_ptr` into `out_data_buf` and `out_executable`.
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_checkout_file(const struct AlphaRepoHandle *handle,
+                                          const uint8_t *snapshot_id_32_ptr,
+                                          const uint8_t *path_ptr,
+                                          size_t path_len,
+                                          struct AlphaByteBuf *out_data_buf,
+                                          bool *out_executable);
+
+/**
+ * Computes deterministic diff lines (`A/M/D <path>\n`) between `old_snap_32_or_null` and `new_snap_32_ptr`.
+ *
+ * # Safety
+ * `handle`, `new_snap_32_ptr`, and `out_diff_buf` must be valid non-null pointers; `old_snap_32_or_null` may be NULL.
+ */
+enum AlphaStatus alpha_repo_diff_trees(const struct AlphaRepoHandle *handle,
+                                       const uint8_t *old_snap_32_or_null,
+                                       const uint8_t *new_snap_32_ptr,
+                                       struct AlphaByteBuf *out_diff_buf);
+
+/**
+ * Performs a 3-way merge of `source_branch` into the active branch; rejects conflicts with `ALPHA-E-REPO-007`.
+ *
+ * # Safety
+ * All pointer arguments must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_merge_refs(struct AlphaRepoHandle *handle,
+                                       const uint8_t *source_branch_ptr,
+                                       size_t source_branch_len,
+                                       uint64_t timestamp_ms,
+                                       uint8_t *out_merge_snapshot_id_32);
+
+/**
+ * Creates a new encrypted named branch (`RefMeta`) pointing to the active branch's snapshot (if any).
+ *
+ * # Safety
+ * `handle` and `name_ptr` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_branch_create(struct AlphaRepoHandle *handle,
+                                          const uint8_t *name_ptr,
+                                          size_t name_len,
+                                          uint64_t timestamp_ms);
+
+/**
+ * Renames an encrypted branch (`RefMeta`-only per `ADR-0002`), preserving its 128-bit `RefId`.
+ *
+ * # Safety
+ * `handle`, `old_name_ptr`, and `new_name_ptr` must be valid non-null pointers.
+ */
+enum AlphaStatus alpha_repo_branch_rename(struct AlphaRepoHandle *handle,
+                                          const uint8_t *old_name_ptr,
+                                          size_t old_name_len,
+                                          const uint8_t *new_name_ptr,
+                                          size_t new_name_len);
+
+/**
+ * Verifies the full ref-log chain, snapshot signatures, objects, and `ALP1` chunks in `handle`.
+ *
+ * # Safety
+ * `handle` must be a valid non-null [`AlphaRepoHandle`] pointer.
+ */
+enum AlphaStatus alpha_repo_verify(const struct AlphaRepoHandle *handle);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -99,10 +99,16 @@ name = "alpha-ffi"
 version = "0.0.0"
 dependencies = [
  "alpha-chunker",
+ "alpha-cli",
  "alpha-crypto",
  "alpha-format",
  "alpha-mls",
+ "alpha-refs",
+ "alpha-store",
+ "alpha-vcs",
  "getrandom",
+ "proptest",
+ "tempfile",
  "thiserror",
  "wasm-bindgen",
  "wasm-bindgen-test",

@@ -26,9 +26,19 @@ alpha-chunker = { version = "0.0.0", path = "../alpha-chunker" }
 alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
 alpha-format = { version = "0.0.0", path = "../alpha-format" }
 alpha-mls = { version = "0.0.0", path = "../alpha-mls" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 thiserror = { version = "2", default-features = false }
 zeroize = { version = "1.9", default-features = false, features = ["alloc", "derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+alpha-store = { version = "0.0.0", path = "../alpha-store" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+alpha-cli = { version = "0.0.0", path = "../alpha-cli" }
+proptest = "1.6"
+tempfile = "3"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen = "0.2"

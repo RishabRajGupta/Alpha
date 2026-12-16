@@ -310,6 +310,15 @@ impl UnlockedKeyStore {
         let m_cost_kib = u32::from_be_bytes([sealed[5], sealed[6], sealed[7], sealed[8]]);
         let t_cost = u32::from_be_bytes([sealed[9], sealed[10], sealed[11], sealed[12]]);
         let p_cost = u32::from_be_bytes([sealed[13], sealed[14], sealed[15], sealed[16]]);
+        if m_cost_kib == 0
+            || m_cost_kib > 262_144
+            || t_cost == 0
+            || t_cost > 16
+            || p_cost == 0
+            || p_cost > 8
+        {
+            return Err(StoreError::CorruptStoreEntry);
+        }
         let salt = &sealed[17..33];
         let mut nonce = [0u8; XCHACHA_NONCE_LEN];
         nonce.copy_from_slice(&sealed[33..KEYSTORE_HEADER_LEN]);

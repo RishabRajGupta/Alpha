@@ -7,6 +7,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 use crate::core_ops;
+use crate::repo_ops::{self, RepoBackend};
 use crate::{
     AlphaChunkRefHandle, AlphaEpochHandle, AlphaIdentityHandle, FfiError, ALPHA_FFI_ABI_VERSION,
 };
@@ -16,6 +17,7 @@ struct HandleRegistry {
     identities: BTreeMap<u32, AlphaIdentityHandle>,
     epochs: BTreeMap<u32, AlphaEpochHandle>,
     chunk_refs: BTreeMap<u32, AlphaChunkRefHandle>,
+    repos: BTreeMap<u32, RepoBackend>,
 }
 
 impl HandleRegistry {
@@ -25,6 +27,7 @@ impl HandleRegistry {
             identities: BTreeMap::new(),
             epochs: BTreeMap::new(),
             chunk_refs: BTreeMap::new(),
+            repos: BTreeMap::new(),
         }
     }
 
@@ -110,6 +113,31 @@ impl Drop for WasmChunkRefId {
             let id = self.0;
             self.0 = 0;
             let _ = REGISTRY.with(|reg| reg.borrow_mut().chunk_refs.remove(&id));
+        }
+    }
+}
+
+/// Opaque repository handle token (`[REDACTED]` Debug/Display; zeroized on free or drop).
+pub struct WasmRepoId(u32);
+
+impl fmt::Debug for WasmRepoId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl fmt::Display for WasmRepoId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl Drop for WasmRepoId {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            let id = self.0;
+            self.0 = 0;
+            let _ = REGISTRY.with(|reg| reg.borrow_mut().repos.remove(&id));
         }
     }
 }
@@ -360,5 +388,131 @@ pub fn wasm_signed_object_verify(
     Ok(WasmVerifiedEnvelope {
         signer_public_key,
         object_id,
+    })
+}
+
+pub fn wasm_repo_create_in_memory(
+    r_min: u8,
+    accept_single_copy: bool,
+) -> Result<WasmRepoId, FfiError> {
+    let repo = repo_ops::create_in_memory(r_min, accept_single_copy)?;
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let id = r.alloc_id()?;
+        r.repos.insert(id, repo);
+        Ok(WasmRepoId(id))
+    })
+}
+
+pub fn wasm_repo_free(mut handle: WasmRepoId) -> Result<(), FfiError> {
+    let id = handle.0;
+    handle.0 = 0;
+    REGISTRY.with(|reg| {
+        reg.borrow_mut()
+            .repos
+            .remove(&id)
+            .map(|_| ())
+            .ok_or(FfiError::InvalidHandle)
+    })
+}
+
+pub fn wasm_repo_durability_state(handle: &WasmRepoId) -> Result<i32, FfiError> {
+    REGISTRY.with(|reg| {
+        let r = reg.borrow();
+        let repo = r.repos.get(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        Ok(repo_ops::durability_state(repo))
+    })
+}
+
+pub fn wasm_repo_put_file(
+    handle: &WasmRepoId,
+    path: &str,
+    data: &[u8],
+    executable: bool,
+) -> Result<(), FfiError> {
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let repo = r.repos.get_mut(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::put_file(repo, path, data, executable)
+    })
+}
+
+pub fn wasm_repo_commit_snapshot(
+    handle: &WasmRepoId,
+    message: &str,
+    timestamp_ms: u64,
+) -> Result<[u8; 32], FfiError> {
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let repo = r.repos.get_mut(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::commit_snapshot(repo, message, timestamp_ms)
+    })
+}
+
+pub fn wasm_repo_checkout_file(
+    handle: &WasmRepoId,
+    snapshot_id: &[u8; 32],
+    path: &str,
+) -> Result<(Vec<u8>, bool), FfiError> {
+    REGISTRY.with(|reg| {
+        let r = reg.borrow();
+        let repo = r.repos.get(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::checkout_file(repo, snapshot_id, path)
+    })
+}
+
+pub fn wasm_repo_diff_trees(
+    handle: &WasmRepoId,
+    old_snapshot_id: Option<&[u8; 32]>,
+    new_snapshot_id: &[u8; 32],
+) -> Result<Vec<u8>, FfiError> {
+    REGISTRY.with(|reg| {
+        let r = reg.borrow();
+        let repo = r.repos.get(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::diff_trees_op(repo, old_snapshot_id, new_snapshot_id)
+    })
+}
+
+pub fn wasm_repo_merge_refs(
+    handle: &WasmRepoId,
+    source_branch: &str,
+    timestamp_ms: u64,
+) -> Result<[u8; 32], FfiError> {
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let repo = r.repos.get_mut(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::merge_refs(repo, source_branch, timestamp_ms)
+    })
+}
+
+pub fn wasm_repo_branch_create(
+    handle: &WasmRepoId,
+    name: &str,
+    timestamp_ms: u64,
+) -> Result<(), FfiError> {
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let repo = r.repos.get_mut(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::branch_create(repo, name, timestamp_ms)
+    })
+}
+
+pub fn wasm_repo_branch_rename(
+    handle: &WasmRepoId,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), FfiError> {
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let repo = r.repos.get_mut(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::branch_rename(repo, old_name, new_name)
+    })
+}
+
+pub fn wasm_repo_verify(handle: &WasmRepoId) -> Result<(), FfiError> {
+    REGISTRY.with(|reg| {
+        let r = reg.borrow();
+        let repo = r.repos.get(&handle.0).ok_or(FfiError::InvalidHandle)?;
+        repo_ops::verify(repo)
     })
 }

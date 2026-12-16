@@ -6,6 +6,10 @@ use alpha_chunker::ChunkError;
 use alpha_crypto::CryptoError;
 use alpha_format::FormatError;
 use alpha_mls::spike::SpikeError;
+use alpha_refs::RefsError;
+#[cfg(not(target_arch = "wasm32"))]
+use alpha_store::StoreError;
+use alpha_vcs::VcsError;
 
 use crate::AlphaStatus;
 
@@ -45,6 +49,16 @@ pub enum FfiError {
     /// Underlying `alpha-mls` failure (`ALPHA-E-CRYPTO-900`).
     #[error("{0}")]
     Mls(#[from] SpikeError),
+    /// Underlying `alpha-vcs` failure (`ALPHA-E-REPO-NNN`).
+    #[error("{0}")]
+    Vcs(#[from] VcsError),
+    /// Underlying `alpha-refs` failure (`ALPHA-E-REFS-NNN`).
+    #[error("{0}")]
+    Refs(#[from] RefsError),
+    /// Underlying `alpha-store` failure (`ALPHA-E-STORE-NNN`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("{0}")]
+    Store(#[from] StoreError),
 }
 
 const fn crypto_code_cstr(err: &CryptoError) -> &'static CStr {
@@ -181,6 +195,10 @@ impl FfiError {
             Self::Format(_) => AlphaStatus::FormatError,
             Self::Chunk(_) => AlphaStatus::ChunkError,
             Self::Mls(_) => AlphaStatus::MlsError,
+            Self::Vcs(_) => AlphaStatus::RepoError,
+            Self::Refs(_) => AlphaStatus::RefsError,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Store(_) => AlphaStatus::StoreError,
         }
     }
 
@@ -199,6 +217,10 @@ impl FfiError {
             Self::Format(e) => format_code_str(e),
             Self::Chunk(e) => chunk_code_str(e),
             Self::Mls(SpikeError::Step(_)) => "ALPHA-E-CRYPTO-900",
+            Self::Vcs(e) => vcs_code_str(e),
+            Self::Refs(e) => refs_code_str(e),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Store(e) => store_code_str(e),
         }
     }
 
@@ -217,6 +239,126 @@ impl FfiError {
             Self::Format(e) => format_code_cstr(e),
             Self::Chunk(e) => chunk_code_cstr(e),
             Self::Mls(SpikeError::Step(_)) => c"ALPHA-E-CRYPTO-900",
+            Self::Vcs(e) => vcs_code_cstr(e),
+            Self::Refs(e) => refs_code_cstr(e),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Store(e) => store_code_cstr(e),
         }
+    }
+}
+
+const fn vcs_code_str(err: &VcsError) -> &'static str {
+    match err {
+        VcsError::ObjectNotFound(_) => "ALPHA-E-REPO-001",
+        VcsError::ChunkNotFound => "ALPHA-E-REPO-002",
+        VcsError::InvalidPath => "ALPHA-E-REPO-003",
+        VcsError::SymlinkEscape => "ALPHA-E-REPO-004",
+        VcsError::UnexpectedObjectKind => "ALPHA-E-REPO-005",
+        VcsError::IntegrityMismatch => "ALPHA-E-REPO-006",
+        VcsError::UnresolvedConflict => "ALPHA-E-REPO-007",
+        VcsError::Storage(_) => "ALPHA-E-REPO-008",
+        VcsError::Format(_) => "ALPHA-E-REPO-009",
+        VcsError::Chunk(_) => "ALPHA-E-REPO-010",
+        VcsError::Crypto(_) => "ALPHA-E-REPO-011",
+        VcsError::NotImplemented => "ALPHA-E-REPO-099",
+    }
+}
+
+const fn vcs_code_cstr(err: &VcsError) -> &'static CStr {
+    match err {
+        VcsError::ObjectNotFound(_) => c"ALPHA-E-REPO-001",
+        VcsError::ChunkNotFound => c"ALPHA-E-REPO-002",
+        VcsError::InvalidPath => c"ALPHA-E-REPO-003",
+        VcsError::SymlinkEscape => c"ALPHA-E-REPO-004",
+        VcsError::UnexpectedObjectKind => c"ALPHA-E-REPO-005",
+        VcsError::IntegrityMismatch => c"ALPHA-E-REPO-006",
+        VcsError::UnresolvedConflict => c"ALPHA-E-REPO-007",
+        VcsError::Storage(_) => c"ALPHA-E-REPO-008",
+        VcsError::Format(_) => c"ALPHA-E-REPO-009",
+        VcsError::Chunk(_) => c"ALPHA-E-REPO-010",
+        VcsError::Crypto(_) => c"ALPHA-E-REPO-011",
+        VcsError::NotImplemented => c"ALPHA-E-REPO-099",
+    }
+}
+
+const fn refs_code_str(err: &RefsError) -> &'static str {
+    match err {
+        RefsError::RefNotFound => "ALPHA-E-REFS-001",
+        RefsError::RefAlreadyExists => "ALPHA-E-REFS-002",
+        RefsError::CasMismatch => "ALPHA-E-REFS-003",
+        RefsError::InvalidSequence => "ALPHA-E-REFS-004",
+        RefsError::PrevHashMismatch => "ALPHA-E-REFS-005",
+        RefsError::ProjectIdMismatch => "ALPHA-E-REFS-006",
+        RefsError::StaleEpoch => "ALPHA-E-REFS-007",
+        RefsError::TimestampSkew => "ALPHA-E-REFS-008",
+        RefsError::EpochNotFound(_) => "ALPHA-E-REFS-009",
+        RefsError::InvalidRefMeta => "ALPHA-E-REFS-010",
+        RefsError::InvalidRefName => "ALPHA-E-REFS-011",
+        RefsError::InsufficientAuthorityQuorum => "ALPHA-E-REFS-012",
+        RefsError::Storage(_) => "ALPHA-E-REFS-013",
+        RefsError::Format(_) => "ALPHA-E-REFS-014",
+        RefsError::Crypto(_) => "ALPHA-E-REFS-015",
+        RefsError::NotImplemented => "ALPHA-E-REFS-099",
+    }
+}
+
+const fn refs_code_cstr(err: &RefsError) -> &'static CStr {
+    match err {
+        RefsError::RefNotFound => c"ALPHA-E-REFS-001",
+        RefsError::RefAlreadyExists => c"ALPHA-E-REFS-002",
+        RefsError::CasMismatch => c"ALPHA-E-REFS-003",
+        RefsError::InvalidSequence => c"ALPHA-E-REFS-004",
+        RefsError::PrevHashMismatch => c"ALPHA-E-REFS-005",
+        RefsError::ProjectIdMismatch => c"ALPHA-E-REFS-006",
+        RefsError::StaleEpoch => c"ALPHA-E-REFS-007",
+        RefsError::TimestampSkew => c"ALPHA-E-REFS-008",
+        RefsError::EpochNotFound(_) => c"ALPHA-E-REFS-009",
+        RefsError::InvalidRefMeta => c"ALPHA-E-REFS-010",
+        RefsError::InvalidRefName => c"ALPHA-E-REFS-011",
+        RefsError::InsufficientAuthorityQuorum => c"ALPHA-E-REFS-012",
+        RefsError::Storage(_) => c"ALPHA-E-REFS-013",
+        RefsError::Format(_) => c"ALPHA-E-REFS-014",
+        RefsError::Crypto(_) => c"ALPHA-E-REFS-015",
+        RefsError::NotImplemented => c"ALPHA-E-REFS-099",
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const fn store_code_str(err: &StoreError) -> &'static str {
+    match err {
+        StoreError::Io => "ALPHA-E-STORE-001",
+        StoreError::NotARepository => "ALPHA-E-STORE-002",
+        StoreError::UnsupportedRepoFormat => "ALPHA-E-STORE-003",
+        StoreError::RepoAlreadyExists => "ALPHA-E-STORE-004",
+        StoreError::CorruptStoreEntry => "ALPHA-E-STORE-005",
+        StoreError::KeyStoreAuthFailed => "ALPHA-E-STORE-006",
+        StoreError::InvalidBundle => "ALPHA-E-STORE-007",
+        StoreError::SingleCopyRiskNotAccepted => "ALPHA-E-STORE-008",
+        StoreError::Vcs(_) => "ALPHA-E-STORE-009",
+        StoreError::Refs(_) => "ALPHA-E-STORE-010",
+        StoreError::Format(_) => "ALPHA-E-STORE-011",
+        StoreError::Chunk(_) => "ALPHA-E-STORE-012",
+        StoreError::Crypto(_) => "ALPHA-E-STORE-013",
+        StoreError::NotImplemented => "ALPHA-E-STORE-099",
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const fn store_code_cstr(err: &StoreError) -> &'static CStr {
+    match err {
+        StoreError::Io => c"ALPHA-E-STORE-001",
+        StoreError::NotARepository => c"ALPHA-E-STORE-002",
+        StoreError::UnsupportedRepoFormat => c"ALPHA-E-STORE-003",
+        StoreError::RepoAlreadyExists => c"ALPHA-E-STORE-004",
+        StoreError::CorruptStoreEntry => c"ALPHA-E-STORE-005",
+        StoreError::KeyStoreAuthFailed => c"ALPHA-E-STORE-006",
+        StoreError::InvalidBundle => c"ALPHA-E-STORE-007",
+        StoreError::SingleCopyRiskNotAccepted => c"ALPHA-E-STORE-008",
+        StoreError::Vcs(_) => c"ALPHA-E-STORE-009",
+        StoreError::Refs(_) => c"ALPHA-E-STORE-010",
+        StoreError::Format(_) => c"ALPHA-E-STORE-011",
+        StoreError::Chunk(_) => c"ALPHA-E-STORE-012",
+        StoreError::Crypto(_) => c"ALPHA-E-STORE-013",
+        StoreError::NotImplemented => c"ALPHA-E-STORE-099",
     }
 }
