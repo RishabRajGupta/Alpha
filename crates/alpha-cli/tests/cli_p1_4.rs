@@ -56,6 +56,10 @@ fn cli_exit_codes_usage_and_phase2_not_implemented() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut env = make_env(dir.path(), b"cli-test-pw");
 
+    // Help flag -> exit 0
+    assert_eq!(run(&mut env, &["alpha", "--help"]), EXIT_OK);
+    assert!(env.stdout_str().contains("COMMANDS:"));
+
     // Usage errors -> exit 2
     assert_eq!(run(&mut env, &["alpha"]), EXIT_USAGE);
     assert_eq!(run(&mut env, &["alpha", "unknown-cmd"]), EXIT_USAGE);
@@ -71,15 +75,15 @@ fn cli_exit_codes_usage_and_phase2_not_implemented() {
 
 #[test]
 fn cli_init_durability_exit_codes_0_and_9() {
-    // 1. Default `r_min = 2` without `--accept-single-copy` -> exit 1 (`ALPHA-E-STORE-008`)
+    // 1. `r_min = 2` without `--accept-single-copy` -> exit 1 (`ALPHA-E-STORE-008`)
     let dir1 = tempfile::tempdir().expect("dir1");
     let mut env1 = make_env(dir1.path(), b"pw1");
-    assert_eq!(run(&mut env1, &["alpha", "init"]), EXIT_ERROR);
+    assert_eq!(run(&mut env1, &["alpha", "init", "--r-min", "2"]), EXIT_ERROR);
     assert!(env1.stderr_str().contains("ALPHA-E-STORE-008"));
 
-    // 2. `--accept-single-copy` -> exit 9 (`Single copy: no redundancy`, advises `alpha storage add`)
+    // 2. `--r-min 2 --accept-single-copy` -> exit 9 (`Single copy: no redundancy`, advises `alpha storage add`)
     assert_eq!(
-        run(&mut env1, &["alpha", "init", "--accept-single-copy"]),
+        run(&mut env1, &["alpha", "init", "--r-min", "2", "--accept-single-copy"]),
         EXIT_SINGLE_COPY_AMBER
     );
     assert!(env1.stderr_str().contains(SINGLE_COPY_AMBER_LABEL));

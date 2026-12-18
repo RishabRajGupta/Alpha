@@ -6,6 +6,9 @@
 //!   storage nodes and authority never observe plaintext, filenames, branch names, or keys.
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod p2p;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use alpha_authority::{AuthorityError, AuthorityGroup};
@@ -286,19 +289,23 @@ pub fn push_snapshot_to_network<T: SyncTransport, S: ChunkSource + ObjectStore, 
         &BTreeSet::new(),
     )?;
     let manifest_bytes = manifest.encode_canonical_body()?;
-    let sealed_manifest = seal_chunk(
-        &epoch_keys.dedup_secret,
-        &epoch_keys.blind_id_key,
-        &manifest_bytes,
-        false,
-    )?;
+    const MAX_MANIFEST_PART_LEN: usize = 512 * 1024;
+    let mut sealed_manifests = Vec::new();
+    for part in manifest_bytes.chunks(MAX_MANIFEST_PART_LEN.max(1)) {
+        sealed_manifests.push(seal_chunk(
+            &epoch_keys.dedup_secret,
+            &epoch_keys.blind_id_key,
+            part,
+            false,
+        )?);
+    }
 
     let mut req_id = 1u64;
     let mut all_digests = Vec::new();
     let mut uploaded = 0usize;
     let mut total_receipts = 0usize;
 
-    // Upload data chunks + manifest chunk.
+    // Upload data chunks + chunked manifest parts (1 chunk per bounded PutChunk frame).
     for cid in &manifest.chunk_ids {
         let stored = local.get_chunk(cid)?;
         let (digest, rcount) = upload_chunk_to_nodes(
@@ -315,24 +322,30 @@ pub fn push_snapshot_to_network<T: SyncTransport, S: ChunkSource + ObjectStore, 
         uploaded += 1;
         total_receipts = rcount;
     }
-    let (m_digest, m_rcount) = upload_chunk_to_nodes(
-        transport,
-        &mut req_id,
-        sealed_manifest.chunk_ref.chunk_id,
-        &sealed_manifest.stored,
-        certs,
-        authority_root_pk,
-        usize::from(r_min),
-        timestamp_ms,
-    )?;
-    all_digests.push(m_digest);
-    uploaded += 1;
-    if total_receipts == 0 {
-        total_receipts = m_rcount;
+    let mut manifest_refs = Vec::with_capacity(sealed_manifests.len());
+    let mut manifest_chunk_ids = Vec::with_capacity(sealed_manifests.len());
+    for sm_part in sealed_manifests {
+        let cid = sm_part.chunk_ref.chunk_id;
+        let (m_digest, m_rcount) = upload_chunk_to_nodes(
+            transport,
+            &mut req_id,
+            cid,
+            &sm_part.stored,
+            certs,
+            authority_root_pk,
+            usize::from(r_min),
+            timestamp_ms,
+        )?;
+        all_digests.push(m_digest);
+        uploaded += 1;
+        if total_receipts == 0 {
+            total_receipts = m_rcount;
+        }
+        manifest_chunk_ids.push(cid);
+        manifest_refs.push(sm_part.chunk_ref);
     }
 
-    let manifest_chunk_id = sealed_manifest.chunk_ref.chunk_id;
-    let manifest_ptr_ct = seal_manifest_ptr(rng, epoch_keys, &[sealed_manifest.chunk_ref])?;
+    let manifest_ptr_ct = seal_manifest_ptr(rng, epoch_keys, &manifest_refs)?;
     let combined_digest_cbor = encode_canonical(&CborValue::Array(
         all_digests
             .iter()
@@ -354,7 +367,7 @@ pub fn push_snapshot_to_network<T: SyncTransport, S: ChunkSource + ObjectStore, 
         policy_version: 1,
         approvals: Vec::new(),
         timestamp: timestamp_ms,
-        manifest_chunk_ids: vec![manifest_chunk_id],
+        manifest_chunk_ids,
         manifest_ptr_ct,
         replica_receipts_digest,
         epoch,

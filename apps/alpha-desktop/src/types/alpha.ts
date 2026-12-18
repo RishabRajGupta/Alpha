@@ -58,6 +58,21 @@ export interface VerifyReport {
   timestampMs: number;
 }
 
+export interface IdentityStatus {
+  hasIdentity: boolean;
+  nodeId: string | null;
+}
+
+export interface IdentityCreated {
+  nodeId: string;
+  recoveryKeyHex: string;
+}
+
+export interface P2pTicketInfo {
+  nodeId: string;
+  ticket: string;
+}
+
 export interface StorageNodeItem {
   nodeId: string;
   nodeIdShort: string;

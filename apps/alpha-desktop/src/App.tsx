@@ -14,6 +14,8 @@ import type {
   BranchItem,
   CrItem,
   GrantItem,
+  IdentityStatus,
+  P2pTicketInfo,
   RepoStatus,
   SnapshotItem,
   StorageNodeItem,
@@ -57,6 +59,8 @@ export function App() {
   const [grants, setGrants] = useState<GrantItem[]>([]);
   const [crs, setCrs] = useState<CrItem[]>([]);
   const [audit, setAudit] = useState<AuditReport | null>(null);
+  const [p2pTicket, setP2pTicket] = useState<P2pTicketInfo | null>(null);
+  const [identity, setIdentity] = useState<IdentityStatus>({ hasIdentity: false, nodeId: null });
 
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -110,7 +114,57 @@ export function App() {
     setNodes(stNodes);
     setInboxPubkey(pk);
     setCrs(crList);
+    try {
+      setP2pTicket(await alphaApi.getP2pTicket());
+    } catch {
+      setP2pTicket(null);
+    }
   }, []);
+
+  const refreshIdentity = useCallback(async () => {
+    try {
+      setIdentity(await alphaApi.getIdentityStatus());
+    } catch {
+      // ignore outside Tauri
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshIdentity();
+  }, [refreshIdentity]);
+
+  const handleCreateIdentity = async (optionalKeyHex?: string) => {
+    setBusy(true);
+    try {
+      const created = await alphaApi.createOrImportIdentity(optionalKeyHex);
+      await refreshIdentity();
+      if (status) {
+        try {
+          setP2pTicket(await alphaApi.getP2pTicket());
+        } catch {
+          // ignore
+        }
+      }
+      pushToast({
+        kind: "success",
+        title: "P2P Node Identity Ready",
+        detail: created.nodeId,
+      });
+    } catch (err) {
+      handleError("Identity setup failed", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportRecoveryKey = async () => {
+    try {
+      const key = await alphaApi.exportIdentityKey();
+      copyText(key, "Identity Recovery Key");
+    } catch (err) {
+      handleError("Export recovery key failed", err);
+    }
+  };
 
   const handleUnlock = async (path: string, passphrase: string) => {
     setBusy(true);
@@ -151,6 +205,21 @@ export function App() {
     }
   };
 
+  const handleJoin = async (ticket: string, targetDir: string, passphrase: string) => {
+    setBusy(true);
+    try {
+      const st = await alphaApi.joinRepoByTicket(ticket, targetDir, passphrase);
+      setRecentPaths(saveRecentPath(st.repoPath));
+      setStatus(st);
+      await refreshAll();
+      pushToast({ kind: "success", title: "Joined shared repository", detail: st.repoName });
+    } catch (err) {
+      handleError("Failed to join shared repository", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleLock = useCallback(async () => {
     try {
       await alphaApi.repoLock();
@@ -163,6 +232,7 @@ export function App() {
       setCrs([]);
       setAudit(null);
       setLastSync(null);
+      setP2pTicket(null);
       setPaletteOpen(false);
       pushToast({ kind: "success", title: "Vault locked & memory zeroized" });
     }
@@ -285,9 +355,12 @@ export function App() {
       <>
         <UnlockScreen
           recentPaths={recentPaths}
+          identity={identity}
           busy={busy}
           onUnlock={handleUnlock}
           onInit={handleInit}
+          onJoin={handleJoin}
+          onCreateIdentity={handleCreateIdentity}
         />
         <ToastStack
           toasts={toasts}
@@ -365,7 +438,12 @@ export function App() {
                 durability={status.durability}
                 nodes={nodes}
                 lastSync={lastSync}
+                identity={identity}
+                p2pTicket={p2pTicket}
                 busy={busy}
+                onCreateIdentity={handleCreateIdentity}
+                onExportRecoveryKey={handleExportRecoveryKey}
+                onCopy={copyText}
                 onAddReplica={async (nodeId, domain, url) => {
                   setBusy(true);
                   try {

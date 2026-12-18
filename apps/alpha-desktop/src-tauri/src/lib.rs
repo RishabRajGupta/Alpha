@@ -20,6 +20,7 @@ use alpha_format::{
     PrincipalKeys, Rank, RefClass, RefLogEntry, RefUpdate, SignedObject,
 };
 use alpha_gov::{evaluate_cr_quorum, AuditChain, BranchPolicy};
+use alpha_net::p2p::{encode_node_id, sanitize_replica_input, AlphaP2pNode};
 use alpha_net::{
     http_fetch_health, http_fetch_share, http_register_share, parse_remote_health,
     pull_from_network, push_snapshot_to_network, reconcile_heads, HttpSyncTransport,
@@ -126,6 +127,27 @@ pub struct VerifyReportDto {
     pub snapshots_verified: usize,
     pub reflog_entries: usize,
     pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityStatusDto {
+    pub has_identity: bool,
+    pub node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityCreatedDto {
+    pub node_id: String,
+    pub recovery_key_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct P2pTicketDto {
+    pub node_id: String,
+    pub ticket: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -287,20 +309,136 @@ struct UnlockedSession {
     approvals: Vec<SignedObject<Approval>>,
     checks: Vec<SignedObject<CheckResult>>,
     audit_chain: AuditChain,
+    p2p_node: Option<AlphaP2pNode>,
 }
 
 #[derive(Default)]
 pub struct SessionVault {
     session: Option<UnlockedSession>,
     argon_params: Option<Argon2idParams>,
+    identity_dir_override: Option<PathBuf>,
 }
 
 impl SessionVault {
     pub fn lock(&mut self) {
         if let Some(mut s) = self.session.take() {
             s.passphrase.clear();
+            if let Some(node) = s.p2p_node.take() {
+                node.shutdown();
+            }
         }
     }
+}
+
+fn global_alpha_dir(vault: &SessionVault) -> PathBuf {
+    if let Some(ref custom) = vault.identity_dir_override {
+        return custom.clone();
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(REPO_DIR_NAME)
+}
+
+fn read_global_identity_key(vault: &SessionVault, repo_path: Option<&Path>) -> Option<[u8; 32]> {
+    let dir = global_alpha_dir(vault);
+    let primary = dir.join("identity.key");
+    if let Ok(bytes) = fs::read(&primary) {
+        if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+            return Some(arr);
+        }
+    }
+    // Seamless migration fallback from ~/.alpha/node_key.bin or <repo>/.alpha/node_key.bin
+    let legacy_global = dir.join("node_key.bin");
+    if let Ok(bytes) = fs::read(&legacy_global) {
+        if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+            let _ = save_global_identity_key(&dir, &arr);
+            return Some(arr);
+        }
+    }
+    if let Some(rp) = repo_path {
+        let legacy_repo = rp.join(REPO_DIR_NAME).join("node_key.bin");
+        if let Ok(bytes) = fs::read(&legacy_repo) {
+            if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+                let _ = save_global_identity_key(&dir, &arr);
+                return Some(arr);
+            }
+        }
+    }
+    None
+}
+
+fn save_global_identity_key(alpha_dir: &Path, sk: &[u8; 32]) -> Result<(), ApiError> {
+    fs::create_dir_all(alpha_dir)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let path = alpha_dir.join("identity.key");
+    fs::write(&path, sk)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn start_p2p_if_identity(vault: &SessionVault, repo_path: &Path) -> Option<AlphaP2pNode> {
+    let sk = read_global_identity_key(vault, Some(repo_path))?;
+    AlphaP2pNode::start_blocking(Some(sk), Some(repo_path.to_path_buf())).ok()
+}
+
+pub fn get_identity_status_inner(vault: &SessionVault) -> Result<IdentityStatusDto, ApiError> {
+    let repo_path = vault.session.as_ref().map(|s| s.repo_path.as_path());
+    match read_global_identity_key(vault, repo_path) {
+        Some(sk_bytes) => {
+            let sk = SecretKey::from_bytes(sk_bytes);
+            let pk = ed25519_public_key(&sk);
+            Ok(IdentityStatusDto {
+                has_identity: true,
+                node_id: Some(encode_node_id(&pk)),
+            })
+        }
+        None => Ok(IdentityStatusDto {
+            has_identity: false,
+            node_id: None,
+        }),
+    }
+}
+
+pub fn create_or_import_identity_inner(
+    vault: &mut SessionVault,
+    optional_key_hex: Option<&str>,
+) -> Result<IdentityCreatedDto, ApiError> {
+    let sk_bytes = match optional_key_hex.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(hex) => hex_decode_32(hex)?,
+        None => {
+            let mut b = [0u8; 32];
+            OsRng.fill(&mut b);
+            b
+        }
+    };
+    let dir = global_alpha_dir(vault);
+    save_global_identity_key(&dir, &sk_bytes)?;
+    let sk = SecretKey::from_bytes(sk_bytes);
+    let pk = ed25519_public_key(&sk);
+    if let Some(ref mut s) = vault.session {
+        if s.p2p_node.is_none() {
+            s.p2p_node = AlphaP2pNode::start_blocking(Some(sk_bytes), Some(s.repo_path.clone())).ok();
+        }
+    }
+    Ok(IdentityCreatedDto {
+        node_id: encode_node_id(&pk),
+        recovery_key_hex: hex_encode(&sk_bytes),
+    })
+}
+
+pub fn export_identity_key_inner(vault: &SessionVault) -> Result<String, ApiError> {
+    let repo_path = vault.session.as_ref().map(|s| s.repo_path.as_path());
+    let sk = read_global_identity_key(vault, repo_path).ok_or_else(|| {
+        ApiError::from_msg("ALPHA-E-NET-004: no P2P identity found; create or import one first")
+    })?;
+    Ok(hex_encode(&sk))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -665,6 +803,7 @@ pub fn repo_init_inner(
     .map_err(|e| ApiError::from_msg(e.to_string()))?;
     write_head_ref(&repo, &main_meta.ref_id)?;
 
+    let p2p_node = start_p2p_if_identity(vault, &root);
     let session = UnlockedSession {
         repo_path: root,
         passphrase: pw,
@@ -679,6 +818,7 @@ pub fn repo_init_inner(
         approvals: Vec::new(),
         checks: Vec::new(),
         audit_chain: AuditChain::new(),
+        p2p_node,
     };
     let dto = build_status_dto(&session)?;
     vault.session = Some(session);
@@ -695,6 +835,7 @@ pub fn repo_unlock_inner(
     let pw = Zeroizing::new(passphrase.as_bytes().to_vec());
     let repo = LocalRepo::open(&root, &mut rng, &pw)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let p2p_node = start_p2p_if_identity(vault, &root);
     let session = UnlockedSession {
         repo_path: root,
         passphrase: pw,
@@ -709,6 +850,7 @@ pub fn repo_unlock_inner(
         approvals: Vec::new(),
         checks: Vec::new(),
         audit_chain: AuditChain::new(),
+        p2p_node,
     };
     let dto = build_status_dto(&session)?;
     vault.session = Some(session);
@@ -1181,13 +1323,25 @@ pub fn storage_add_inner(
     failure_domain: &str,
     url: Option<&str>,
 ) -> Result<DurabilityDto, ApiError> {
-    let s = require_session(vault)?;
+    let clean_url = match url.map(|u| u.trim()).filter(|u| !u.is_empty()) {
+        Some(u) => Some(sanitize_replica_input(u).map_err(|e| ApiError::from_msg(e.to_string()))?),
+        None => None,
+    };
+    if let Some(ref u) = clean_url {
+        if (u.starts_with("alpha-id:") || u.starts_with("alpha-iroh-v1:"))
+            && read_global_identity_key(vault, None).is_none()
+        {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
+            ));
+        }
+    }
     if node_id.trim().is_empty() || failure_domain.trim().is_empty() {
         return Err(ApiError::from_msg(
             "ALPHA-E-NET-002: node_id and failure_domain must be non-empty",
         ));
     }
-    let clean_url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    let s = require_session(vault)?;
     let secret = blake3_hash(format!("{node_id}::{failure_domain}").as_bytes());
     let sk = SecretKey::from_bytes(secret);
     let node_pk = ed25519_public_key(&sk);
@@ -1267,11 +1421,37 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         .iter()
         .filter_map(|n| n.url.clone())
         .collect();
-    if !remote_urls.is_empty() {
+    if let Some(ticket) = remote_urls
+        .iter()
+        .find(|u| u.starts_with("alpha-iroh-v1:") || u.starts_with("alpha-id:"))
+        .cloned()
+    {
+        let node = s
+            .p2p_node
+            .as_ref()
+            .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
+        let report = node
+            .push_repo_to_ticket(&s.repo, &ticket, branch_ref_id, meta.ref_class, snap_id)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let dur = durability_dto(&s.repo);
+        return Ok(SyncResultDto {
+            action: "push".to_string(),
+            seq: report.seq,
+            applied_entries: 1,
+            uploaded_chunks: report.uploaded_chunks,
+            durability: dur,
+            summary: format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks),
+        });
+    }
+    let http_urls: Vec<String> = remote_urls
+        .into_iter()
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .collect();
+    if !http_urls.is_empty() {
         let mut storage_urls = BTreeMap::new();
         let mut certs = BTreeMap::new();
         let mut primary_auth_pk: Option<[u8; 32]> = None;
-        for u in remote_urls {
+        for u in http_urls {
             let h = http_fetch_health(&u).map_err(|e| ApiError::from_msg(e.to_string()))?;
             let (nid, apk, cert) =
                 parse_remote_health(&h).map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -1414,10 +1594,36 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         .iter()
         .filter_map(|n| n.url.clone())
         .collect();
-    if !remote_urls.is_empty() {
+    if let Some(ticket) = remote_urls
+        .iter()
+        .find(|u| u.starts_with("alpha-iroh-v1:") || u.starts_with("alpha-id:"))
+        .cloned()
+    {
+        let node = s
+            .p2p_node
+            .as_ref()
+            .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
+        let report = node
+            .pull_repo_from_ticket(&mut s.repo, &ticket)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let dur = durability_dto(&s.repo);
+        return Ok(SyncResultDto {
+            action: "pull".to_string(),
+            seq: report.last_seq,
+            applied_entries: report.applied_entries,
+            uploaded_chunks: 0,
+            durability: dur,
+            summary: format!("Pulled {} entries (P2P iroh, seq={})", report.applied_entries, report.last_seq),
+        });
+    }
+    let http_urls: Vec<String> = remote_urls
+        .into_iter()
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .collect();
+    if !http_urls.is_empty() {
         let mut storage_urls = BTreeMap::new();
         let mut primary_auth_pk: Option<[u8; 32]> = None;
-        for u in remote_urls {
+        for u in http_urls {
             let h = http_fetch_health(&u).map_err(|e| ApiError::from_msg(e.to_string()))?;
             let (nid, apk, _) =
                 parse_remote_health(&h).map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -2168,9 +2374,186 @@ fn audit_verify(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<AuditRep
     audit_verify_inner(&mut vault)
 }
 
+pub fn get_p2p_ticket_inner(vault: &mut SessionVault) -> Result<P2pTicketDto, ApiError> {
+    let s = require_session(vault)?;
+    let node = s
+        .p2p_node
+        .as_ref()
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
+    let ticket = node.ticket().map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(P2pTicketDto {
+        node_id: node.alpha_id(),
+        ticket,
+    })
+}
+
+pub fn push_to_p2p_peer_inner(
+    vault: &mut SessionVault,
+    ticket: &str,
+) -> Result<SyncResultDto, ApiError> {
+    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let s = require_session(vault)?;
+    let ek = s
+        .repo
+        .active_epoch_keys()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let branch_ref_id = match read_head(&s.repo)? {
+        HeadTarget::Ref(id) => id,
+        HeadTarget::Detached(_) => {
+            return Err(ApiError::from_msg("ALPHA-E-REFS-003: cannot push detached HEAD"));
+        }
+    };
+    let ct = s
+        .repo
+        .get_ref_meta_ciphertext(&branch_ref_id)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let meta = open_ref_meta(&ek.metadata_key, s.repo.project_id(), &branch_ref_id, &ct)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let snap_id = sm
+        .head(&branch_ref_id)
+        .map(|(_, oid)| oid)
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-REPO-001: branch has no snapshots to push"))?;
+    let node = s
+        .p2p_node
+        .as_ref()
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
+    let report = node
+        .push_repo_to_ticket(&s.repo, &clean_ticket, branch_ref_id, meta.ref_class, snap_id)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(SyncResultDto {
+        action: "push".to_string(),
+        seq: report.seq,
+        applied_entries: 1,
+        uploaded_chunks: report.uploaded_chunks,
+        durability: durability_dto(&s.repo),
+        summary: format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks),
+    })
+}
+
+pub fn pull_from_p2p_peer_inner(
+    vault: &mut SessionVault,
+    ticket: &str,
+) -> Result<SyncResultDto, ApiError> {
+    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let s = require_session(vault)?;
+    let node = s
+        .p2p_node
+        .as_ref()
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
+    let report = node
+        .pull_repo_from_ticket(&mut s.repo, &clean_ticket)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(SyncResultDto {
+        action: "pull".to_string(),
+        seq: report.last_seq,
+        applied_entries: report.applied_entries,
+        uploaded_chunks: 0,
+        durability: durability_dto(&s.repo),
+        summary: format!("Pulled {} entries (P2P iroh, seq={})", report.applied_entries, report.last_seq),
+    })
+}
+
+pub fn join_repo_by_ticket_inner(
+    vault: &mut SessionVault,
+    ticket: &str,
+    target_dir: &str,
+    passphrase: &str,
+) -> Result<RepoStatusDto, ApiError> {
+    if read_global_identity_key(vault, None).is_none() {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
+        ));
+    }
+    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let target = PathBuf::from(target_dir.trim());
+    if !target.join(REPO_DIR_NAME).exists() {
+        let _ = repo_init_inner(vault, target_dir.trim(), passphrase, 1, true)?;
+    } else {
+        let _ = repo_unlock_inner(vault, target_dir.trim(), passphrase)?;
+    }
+    let _ = storage_add_inner(vault, "p2p-host", "p2p-peer", Some(&clean_ticket))?;
+    let _ = pull_from_p2p_peer_inner(vault, &clean_ticket);
+    repo_status_inner(vault)
+}
+
+#[tauri::command]
+fn get_identity_status(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+) -> Result<IdentityStatusDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    get_identity_status_inner(&vault)
+}
+
+#[tauri::command]
+fn create_or_import_identity(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    optional_key_hex: Option<String>,
+) -> Result<IdentityCreatedDto, ApiError> {
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    create_or_import_identity_inner(&mut vault, optional_key_hex.as_deref())
+}
+
+#[tauri::command]
+fn export_identity_key(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<String, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    export_identity_key_inner(&vault)
+}
+
+#[tauri::command]
+fn get_p2p_ticket(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<P2pTicketDto, ApiError> {
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    get_p2p_ticket_inner(&mut vault)
+}
+
+#[tauri::command]
+fn join_repo_by_ticket(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    ticket: String,
+    target_dir: String,
+    passphrase: String,
+) -> Result<RepoStatusDto, ApiError> {
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    join_repo_by_ticket_inner(&mut vault, &ticket, &target_dir, &passphrase)
+}
+
+#[tauri::command]
+fn push_to_p2p_peer(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    ticket: String,
+) -> Result<SyncResultDto, ApiError> {
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    push_to_p2p_peer_inner(&mut vault, &ticket)
+}
+
+#[tauri::command]
+fn pull_from_p2p_peer(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    ticket: String,
+) -> Result<SyncResultDto, ApiError> {
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    pull_from_p2p_peer_inner(&mut vault, &ticket)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(SessionVault::default()))
         .invoke_handler(tauri::generate_handler![
@@ -2202,6 +2585,13 @@ pub fn run() {
             cr_approve,
             cr_merge_check,
             audit_verify,
+            get_identity_status,
+            create_or_import_identity,
+            export_identity_key,
+            get_p2p_ticket,
+            join_repo_by_ticket,
+            push_to_p2p_peer,
+            pull_from_p2p_peer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alpha desktop application");
@@ -2215,6 +2605,7 @@ mod tests {
     #[test]
     fn desktop_vault_vcs_sync_collab_and_gov_end_to_end() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let id_dir = tempfile::tempdir().expect("id_dir");
         let path_str = dir.path().to_string_lossy().to_string();
         let mut vault = SessionVault {
             session: None,
@@ -2223,6 +2614,7 @@ mod tests {
                 t_cost: 1,
                 p_cost: 1,
             }),
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
         };
 
         // 1. Init repo with single-copy risk accepted -> Amber exit code 9
@@ -2284,7 +2676,19 @@ mod tests {
         assert!(audit.verified);
         assert!(audit.record_count >= 2);
 
-        // 7. Lock & Unlock
+        // 7. Global P2P Identity, Ticket, Sanitization & Lock/Unlock
+        assert!(!get_identity_status_inner(&vault).expect("id status").has_identity);
+        let created = create_or_import_identity_inner(&mut vault, None).expect("create id");
+        assert!(created.node_id.starts_with("alpha-id:"));
+        assert_eq!(
+            export_identity_key_inner(&vault).expect("export"),
+            created.recovery_key_hex
+        );
+        let p2p = get_p2p_ticket_inner(&mut vault).expect("p2p ticket");
+        assert!(p2p.node_id.starts_with("alpha-id:"));
+        assert!(p2p.ticket.starts_with("alpha-iroh-v1:"));
+        assert!(storage_add_inner(&mut vault, "bad", "dom", Some("bad](http://evil")).is_err());
+
         vault.lock();
         assert!(repo_status_inner(&mut vault).is_err());
         let unlocked = repo_unlock_inner(&mut vault, &path_str, "desktop-pw-1").expect("unlock");

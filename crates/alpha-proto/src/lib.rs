@@ -838,7 +838,7 @@ impl SyncEnvelope {
         ]);
         let body = encode_canonical(&env_cbor)?;
         let limit = match msg_type {
-            MessageType::Chunk | MessageType::PutChunk => MAX_CHUNK_FRAME_LEN,
+            MessageType::Chunk | MessageType::PutChunk => MAX_CHUNK_FRAME_LEN + 256,
             _ => MAX_FRAME_LEN,
         };
         if body.len() > limit {
@@ -878,7 +878,7 @@ impl SyncEnvelope {
         let mut map = IntMap::from_cbor(decoded, &[0, 1, 2, 3])?;
         let msg_type = MessageType::from_u8(map.req_u8(0)?)?;
         let limit = match msg_type {
-            MessageType::Chunk | MessageType::PutChunk => MAX_CHUNK_FRAME_LEN,
+            MessageType::Chunk | MessageType::PutChunk => MAX_CHUNK_FRAME_LEN + 256,
             _ => MAX_FRAME_LEN,
         };
         if len > limit {

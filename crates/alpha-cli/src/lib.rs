@@ -179,6 +179,34 @@ where
     let cmd = raw[1].as_str();
     let rest = &raw[2..];
 
+    if matches!(cmd, "--help" | "-h" | "help") {
+        env.out_line(
+            "Alpha — Zero-Knowledge Encrypted VCS\n\n\
+             USAGE:\n  alpha <command> [options]\n\n\
+             COMMANDS:\n  \
+               init       Initialize an encrypted .alpha repository (default r_min=1)\n  \
+               status     Show working tree changes and durability status\n  \
+               snapshot   Seal an encrypted snapshot (-m <message>)\n  \
+               diff       Show encrypted tree diff\n  \
+               log        Show signed snapshot history\n  \
+               verify     Verify signatures, ref-log chain, and ALP1 chunks\n  \
+               branch     List, create, rename, or delete encrypted branches\n  \
+               checkout   Switch branches or checkout a snapshot\n  \
+               merge      3-way merge an encrypted branch\n  \
+               bundle     Export or import an encrypted .alphabundle\n  \
+               network    Create, join, or inspect a network cluster\n  \
+               storage    Add, list, or verify storage replicas (--url / iroh)\n  \
+               push/pull  Sync encrypted DAG & chunks with replicas\n  \
+               sync       Bidirectional pull + merge + push\n  \
+               contribute Seal an encrypted external contribution\n  \
+               inbox      Inspect or open encrypted inbox contributions\n  \
+               grant      Issue, verify, or fetch signed guest grants\n  \
+               cr         Create, approve, check, or merge-check change requests\n  \
+               audit      Verify hash-chained Ed25519 audit log",
+        );
+        return EXIT_OK;
+    }
+
     let res = match cmd {
         "init" => cmd_init(rest, env),
         "status" => cmd_status(rest, env),
@@ -423,20 +451,21 @@ fn append_reflog_update(
 }
 
 fn cmd_init(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
-    let mut r_min: u8 = 2;
-    let mut accept_single = false;
+    let mut r_min_explicit: Option<u8> = None;
+    let mut accept_single_flag = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--accept-single-copy" => accept_single = true,
+            "--accept-single-copy" => accept_single_flag = true,
             "--r-min" => {
                 i += 1;
                 let val = args.get(i).ok_or(CliFailure::Usage(
                     "usage: alpha init [--r-min <N>] [--accept-single-copy]",
                 ))?;
-                r_min = val
-                    .parse::<u8>()
-                    .map_err(|_| CliFailure::Usage("usage: invalid --r-min value"))?;
+                r_min_explicit = Some(
+                    val.parse::<u8>()
+                        .map_err(|_| CliFailure::Usage("usage: invalid --r-min value"))?,
+                );
             }
             _ => {
                 return Err(CliFailure::Usage(
@@ -446,6 +475,11 @@ fn cmd_init(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         }
         i += 1;
     }
+    let (r_min, accept_single) = match r_min_explicit {
+        Some(r) => (r, accept_single_flag),
+        None if accept_single_flag => (2, true),
+        None => (1, true),
+    };
 
     let mut pw = env.read_passphrase("New repository passphrase: ")?;
     let argon_params = env.argon_params;

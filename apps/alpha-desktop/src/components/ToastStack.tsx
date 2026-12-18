@@ -31,7 +31,9 @@ export function ToastStack({ toasts, onDismiss, onCopyCode }: Props) {
               </button>
             </div>
             {t.detail && (
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{t.detail}</div>
+              <div className="break-anywhere" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                {t.detail}
+              </div>
             )}
             {t.code && (
               <div>

@@ -1,32 +1,51 @@
 import { useState } from "react";
-import type { DurabilityInfo, StorageNodeItem, SyncResult } from "../types/alpha";
+import type {
+  DurabilityInfo,
+  IdentityStatus,
+  P2pTicketInfo,
+  StorageNodeItem,
+  SyncResult,
+} from "../types/alpha";
 
 interface Props {
   durability: DurabilityInfo;
   nodes: StorageNodeItem[];
   lastSync: SyncResult | null;
+  identity: IdentityStatus;
+  p2pTicket: P2pTicketInfo | null;
   busy: boolean;
   onAddReplica: (nodeId: string, failureDomain: string, url?: string) => Promise<void>;
   onVerifyReplicas: () => Promise<void>;
   onPush: () => Promise<void>;
   onPull: () => Promise<void>;
   onReconcile: () => Promise<void>;
+  onCreateIdentity: (optionalKeyHex?: string) => Promise<void>;
+  onExportRecoveryKey: () => Promise<void>;
+  onCopy: (text: string, label: string) => void;
 }
 
 export function ReplicasSyncView({
   durability,
   nodes,
   lastSync,
+  identity,
+  p2pTicket,
   busy,
   onAddReplica,
   onVerifyReplicas,
   onPush,
   onPull,
   onReconcile,
+  onCreateIdentity,
+  onExportRecoveryKey,
+  onCopy,
 }: Props) {
   const [nodeId, setNodeId] = useState("node-eu-1");
   const [domain, setDomain] = useState("eu-west-1");
   const [remoteUrl, setRemoteUrl] = useState("");
+  const [showFullTicket, setShowFullTicket] = useState(false);
+  const [importKey, setImportKey] = useState("");
+  const [showImport, setShowImport] = useState(false);
 
   const pct = Math.min(100, Math.round((durability.eligibleReplicas / Math.max(1, durability.rMin)) * 100));
   const isHealthy = durability.state === "Healthy";
@@ -45,13 +64,116 @@ export function ReplicasSyncView({
     <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
       <section className="card">
         <div className="card-header">
-          <div>
+          <div className="truncate">
+            <h2 className="card-title">Your Permanent Node Identity (iroh P2P)</h2>
+            <p className="card-subtitle truncate">
+              {identity.hasIdentity
+                ? "Share your short Node ID so peers can connect directly via encrypted QUIC"
+                : "Optional for local-only repos. Create or import an identity to enable P2P sync."}
+            </p>
+          </div>
+          {identity.hasIdentity ? (
+            <div style={{ display: "flex", gap: 8 }} className="shrink-0">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void onExportRecoveryKey()}
+              >
+                Backup Key
+              </button>
+              {identity.nodeId && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onCopy(identity.nodeId!, "Node ID")}
+                >
+                  Copy ID
+                </button>
+              )}
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: 8 }} className="shrink-0">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowImport((v) => !v)}
+              >
+                Import Key
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void onCreateIdentity()}
+              >
+                Create Identity
+              </button>
+            </div>
+          )}
+        </div>
+
+        {!identity.hasIdentity && showImport && (
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              className="input mono"
+              placeholder="Paste 64-char hex recovery key"
+              value={importKey}
+              onChange={(e) => setImportKey(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-primary shrink-0"
+              disabled={busy || !importKey.trim()}
+              onClick={() => void onCreateIdentity(importKey.trim())}
+            >
+              Import
+            </button>
+          </div>
+        )}
+
+        {identity.hasIdentity && identity.nodeId && (
+          <div className="list-stack">
+            <div className="list-row">
+              <span className="mono truncate" style={{ fontSize: 12 }} title={identity.nodeId}>
+                {identity.nodeId}
+              </span>
+              {p2pTicket && (
+                <button
+                  type="button"
+                  className="lock-btn shrink-0"
+                  onClick={() => setShowFullTicket((v) => !v)}
+                >
+                  {showFullTicket ? "Hide Fallback Ticket" : "LAN / Offline Ticket"}
+                </button>
+              )}
+            </div>
+            {showFullTicket && p2pTicket && (
+              <div className="list-row">
+                <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-muted)" }} title={p2pTicket.ticket}>
+                  {p2pTicket.ticket}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary shrink-0"
+                  onClick={() => onCopy(p2pTicket.ticket, "Offline Ticket")}
+                >
+                  Copy Ticket
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div className="truncate">
             <h2 className="card-title">Durability & Replication Health (ADR-0004)</h2>
-            <p className="card-subtitle">
+            <p className="card-subtitle truncate">
               {durability.eligibleReplicas} of {durability.rMin} distinct failure-domain replicas verified
             </p>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8 }} className="shrink-0">
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={onVerifyReplicas}>
               Verify Replicas
             </button>
@@ -73,8 +195,10 @@ export function ReplicasSyncView({
 
         {lastSync && (
           <div className="list-row">
-            <span style={{ fontSize: 12 }}>{lastSync.summary}</span>
-            <span className="pill pill-emerald mono">seq {lastSync.seq}</span>
+            <span className="truncate" style={{ fontSize: 12 }} title={lastSync.summary}>
+              {lastSync.summary}
+            </span>
+            <span className="pill pill-emerald mono shrink-0">seq {lastSync.seq}</span>
           </div>
         )}
       </section>
@@ -82,11 +206,13 @@ export function ReplicasSyncView({
       <div className="grid-2">
         <section className="card">
           <div className="card-header">
-            <div>
+            <div className="truncate">
               <h2 className="card-title">Storage Replica Nodes (ADR-0008)</h2>
-              <p className="card-subtitle">Blinded ALP1 chunk holders across independent failure domains</p>
+              <p className="card-subtitle truncate">
+                Blinded ALP1 chunk holders across independent failure domains
+              </p>
             </div>
-            <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <span className="mono shrink-0" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               {nodes.length} nodes
             </span>
           </div>
@@ -94,20 +220,25 @@ export function ReplicasSyncView({
           <div className="list-stack">
             {nodes.length === 0 ? (
               <div className="empty-state">
-                No storage replicas configured yet. Add {durability.rMin} distinct failure-domain nodes
-                to promote durability from Amber to Healthy.
+                No storage replicas configured yet. Add peer Node IDs or remote relay URLs on the right.
               </div>
             ) : (
               nodes.map((n) => (
                 <div key={n.nodeId} className="list-row">
-                  <div>
-                    <div style={{ fontWeight: 500 }}>{n.nodeIdShort}</div>
-                    <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  <div className="truncate">
+                    <div className="truncate" style={{ fontWeight: 500 }} title={n.nodeIdShort}>
+                      {n.nodeIdShort}
+                    </div>
+                    <div
+                      className="mono truncate"
+                      style={{ fontSize: 11, color: "var(--text-muted)" }}
+                      title={n.url ?? n.nodeId}
+                    >
                       domain:{n.failureDomain} · id:{n.nodeId}
                       {n.url ? ` · ${n.url}` : ""}
                     </div>
                   </div>
-                  <span className="pill pill-emerald">{n.status}</span>
+                  <span className="pill pill-emerald shrink-0">{n.status}</span>
                 </div>
               ))
             )}
@@ -117,7 +248,7 @@ export function ReplicasSyncView({
         <section className="card">
           <div>
             <h2 className="card-title">Add Storage Replica</h2>
-            <p className="card-subtitle">Register a storage node in an independent failure domain</p>
+            <p className="card-subtitle">Paste a peer Node ID, offline ticket, or HTTPS relay URL</p>
           </div>
           <form onSubmit={submitNode} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div className="field">
@@ -146,12 +277,12 @@ export function ReplicasSyncView({
             </div>
             <div className="field">
               <label className="field-label" htmlFor="remote-url-input">
-                Remote Relay URL (Optional http:// or https://)
+                Node ID, Offline Ticket, or Remote URL (Optional)
               </label>
               <input
                 id="remote-url-input"
                 className="input mono"
-                placeholder="https://relay.example.com or http://127.0.0.1:8787"
+                placeholder="alpha-id:..., alpha-iroh-v1:..., or https://..."
                 value={remoteUrl}
                 onChange={(e) => setRemoteUrl(e.target.value)}
               />

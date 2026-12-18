@@ -9,6 +9,9 @@ import type {
   DurabilityInfo,
   GrantItem,
   GrantVerify,
+  IdentityCreated,
+  IdentityStatus,
+  P2pTicketInfo,
   RepoStatus,
   SnapshotItem,
   StorageNodeItem,
@@ -78,4 +81,17 @@ export const alphaApi = {
   crApprove: (crId: string, stage: number) => call<CrItem>("cr_approve", { crId, stage }),
   crMergeCheck: (crId: string) => call<CrMergeCheck>("cr_merge_check", { crId }),
   auditVerify: () => call<AuditReport>("audit_verify"),
+
+  getIdentityStatus: () => call<IdentityStatus>("get_identity_status"),
+  createOrImportIdentity: (optionalKeyHex?: string) =>
+    call<IdentityCreated>("create_or_import_identity", {
+      optionalKeyHex: optionalKeyHex || null,
+    }),
+  exportIdentityKey: () => call<string>("export_identity_key"),
+
+  getP2pTicket: () => call<P2pTicketInfo>("get_p2p_ticket"),
+  joinRepoByTicket: (ticket: string, targetDir: string, passphrase: string) =>
+    call<RepoStatus>("join_repo_by_ticket", { ticket, targetDir, passphrase }),
+  pushToP2pPeer: (ticket: string) => call<SyncResult>("push_to_p2p_peer", { ticket }),
+  pullFromP2pPeer: (ticket: string) => call<SyncResult>("pull_from_p2p_peer", { ticket }),
 };
