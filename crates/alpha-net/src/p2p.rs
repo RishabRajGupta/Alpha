@@ -3,7 +3,7 @@
 //! Native-only (`#![cfg(not(target_arch = "wasm32"))]`), `#![forbid(unsafe_code)]`, zero plaintext
 //! leaves `.alpha/`, and all payloads are E2EE (`QUIC TLS 1.3` + Alpha `ALP1` AEAD).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -11,20 +11,24 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha_authority::AuthorityGroup;
+use alpha_chunker::seal_chunk;
 use alpha_crypto::{blake3_hash, ed25519_public_key, Clock, Rng, SecretKey, SUITE_ID_V1};
 use alpha_format::{
-    decode_canonical, encode_canonical, CborValue, NodeCert, PrincipalKeys, RefClass, SignedObject,
+    decode_canonical, encode_canonical, CborValue, NodeCert, ObjectSchema, PrincipalKeys, RefClass,
+    RefLogEntry, SequencedRefLogEntry, SignedObject,
 };
 use alpha_node::{NodeChunkStorage, NodeError, StorageNode, NODE_CLASS_STORAGE};
 use alpha_proto::{SyncEnvelope, SyncMessage, WireErrorCode};
-use alpha_refs::{open_ref_meta, KeyStore, RefId, RefLogStateMachine};
+use alpha_refs::{open_ref_meta, KeyStore, RefId, RefLogStateMachine, RefStore};
 use alpha_store::LocalRepo;
+use alpha_vcs::{build_manifest, collect_reachable_set, ChunkSource, InMemoryVcsStore, ObjectStore};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey as IrohSecretKey, TransportAddr};
 use tokio::runtime::Runtime;
 
 use crate::{
-    pull_from_network, push_snapshot_to_network, NetError, PullReport, PushReport, SyncTransport,
+    pull_from_network, push_snapshot_to_network, seal_manifest_ptr, NetError, PullReport,
+    PushReport, SyncTransport,
 };
 
 pub const ALPHA_ALP1_ALPN: &[u8] = b"alpha/alp1/1";
@@ -481,6 +485,7 @@ pub struct AlphaP2pNode {
     node_id: [u8; 32],
     auth_pk: [u8; 32],
     node_cert: SignedObject<NodeCert>,
+    state: Arc<Mutex<PeerServerState>>,
     accept_task: tokio::task::JoinHandle<()>,
 }
 
@@ -517,8 +522,9 @@ impl AlphaP2pNode {
         })?;
         let node_id = *endpoint.id().as_bytes();
         let ep_clone = endpoint.clone();
+        let state_clone = Arc::clone(&state);
         let accept_task = runtime.spawn(async move {
-            handle_incoming_sync(ep_clone, state).await;
+            handle_incoming_sync(ep_clone, state_clone).await;
         });
 
         Ok(Self {
@@ -527,6 +533,7 @@ impl AlphaP2pNode {
             node_id,
             auth_pk,
             node_cert,
+            state,
             accept_task,
         })
     }
@@ -549,6 +556,119 @@ impl AlphaP2pNode {
     pub fn ticket(&self) -> Result<String, NetError> {
         let addr = self.endpoint.addr();
         encode_ticket(&addr, &self.auth_pk, &self.node_cert)
+    }
+
+    /// Seeds this node's P2P authority and chunk store from existing local commits in `repo`
+    /// so peers can pull local-only commits without requiring a prior remote push.
+    pub fn seed_from_repo(&self, repo: &LocalRepo) -> Result<(), NetError> {
+        let project_id = *repo.project_id();
+        let local_entries = repo.list_reflog_bytes()?;
+        if local_entries.is_empty() {
+            return Ok(());
+        }
+        let ek = repo
+            .active_epoch_keys()
+            .map_err(|_| NetError::TransportFailed)?;
+        let id_keys = repo
+            .keystore()
+            .get_identity_keys()
+            .map_err(|_| NetError::TransportFailed)?;
+
+        let mut guard = self.state.lock().map_err(|_| NetError::TransportFailed)?;
+        let existing = guard
+            .authority
+            .get_reflog_entries(&project_id, 0, usize::MAX);
+        let existing_count = existing.len();
+        if existing_count >= local_entries.len() {
+            return Ok(());
+        }
+        let mut prev_hash = if let Some(last) = existing.last() {
+            let seq_entry = SequencedRefLogEntry::decode_and_verify(last)?;
+            let canonical_body = encode_canonical(&seq_entry.entry.body.to_cbor_body()?)?;
+            blake3_hash(&canonical_body)
+        } else {
+            [0u8; 32]
+        };
+
+        let mut req_id = 1u64;
+        for (idx, raw) in local_entries.iter().skip(existing_count).enumerate() {
+            let mut entry = if let Ok(seq_entry) = SequencedRefLogEntry::decode_and_verify(raw) {
+                seq_entry.entry.body
+            } else {
+                SignedObject::<RefLogEntry>::decode_and_verify(raw)?.body
+            };
+
+            if entry.manifest_ptr_ct.is_empty() {
+                if let Some(snap_id) = entry.updates.iter().find_map(|u| u.new_target) {
+                    let mut mem_objects = InMemoryVcsStore::new();
+                    let reach = collect_reachable_set(repo, &[snap_id])?;
+                    for oid in &reach.objects {
+                        mem_objects.put_object_bytes(*oid, &repo.get_object_bytes(oid)?)?;
+                    }
+                    let (_manifest_id, manifest) = build_manifest(
+                        &mut mem_objects,
+                        snap_id,
+                        None,
+                        &BTreeSet::new(),
+                        &BTreeSet::new(),
+                    )?;
+                    for cid in &manifest.chunk_ids {
+                        let stored = repo.get_chunk(cid)?;
+                        req_id += 1;
+                        let put = SyncEnvelope::new(
+                            req_id,
+                            SyncMessage::PutChunk {
+                                chunk_id: *cid,
+                                stored,
+                            },
+                        )
+                        .encode_frame()?;
+                        let _ = guard.storage_node.handle_frame(&put);
+                    }
+                    let manifest_bytes = manifest.encode_canonical_body()?;
+                    const MAX_MANIFEST_PART_LEN: usize = 512 * 1024;
+                    let mut manifest_refs = Vec::new();
+                    let mut manifest_chunk_ids = Vec::new();
+                    for part in manifest_bytes.chunks(MAX_MANIFEST_PART_LEN) {
+                        let sealed = seal_chunk(
+                            &ek.dedup_secret,
+                            &ek.blind_id_key,
+                            part,
+                            false,
+                        )?;
+                        let cid = sealed.chunk_ref.chunk_id;
+                        req_id += 1;
+                        let put = SyncEnvelope::new(
+                            req_id,
+                            SyncMessage::PutChunk {
+                                chunk_id: cid,
+                                stored: sealed.stored,
+                            },
+                        )
+                        .encode_frame()?;
+                        let _ = guard.storage_node.handle_frame(&put);
+                        manifest_chunk_ids.push(cid);
+                        manifest_refs.push(sealed.chunk_ref);
+                    }
+                    entry.manifest_chunk_ids = manifest_chunk_ids;
+                    entry.manifest_ptr_ct = seal_manifest_ptr(&mut OsRng, &ek, &manifest_refs)?;
+                }
+            }
+
+            entry.seq = (existing_count + idx + 1) as u64;
+            entry.prev_hash = prev_hash;
+            entry.timestamp = WallClock.now_ms();
+            let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)?;
+            let entry_bytes = signed.encode()?;
+            if guard.authority.propose_ref_update(&entry_bytes).is_ok() {
+                if let Some(ref ad) = guard.alpha_dir {
+                    persist_p2p_entry(ad, &entry_bytes);
+                }
+                let canonical_body = encode_canonical(&signed.body.to_cbor_body()?)?;
+                prev_hash = blake3_hash(&canonical_body);
+            }
+        }
+        Ok(())
     }
 
     pub fn push_repo_to_ticket(

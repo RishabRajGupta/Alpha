@@ -852,6 +852,9 @@ pub fn repo_init_with_project_id_inner(
     write_head_ref(&repo, &main_meta.ref_id)?;
 
     let p2p_node = start_p2p_if_identity(vault, &root);
+    if let Some(ref node) = p2p_node {
+        let _ = node.seed_from_repo(&repo);
+    }
     let session = UnlockedSession {
         repo_path: root,
         passphrase: pw,
@@ -884,6 +887,9 @@ pub fn repo_unlock_inner(
     let repo = LocalRepo::open(&root, &mut rng, &pw)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let p2p_node = start_p2p_if_identity(vault, &root);
+    if let Some(ref node) = p2p_node {
+        let _ = node.seed_from_repo(&repo);
+    }
     let session = UnlockedSession {
         repo_path: root,
         passphrase: pw,
@@ -1001,6 +1007,9 @@ pub fn repo_snapshot_inner(
     s.repo
         .pin_root(snap_id)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if let Some(ref node) = s.p2p_node {
+        let _ = node.seed_from_repo(&s.repo);
+    }
 
     let _ = s
         .audit_chain
@@ -1186,6 +1195,9 @@ pub fn repo_branch_create_inner(
     s.repo
         .append_reflog_bytes(next_seq, &raw)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if let Some(ref node) = s.p2p_node {
+        let _ = node.seed_from_repo(&s.repo);
+    }
 
     Ok(BranchDto {
         name: meta.name.clone(),
@@ -1344,6 +1356,9 @@ pub fn repo_merge_inner(
     s.repo
         .pin_root(merge_snap)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if let Some(ref node) = s.p2p_node {
+        let _ = node.seed_from_repo(&s.repo);
+    }
     materialize_snapshot(&s.repo, &s.repo_path, Some(ours_snap), merge_snap)?;
     build_status_dto(s)
 }
@@ -2466,6 +2481,7 @@ pub fn get_p2p_ticket_inner(vault: &mut SessionVault) -> Result<P2pTicketDto, Ap
         .p2p_node
         .as_ref()
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
+    let _ = node.seed_from_repo(&s.repo);
     let ticket = node.ticket().map_err(|e| ApiError::from_msg(e.to_string()))?;
     Ok(P2pTicketDto {
         node_id: node.alpha_id(),
@@ -3041,5 +3057,76 @@ mod tests {
             b"hello peer b\n"
         );
         host_node.shutdown();
+    }
+
+    #[test]
+    fn local_only_commit_serves_directly_to_peer_on_join() {
+        let argon = Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let alice_dir = tempfile::tempdir().expect("alice");
+        let alice_id_dir = tempfile::tempdir().expect("alice_id");
+        let mut alice_vault = SessionVault {
+            session: None,
+            argon_params: Some(argon),
+            identity_dir_override: Some(alice_id_dir.path().to_path_buf()),
+        };
+        let _ = create_or_import_identity_inner(&mut alice_vault, None).expect("alice id");
+        let alice_st = repo_init_inner(
+            &mut alice_vault,
+            &alice_dir.path().to_string_lossy(),
+            "pw",
+            1,
+            true,
+        )
+        .expect("alice init");
+
+        // Commit locally with ZERO external storage replicas and NO prior push
+        fs::write(alice_dir.path().join("direct.txt"), b"direct p2p commit\n").expect("write");
+        let _snap = repo_snapshot_inner(&mut alice_vault, "local only").expect("snap");
+        let alice_ticket = get_p2p_ticket_inner(&mut alice_vault)
+            .expect("ticket")
+            .ticket;
+
+        let bob_dir = tempfile::tempdir().expect("bob");
+        {
+            let s = alice_vault.session.as_mut().expect("alice session");
+            let mut rng = OsRng;
+            let bundle = s.repo.export_bundle(&mut rng).expect("bundle");
+            let e0 = s.repo.keystore().get_epoch_secret(0).expect("e0");
+            let id_keys = s.repo.keystore().get_identity_keys().expect("id");
+            let _ = LocalRepo::import_bundle_into(
+                bob_dir.path(),
+                &mut rng,
+                b"pw",
+                argon,
+                e0,
+                id_keys,
+                &bundle,
+            )
+            .expect("import");
+        }
+
+        let bob_id_dir = tempfile::tempdir().expect("bob_id");
+        let mut bob_vault = SessionVault {
+            session: None,
+            argon_params: Some(argon),
+            identity_dir_override: Some(bob_id_dir.path().to_path_buf()),
+        };
+        let _ = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+        let bob_st = join_repo_by_ticket_inner(
+            &mut bob_vault,
+            &alice_ticket,
+            &bob_dir.path().to_string_lossy(),
+            "pw",
+        )
+        .expect("bob join directly from alice local-only commit");
+        assert_eq!(bob_st.project_id_hex, alice_st.project_id_hex);
+        assert_eq!(
+            fs::read(bob_dir.path().join("direct.txt")).expect("materialized file"),
+            b"direct p2p commit\n"
+        );
     }
 }

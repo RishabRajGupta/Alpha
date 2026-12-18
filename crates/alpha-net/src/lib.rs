@@ -143,7 +143,7 @@ pub enum ReconcileOutcome {
     Merged(MergeOutcome),
 }
 
-fn seal_manifest_ptr<R: Rng>(
+pub(crate) fn seal_manifest_ptr<R: Rng>(
     rng: &mut R,
     epoch_keys: &EpochKeys,
     chunk_refs: &[ChunkRef],
