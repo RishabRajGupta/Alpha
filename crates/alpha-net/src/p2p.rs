@@ -424,6 +424,30 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                 }
                                 reply
                             }
+                            SyncMessage::DirectoryQuery { project_id, chunk_ids }
+                                if *project_id == [0u8; 16] && chunk_ids.is_empty() =>
+                            {
+                                let msg = match guard
+                                    .alpha_dir
+                                    .as_deref()
+                                    .and_then(|ad| LocalRepo::read_project_id(ad).ok())
+                                {
+                                    Some(pid) => {
+                                        let mut padded = [0u8; 32];
+                                        padded[..16].copy_from_slice(&pid);
+                                        SyncMessage::DirectoryAnswer {
+                                            holdings: vec![([0u8; 32], vec![padded])],
+                                        }
+                                    }
+                                    None => SyncMessage::Error {
+                                        code: WireErrorCode::NotFound,
+                                        detail: "no repository configured on peer".to_string(),
+                                    },
+                                };
+                                SyncEnvelope::new(env.request_id, msg)
+                                    .encode_frame()
+                                    .unwrap_or_default()
+                            }
                             SyncMessage::Hello { .. }
                             | SyncMessage::PutChunk { .. }
                             | SyncMessage::GetChunks { .. }
@@ -607,6 +631,41 @@ impl AlphaP2pNode {
             1,
             WallClock.now_ms(),
         )
+    }
+
+    /// Queries a remote peer's `project_id` over `iroh` before initializing a local clone.
+    pub fn query_peer_project_id(&self, ticket: &str) -> Result<[u8; 16], NetError> {
+        let decoded = decode_peer_target(ticket)?;
+        let conn = self.runtime.block_on(async {
+            self.endpoint
+                .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN)
+                .await
+                .map_err(|_| NetError::TransportFailed)
+        })?;
+        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let req = SyncEnvelope::new(
+            1,
+            SyncMessage::DirectoryQuery {
+                project_id: [0u8; 16],
+                chunk_ids: Vec::new(),
+            },
+        )
+        .encode_frame()?;
+        let resp_bytes = transport.send_to_authority(&req)?;
+        let resp = SyncEnvelope::decode_frame(&resp_bytes)?;
+        match resp.message {
+            SyncMessage::DirectoryAnswer { holdings } => {
+                let padded = holdings
+                    .first()
+                    .and_then(|(_, ids)| ids.first())
+                    .ok_or(NetError::TransportFailed)?;
+                let mut pid = [0u8; 16];
+                pid.copy_from_slice(&padded[..16]);
+                Ok(pid)
+            }
+            SyncMessage::Error { code, .. } => Err(NetError::RemoteRejected(code)),
+            _ => Err(NetError::TransportFailed),
+        }
     }
 
     pub fn shutdown(self) {

@@ -20,7 +20,7 @@ use alpha_format::{
     PrincipalKeys, Rank, RefClass, RefLogEntry, RefUpdate, SignedObject,
 };
 use alpha_gov::{evaluate_cr_quorum, AuditChain, BranchPolicy};
-use alpha_net::p2p::{encode_node_id, sanitize_replica_input, AlphaP2pNode};
+use alpha_net::p2p::{decode_peer_target, encode_node_id, sanitize_replica_input, AlphaP2pNode};
 use alpha_net::{
     http_fetch_health, http_fetch_share, http_register_share, parse_remote_health,
     pull_from_network, push_snapshot_to_network, reconcile_heads, HttpSyncTransport,
@@ -472,7 +472,20 @@ fn hex_decode_32(s: &str) -> Result<[u8; 32], ApiError> {
 }
 
 fn durability_dto(repo: &LocalRepo) -> DurabilityDto {
+    let has_snapshots = fs::read_dir(repo.alpha_dir().join("objects"))
+        .map(|mut d| d.next().is_some())
+        .unwrap_or(false);
     let d = repo.durability();
+    if !has_snapshots {
+        return DurabilityDto {
+            state: "SingleCopyAmber".to_string(),
+            exit_code: 9,
+            r_min: d.r_min,
+            eligible_replicas: 0,
+            single_copy_risk_accepted: d.single_copy_risk_accepted,
+            label: "Pending · No Snapshots".to_string(),
+        };
+    }
     let state = d.state();
     let state_str = match state {
         DurabilityState::Healthy => "Healthy",
@@ -624,9 +637,8 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let head = read_head(&s.repo)?;
-    let (active_branch, head_oid) = match head {
-        HeadTarget::Ref(ref_id) => {
+    let (active_branch, head_oid) = match read_head(&s.repo) {
+        Ok(HeadTarget::Ref(ref_id)) => {
             let ct = s
                 .repo
                 .get_ref_meta_ciphertext(&ref_id)
@@ -635,7 +647,21 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
                 .map_err(|e| ApiError::from_msg(e.to_string()))?;
             (meta.name.clone(), sm.head(&ref_id).map(|(_, oid)| oid))
         }
-        HeadTarget::Detached(oid) => ("detached".to_string(), Some(oid)),
+        Ok(HeadTarget::Detached(oid)) => ("detached".to_string(), Some(oid)),
+        Err(_) => {
+            if let Some((&ref_id, &(_, oid))) = sm.heads().iter().next() {
+                let name = s
+                    .repo
+                    .get_ref_meta_ciphertext(&ref_id)
+                    .ok()
+                    .and_then(|ct| open_ref_meta(&ek.metadata_key, s.repo.project_id(), &ref_id, &ct).ok())
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| "main".to_string());
+                (name, Some(oid))
+            } else {
+                ("main".to_string(), None)
+            }
+        }
     };
 
     // Compute workspace changes against head tree
@@ -777,6 +803,17 @@ pub fn repo_init_inner(
     r_min: u8,
     accept_single_copy: bool,
 ) -> Result<RepoStatusDto, ApiError> {
+    repo_init_with_project_id_inner(vault, path, passphrase, r_min, accept_single_copy, None)
+}
+
+pub fn repo_init_with_project_id_inner(
+    vault: &mut SessionVault,
+    path: &str,
+    passphrase: &str,
+    r_min: u8,
+    accept_single_copy: bool,
+    explicit_project_id: Option<[u8; 16]>,
+) -> Result<RepoStatusDto, ApiError> {
     let root = PathBuf::from(path);
     if !root.exists() {
         fs::create_dir_all(&root)
@@ -785,8 +822,19 @@ pub fn repo_init_inner(
     let params = vault.argon_params.unwrap_or_default();
     let mut rng = OsRng;
     let pw = Zeroizing::new(passphrase.as_bytes().to_vec());
-    let mut repo = LocalRepo::init(&root, &mut rng, &pw, params, r_min, accept_single_copy)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let mut repo = match explicit_project_id {
+        Some(pid) => LocalRepo::init_with_project_id(
+            &root,
+            &mut rng,
+            &pw,
+            params,
+            r_min,
+            accept_single_copy,
+            pid,
+        ),
+        None => LocalRepo::init(&root, &mut rng, &pw, params, r_min, accept_single_copy),
+    }
+    .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let ek = repo
         .active_epoch_keys()
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -1327,34 +1375,66 @@ pub fn storage_add_inner(
         Some(u) => Some(sanitize_replica_input(u).map_err(|e| ApiError::from_msg(e.to_string()))?),
         None => None,
     };
+    let mut peer_pk: Option<[u8; 32]> = None;
     if let Some(ref u) = clean_url {
-        if (u.starts_with("alpha-id:") || u.starts_with("alpha-iroh-v1:"))
-            && read_global_identity_key(vault, None).is_none()
-        {
-            return Err(ApiError::from_msg(
-                "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
-            ));
+        if u.starts_with("alpha-id:") || u.starts_with("alpha-iroh-v1:") {
+            let own_sk = read_global_identity_key(vault, None).ok_or_else(|| {
+                ApiError::from_msg(
+                    "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
+                )
+            })?;
+            let own_pk = ed25519_public_key(&SecretKey::from_bytes(own_sk));
+            let decoded = decode_peer_target(u).map_err(|e| ApiError::from_msg(e.to_string()))?;
+            if decoded.node_id == own_pk {
+                return Err(ApiError::from_msg(
+                    "ALPHA-E-NET-003: cannot add your own node identity as a storage replica",
+                ));
+            }
+            peer_pk = Some(decoded.node_id);
         }
     }
-    if node_id.trim().is_empty() || failure_domain.trim().is_empty() {
+    let trimmed_id = node_id.trim();
+    let trimmed_domain = failure_domain.trim();
+    if trimmed_id.is_empty() || trimmed_domain.is_empty() {
         return Err(ApiError::from_msg(
             "ALPHA-E-NET-002: node_id and failure_domain must be non-empty",
         ));
     }
     let s = require_session(vault)?;
-    let secret = blake3_hash(format!("{node_id}::{failure_domain}").as_bytes());
+    if let (Some(pk), Some(node)) = (peer_pk, s.p2p_node.as_ref()) {
+        if node.node_id() == pk {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-NET-003: cannot add your own node identity as a storage replica",
+            ));
+        }
+    }
+    let secret = blake3_hash(format!("{trimmed_id}::{trimmed_domain}").as_bytes());
     let sk = SecretKey::from_bytes(secret);
     let node_pk = ed25519_public_key(&sk);
-    if !s.storage_entries.iter().any(|n| n.node_pk == node_pk && n.url == clean_url) {
-        s.storage_entries.push(StorageNodeEntry {
-            label: node_id.trim().to_string(),
-            failure_domain: failure_domain.trim().to_string(),
-            secret,
-            node_pk,
-            url: clean_url,
-        });
-        s.cluster = None;
+    let is_duplicate = s.storage_entries.iter().any(|n| {
+        n.label.eq_ignore_ascii_case(trimmed_id)
+            || n.node_pk == node_pk
+            || (clean_url.is_some() && n.url == clean_url)
+            || peer_pk.is_some_and(|pk| {
+                n.url
+                    .as_deref()
+                    .and_then(|u| decode_peer_target(u).ok())
+                    .is_some_and(|d| d.node_id == pk)
+            })
+    });
+    if is_duplicate {
+        return Err(ApiError::from_msg(format!(
+            "ALPHA-E-NET-003: duplicate storage replica '{trimmed_id}'"
+        )));
     }
+    s.storage_entries.push(StorageNodeEntry {
+        label: trimmed_id.to_string(),
+        failure_domain: trimmed_domain.to_string(),
+        secret,
+        node_pk,
+        url: clean_url,
+    });
+    s.cluster = None;
     let domains: BTreeSet<&str> = s
         .storage_entries
         .iter()
@@ -1606,6 +1686,12 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         let report = node
             .pull_repo_from_ticket(&mut s.repo, &ticket)
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        if report.applied_entries == 0 && sm.last_seq() == 0 {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
+            ));
+        }
+        materialize_head_after_pull(&s.repo, &s.repo_path)?;
         let dur = durability_dto(&s.repo);
         return Ok(SyncResultDto {
             action: "pull".to_string(),
@@ -2438,6 +2524,8 @@ pub fn pull_from_p2p_peer_inner(
 ) -> Result<SyncResultDto, ApiError> {
     let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let s = require_session(vault)?;
+    let before_sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let node = s
         .p2p_node
         .as_ref()
@@ -2445,6 +2533,12 @@ pub fn pull_from_p2p_peer_inner(
     let report = node
         .pull_repo_from_ticket(&mut s.repo, &clean_ticket)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if report.applied_entries == 0 && before_sm.last_seq() == 0 {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
+        ));
+    }
+    materialize_head_after_pull(&s.repo, &s.repo_path)?;
     Ok(SyncResultDto {
         action: "pull".to_string(),
         seq: report.last_seq,
@@ -2455,26 +2549,81 @@ pub fn pull_from_p2p_peer_inner(
     })
 }
 
+fn materialize_head_after_pull(repo: &LocalRepo, repo_path: &Path) -> Result<(), ApiError> {
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let target_oid = match read_head(repo) {
+        Ok(HeadTarget::Ref(id)) => sm.head(&id).map(|(_, oid)| oid),
+        Ok(HeadTarget::Detached(oid)) => Some(oid),
+        Err(_) => {
+            if let Some((&ref_id, &(_, oid))) = sm.heads().iter().next() {
+                write_head_ref(repo, &ref_id)?;
+                Some(oid)
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(oid) = target_oid {
+        materialize_snapshot(repo, repo_path, None, oid)?;
+    }
+    Ok(())
+}
+
 pub fn join_repo_by_ticket_inner(
     vault: &mut SessionVault,
     ticket: &str,
     target_dir: &str,
     passphrase: &str,
 ) -> Result<RepoStatusDto, ApiError> {
-    if read_global_identity_key(vault, None).is_none() {
-        return Err(ApiError::from_msg(
+    let own_sk = read_global_identity_key(vault, None).ok_or_else(|| {
+        ApiError::from_msg(
             "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
+        )
+    })?;
+    let own_pk = ed25519_public_key(&SecretKey::from_bytes(own_sk));
+    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let decoded = decode_peer_target(&clean_ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if decoded.node_id == own_pk {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-NET-003: cannot join your own node identity",
         ));
     }
-    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+
     let target = PathBuf::from(target_dir.trim());
-    if !target.join(REPO_DIR_NAME).exists() {
-        let _ = repo_init_inner(vault, target_dir.trim(), passphrase, 1, true)?;
+    let newly_initialized = !target.join(REPO_DIR_NAME).exists();
+    if newly_initialized {
+        let probe = AlphaP2pNode::start_blocking(Some(own_sk), None)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let remote_pid = probe.query_peer_project_id(&clean_ticket);
+        probe.shutdown();
+        let remote_pid = remote_pid.map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let _ = repo_init_with_project_id_inner(
+            vault,
+            target_dir.trim(),
+            passphrase,
+            1,
+            true,
+            Some(remote_pid),
+        )?;
     } else {
         let _ = repo_unlock_inner(vault, target_dir.trim(), passphrase)?;
     }
-    let _ = storage_add_inner(vault, "p2p-host", "p2p-peer", Some(&clean_ticket))?;
-    let _ = pull_from_p2p_peer_inner(vault, &clean_ticket);
+
+    if let Err(err) = storage_add_inner(vault, "p2p-host", "p2p-peer", Some(&clean_ticket)) {
+        if newly_initialized {
+            vault.lock();
+            let _ = fs::remove_dir_all(target.join(REPO_DIR_NAME));
+        }
+        return Err(err);
+    }
+    if let Err(err) = pull_from_p2p_peer_inner(vault, &clean_ticket) {
+        if newly_initialized {
+            vault.lock();
+            let _ = fs::remove_dir_all(target.join(REPO_DIR_NAME));
+        }
+        return Err(err);
+    }
     repo_status_inner(vault)
 }
 
@@ -2693,5 +2842,204 @@ mod tests {
         assert!(repo_status_inner(&mut vault).is_err());
         let unlocked = repo_unlock_inner(&mut vault, &path_str, "desktop-pw-1").expect("unlock");
         assert_eq!(unlocked.active_branch, "main");
+    }
+
+    #[test]
+    fn unborn_repo_durability_is_pending_amber() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id_dir = tempfile::tempdir().expect("id_dir");
+        let mut vault = SessionVault {
+            session: None,
+            argon_params: Some(Argon2idParams {
+                m_cost_kib: 4096,
+                t_cost: 1,
+                p_cost: 1,
+            }),
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
+        };
+        let st = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true)
+            .expect("init");
+        assert_eq!(st.head_short, "unborn");
+        assert_eq!(st.durability.state, "SingleCopyAmber");
+        assert_eq!(st.durability.label, "Pending · No Snapshots");
+    }
+
+    #[test]
+    fn storage_add_rejects_self_and_duplicates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id_dir = tempfile::tempdir().expect("id_dir");
+        let mut vault = SessionVault {
+            session: None,
+            argon_params: Some(Argon2idParams {
+                m_cost_kib: 4096,
+                t_cost: 1,
+                p_cost: 1,
+            }),
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
+        };
+        let created = create_or_import_identity_inner(&mut vault, None).expect("create id");
+        let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true)
+            .expect("init");
+
+        // Adding self node ID must fail
+        let self_err = storage_add_inner(&mut vault, "self", "local", Some(&created.node_id))
+            .expect_err("self replica must be rejected");
+        assert!(self_err.message.contains("own node identity"));
+
+        // Adding a replica then duplicating by label or URL must fail
+        let _ = storage_add_inner(
+            &mut vault,
+            "node-eu-1",
+            "eu-west-1",
+            Some("https://relay.example.com"),
+        )
+        .expect("first add");
+        let dup_label = storage_add_inner(
+            &mut vault,
+            "node-eu-1",
+            "us-east-1",
+            Some("https://relay2.example.com"),
+        )
+        .expect_err("duplicate label must be rejected");
+        assert!(dup_label.message.contains("duplicate storage replica"));
+        let dup_url = storage_add_inner(
+            &mut vault,
+            "node-eu-2",
+            "eu-west-2",
+            Some("https://relay.example.com"),
+        )
+        .expect_err("duplicate url must be rejected");
+        assert!(dup_url.message.contains("duplicate storage replica"));
+    }
+
+    #[test]
+    fn join_fails_loudly_on_unreachable_peer() {
+        let dead_dir = tempfile::tempdir().expect("dead");
+        let dead_node =
+            AlphaP2pNode::start_blocking(Some([0x55u8; 32]), Some(dead_dir.path().to_path_buf()))
+                .expect("dead node");
+        let dead_ticket = dead_node.ticket().expect("ticket");
+        dead_node.shutdown();
+
+        let target_dir = tempfile::tempdir().expect("target");
+        let id_dir = tempfile::tempdir().expect("id_dir");
+        let mut vault = SessionVault {
+            session: None,
+            argon_params: Some(Argon2idParams {
+                m_cost_kib: 4096,
+                t_cost: 1,
+                p_cost: 1,
+            }),
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
+        };
+        let _ = create_or_import_identity_inner(&mut vault, None).expect("create id");
+
+        let err = join_repo_by_ticket_inner(
+            &mut vault,
+            &dead_ticket,
+            &target_dir.path().to_string_lossy(),
+            "pw",
+        )
+        .expect_err("unreachable peer must fail loudly");
+        assert!(!err.message.is_empty());
+        assert!(vault.session.is_none(), "must not unlock blank repo on failure");
+        assert!(!target_dir.path().join(REPO_DIR_NAME).exists());
+    }
+
+    #[test]
+    fn join_adopts_remote_project_id_and_materializes_files() {
+        let argon = Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let alice_dir = tempfile::tempdir().expect("alice");
+        let alice_id_dir = tempfile::tempdir().expect("alice_id");
+        let mut alice_vault = SessionVault {
+            session: None,
+            argon_params: Some(argon),
+            identity_dir_override: Some(alice_id_dir.path().to_path_buf()),
+        };
+        let _ = create_or_import_identity_inner(&mut alice_vault, None).expect("alice id");
+        let alice_st = repo_init_inner(
+            &mut alice_vault,
+            &alice_dir.path().to_string_lossy(),
+            "pw",
+            1,
+            true,
+        )
+        .expect("alice init");
+        fs::write(alice_dir.path().join("hello.txt"), b"hello peer b\n").expect("write");
+        let _snap = repo_snapshot_inner(&mut alice_vault, "initial").expect("snap");
+        let alice_ticket = get_p2p_ticket_inner(&mut alice_vault)
+            .expect("ticket")
+            .ticket;
+
+        // Also verify query_peer_project_id returns Alice's exact project_id
+        let bob_id_dir = tempfile::tempdir().expect("bob_id");
+        let mut bob_vault = SessionVault {
+            session: None,
+            argon_params: Some(argon),
+            identity_dir_override: Some(bob_id_dir.path().to_path_buf()),
+        };
+        let bob_id = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+        let bob_sk = hex_decode_32(&bob_id.recovery_key_hex).expect("bob sk");
+        let probe = AlphaP2pNode::start_blocking(Some(bob_sk), None).expect("probe");
+        let queried_pid = probe.query_peer_project_id(&alice_ticket).expect("query pid");
+        probe.shutdown();
+        assert_eq!(hex_encode(&queried_pid), alice_st.project_id_hex);
+
+        // Push Alice's snapshot to a shared peer host, then have Bob join and materialize
+        let host_dir = tempfile::tempdir().expect("host");
+        let host_node =
+            AlphaP2pNode::start_blocking(Some([0x66u8; 32]), Some(host_dir.path().to_path_buf()))
+                .expect("host");
+        let host_ticket = host_node.ticket().expect("host ticket");
+        {
+            let s = alice_vault.session.as_ref().expect("alice session");
+            let sm =
+                RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo).expect("sm");
+            let head = match read_head(&s.repo).expect("head") {
+                HeadTarget::Ref(id) => (id, sm.head(&id).expect("oid").1),
+                _ => panic!("expected ref"),
+            };
+            let rt_node = s.p2p_node.as_ref().expect("alice node");
+            let _ = rt_node
+                .push_repo_to_ticket(&s.repo, &host_ticket, head.0, RefClass::Main, head.1)
+                .expect("push to host");
+        }
+
+        // Seed Bob's folder via bundle (for shared epoch key) and join via host_ticket
+        let bob_dir = tempfile::tempdir().expect("bob");
+        {
+            let s = alice_vault.session.as_mut().expect("alice session");
+            let mut rng = OsRng;
+            let bundle = s.repo.export_bundle(&mut rng).expect("bundle");
+            let e0 = s.repo.keystore().get_epoch_secret(0).expect("e0");
+            let id_keys = s.repo.keystore().get_identity_keys().expect("id");
+            let _ = LocalRepo::import_bundle_into(
+                bob_dir.path(),
+                &mut rng,
+                b"pw",
+                argon,
+                e0,
+                id_keys,
+                &bundle,
+            )
+            .expect("import");
+        }
+        let bob_st = join_repo_by_ticket_inner(
+            &mut bob_vault,
+            &host_ticket,
+            &bob_dir.path().to_string_lossy(),
+            "pw",
+        )
+        .expect("bob join");
+        assert_eq!(bob_st.project_id_hex, alice_st.project_id_hex);
+        assert_eq!(
+            fs::read(bob_dir.path().join("hello.txt")).expect("materialized file"),
+            b"hello peer b\n"
+        );
+        host_node.shutdown();
     }
 }

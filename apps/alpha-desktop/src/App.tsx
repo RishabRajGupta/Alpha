@@ -491,7 +491,11 @@ export function App() {
                     const res = await alphaApi.syncPull();
                     setLastSync(res);
                     await refreshAll();
-                    pushToast({ kind: "success", title: "Pull complete", detail: res.summary });
+                    if (res.appliedEntries === 0 && !status.headHash) {
+                      pushToast({ kind: "warning", title: "No snapshots pulled", detail: res.summary });
+                    } else {
+                      pushToast({ kind: "success", title: "Pull complete", detail: res.summary });
+                    }
                   } catch (err) {
                     handleError("Pull failed", err);
                   } finally {

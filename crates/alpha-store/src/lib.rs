@@ -518,6 +518,32 @@ impl LocalRepo {
         r_min: u8,
         accept_single_copy_risk: bool,
     ) -> Result<Self, StoreError> {
+        let mut project_id = [0u8; 16];
+        rng.fill(&mut project_id);
+        if project_id == [0u8; 16] {
+            project_id[0] = 1;
+        }
+        Self::init_with_project_id(
+            worktree_root,
+            rng,
+            passphrase,
+            argon_params,
+            r_min,
+            accept_single_copy_risk,
+            project_id,
+        )
+    }
+
+    /// Initializes a new `.alpha/` repository with an explicit `project_id` (e.g., when joining a remote repo).
+    pub fn init_with_project_id<R: Rng>(
+        worktree_root: &Path,
+        rng: &mut R,
+        passphrase: &[u8],
+        argon_params: Argon2idParams,
+        r_min: u8,
+        accept_single_copy_risk: bool,
+        mut project_id: [u8; 16],
+    ) -> Result<Self, StoreError> {
         let alpha_dir = worktree_root.join(REPO_DIR_NAME);
         if alpha_dir.exists() {
             return Err(StoreError::RepoAlreadyExists);
@@ -525,9 +551,6 @@ impl LocalRepo {
         if r_min > 1 && !accept_single_copy_risk {
             return Err(StoreError::SingleCopyRiskNotAccepted);
         }
-
-        let mut project_id = [0u8; 16];
-        rng.fill(&mut project_id);
         if project_id == [0u8; 16] {
             project_id[0] = 1;
         }
@@ -616,6 +639,13 @@ impl LocalRepo {
     #[must_use]
     pub fn alpha_dir(&self) -> PathBuf {
         self.root.join(REPO_DIR_NAME)
+    }
+
+    /// Reads the 16-byte `project_id` directly from `<alpha_dir>/config.cbor` without unlocking.
+    pub fn read_project_id(alpha_dir: &Path) -> Result<[u8; 16], StoreError> {
+        let cfg_bytes = fs::read(alpha_dir.join("config.cbor")).map_err(|_| StoreError::Io)?;
+        let (project_id, _) = Self::decode_config(&cfg_bytes)?;
+        Ok(project_id)
     }
 
     /// 16-byte project identifier.
