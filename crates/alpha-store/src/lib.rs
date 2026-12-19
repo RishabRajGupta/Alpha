@@ -45,7 +45,7 @@ pub const EXIT_CODE_SINGLE_COPY_AMBER: i32 = 9;
 
 const KEYSTORE_MAGIC: &[u8; 4] = b"ALPK";
 const KEYSTORE_VERSION: u8 = 1;
-const KEYSTORE_SALT_LEN: usize = 16;
+pub const KEYSTORE_SALT_LEN: usize = 16;
 const KEYSTORE_HEADER_LEN: usize = 4 + 1 + 12 + KEYSTORE_SALT_LEN + XCHACHA_NONCE_LEN;
 
 const BUNDLE_MAGIC: &[u8; 4] = b"ALPB";
@@ -232,6 +232,17 @@ impl UnlockedKeyStore {
     ) -> Result<Vec<u8>, StoreError> {
         let mut salt = [0u8; KEYSTORE_SALT_LEN];
         rng.fill(&mut salt);
+        self.seal_to_bytes_with_salt(rng, passphrase, params, salt)
+    }
+
+    /// Seals identity and epoch secrets using an explicit KDF `salt`.
+    pub fn seal_to_bytes_with_salt<R: Rng>(
+        &self,
+        rng: &mut R,
+        passphrase: &[u8],
+        params: Argon2idParams,
+        salt: [u8; KEYSTORE_SALT_LEN],
+    ) -> Result<Vec<u8>, StoreError> {
         let nonce = random_nonce(rng);
 
         let pw = Plaintext::new(passphrase.to_vec());
@@ -297,6 +308,23 @@ impl UnlockedKeyStore {
         out.extend_from_slice(&header);
         out.extend_from_slice(&ct);
         Ok(out)
+    }
+
+    /// Seals only epoch 0 secret (without private identity keys) under `passphrase` for P2P join.
+    pub fn seal_epoch0_for_join<R: Rng>(
+        &self,
+        rng: &mut R,
+        passphrase: &[u8],
+        params: Argon2idParams,
+        salt: Option<[u8; KEYSTORE_SALT_LEN]>,
+    ) -> Result<Vec<u8>, StoreError> {
+        let epoch0 = self.get_epoch_secret(0)?;
+        let mut tmp = Self::new();
+        tmp.put_epoch_secret(0, epoch0)?;
+        match salt {
+            Some(s) => tmp.seal_to_bytes_with_salt(rng, passphrase, params, s),
+            None => tmp.seal_to_bytes(rng, passphrase, params),
+        }
     }
 
     /// Unlocks an Argon2id-sealed keystore envelope using `passphrase`.
@@ -542,7 +570,34 @@ impl LocalRepo {
         argon_params: Argon2idParams,
         r_min: u8,
         accept_single_copy_risk: bool,
+        project_id: [u8; 16],
+    ) -> Result<Self, StoreError> {
+        Self::init_with_project_id_and_epoch(
+            worktree_root,
+            rng,
+            passphrase,
+            argon_params,
+            r_min,
+            accept_single_copy_risk,
+            project_id,
+            None,
+            None,
+        )
+    }
+
+    /// Initializes a new `.alpha/` repository with explicit `project_id`, optional `epoch0` secret,
+    /// and optional KDF `salt` (used when joining a remote peer repo with a shared passphrase).
+    #[allow(clippy::too_many_arguments)]
+    pub fn init_with_project_id_and_epoch<R: Rng>(
+        worktree_root: &Path,
+        rng: &mut R,
+        passphrase: &[u8],
+        argon_params: Argon2idParams,
+        r_min: u8,
+        accept_single_copy_risk: bool,
         mut project_id: [u8; 16],
+        epoch0_override: Option<alpha_crypto::EpochSecret>,
+        salt_override: Option<[u8; KEYSTORE_SALT_LEN]>,
     ) -> Result<Self, StoreError> {
         let alpha_dir = worktree_root.join(REPO_DIR_NAME);
         if alpha_dir.exists() {
@@ -564,7 +619,12 @@ impl LocalRepo {
             agreement_secret: agree_sk,
             agreement_public: agree_pk,
         })?;
-        let _epoch0_keys = init_local_epoch(rng, &mut keystore, &project_id)?;
+        match epoch0_override {
+            Some(es) => keystore.put_epoch_secret(0, es)?,
+            None => {
+                let _epoch0_keys = init_local_epoch(rng, &mut keystore, &project_id)?;
+            }
+        }
 
         let durability = DurabilityStatus::new_local(r_min, accept_single_copy_risk);
         let nonce_seed = SecretKey::from_rng(rng);
@@ -581,7 +641,12 @@ impl LocalRepo {
             nonce_seed,
             write_seq: 0,
         };
-        let sealed_ks = repo.keystore.seal_to_bytes(rng, passphrase, argon_params)?;
+        let sealed_ks = match salt_override {
+            Some(salt) => repo
+                .keystore
+                .seal_to_bytes_with_salt(rng, passphrase, argon_params, salt)?,
+            None => repo.keystore.seal_to_bytes(rng, passphrase, argon_params)?,
+        };
         atomic_write(
             &alpha_dir,
             &alpha_dir.join("keystore.bin"),

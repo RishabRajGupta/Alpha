@@ -283,6 +283,7 @@ struct PeerServerState {
     alpha_dir: Option<PathBuf>,
     storage_node: StorageNode<DiskChunkStore, WallClock>,
     authority: AuthorityGroup<WallClock>,
+    join_epoch0_envelope: Option<Vec<u8>>,
 }
 
 fn build_peer_state(
@@ -340,6 +341,7 @@ fn build_peer_state(
             alpha_dir: Some(alpha_dir),
             storage_node,
             authority,
+            join_epoch0_envelope: None,
         })),
         auth_pk,
         cert,
@@ -427,6 +429,37 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                     }
                                 }
                                 reply
+                            }
+                            SyncMessage::DirectoryQuery { project_id, chunk_ids }
+                                if *project_id == [0u8; 16] && chunk_ids == &[[0xFFu8; 32]] =>
+                            {
+                                let msg = match guard
+                                    .alpha_dir
+                                    .as_deref()
+                                    .and_then(|ad| LocalRepo::read_project_id(ad).ok())
+                                {
+                                    Some(pid) => {
+                                        let env_val = match guard.join_epoch0_envelope {
+                                            Some(ref bytes) => CborValue::Bytes(bytes.clone()),
+                                            None => CborValue::Null,
+                                        };
+                                        let payload = encode_canonical(&CborValue::Array(vec![
+                                            CborValue::Bytes(pid.to_vec()),
+                                            env_val,
+                                        ]))
+                                        .unwrap_or_default();
+                                        SyncMessage::Manifest {
+                                            manifest_bytes: payload,
+                                        }
+                                    }
+                                    None => SyncMessage::Error {
+                                        code: WireErrorCode::NotFound,
+                                        detail: "no repository configured on peer".to_string(),
+                                    },
+                                };
+                                SyncEnvelope::new(env.request_id, msg)
+                                    .encode_frame()
+                                    .unwrap_or_default()
                             }
                             SyncMessage::DirectoryQuery { project_id, chunk_ids }
                                 if *project_id == [0u8; 16] && chunk_ids.is_empty() =>
@@ -751,6 +784,59 @@ impl AlphaP2pNode {
             1,
             WallClock.now_ms(),
         )
+    }
+
+    /// Stores the passphrase-sealed epoch 0 keystore envelope (containing no private identity keys)
+    /// so peers joining with the shared passphrase can derive the exact same `EpochKeys`.
+    pub fn set_join_epoch0_envelope(&self, envelope: Vec<u8>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.join_epoch0_envelope = Some(envelope);
+        }
+    }
+
+    /// Queries a remote peer's `project_id` and optional passphrase-sealed epoch 0 envelope.
+    pub fn query_peer_join_info(&self, ticket: &str) -> Result<([u8; 16], Option<Vec<u8>>), NetError> {
+        let decoded = decode_peer_target(ticket)?;
+        let conn = self.runtime.block_on(async {
+            self.endpoint
+                .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN)
+                .await
+                .map_err(|_| NetError::TransportFailed)
+        })?;
+        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let req = SyncEnvelope::new(
+            1,
+            SyncMessage::DirectoryQuery {
+                project_id: [0u8; 16],
+                chunk_ids: vec![[0xFFu8; 32]],
+            },
+        )
+        .encode_frame()?;
+        let resp_bytes = transport.send_to_authority(&req)?;
+        let resp = SyncEnvelope::decode_frame(&resp_bytes)?;
+        match resp.message {
+            SyncMessage::Manifest { manifest_bytes } => {
+                let CborValue::Array(items) = decode_canonical(&manifest_bytes)? else {
+                    return Err(NetError::TransportFailed);
+                };
+                let Some(CborValue::Bytes(pid_bytes)) = items.first() else {
+                    return Err(NetError::TransportFailed);
+                };
+                if pid_bytes.len() != 16 {
+                    return Err(NetError::TransportFailed);
+                }
+                let mut pid = [0u8; 16];
+                pid.copy_from_slice(pid_bytes);
+                let sealed = match items.get(1) {
+                    Some(CborValue::Bytes(b)) => Some(b.clone()),
+                    Some(CborValue::Null) | None => None,
+                    _ => return Err(NetError::TransportFailed),
+                };
+                Ok((pid, sealed))
+            }
+            SyncMessage::Error { code, .. } => Err(NetError::RemoteRejected(code)),
+            _ => Err(NetError::TransportFailed),
+        }
     }
 
     /// Queries a remote peer's `project_id` over `iroh` before initializing a local clone.

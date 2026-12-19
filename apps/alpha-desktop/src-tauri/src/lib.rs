@@ -12,8 +12,8 @@ use alpha_collab::{
     EncryptedInboxMessage, GuestGrantTracker,
 };
 use alpha_crypto::{
-    blake3_hash, ed25519_generate, ed25519_public_key, Argon2idParams, Clock, Rng, SecretKey,
-    SUITE_ID_V1,
+    blake3_hash, ed25519_generate, ed25519_public_key, Argon2idParams, Clock, EpochSecret, Rng,
+    SecretKey, SUITE_ID_V1,
 };
 use alpha_format::{
     encode_canonical, Approval, CheckResult, CheckStatus, GuestGrant, NodeCert, ObjectId,
@@ -28,10 +28,12 @@ use alpha_net::{
 };
 use alpha_node::{InMemoryNodeStorage, StorageNode, NODE_CLASS_STORAGE};
 use alpha_refs::{
-    create_named_ref, open_ref_meta, resolve_ref_by_name, KeyStore, RefId, RefLogStateMachine,
-    RefStore,
+    create_named_ref, open_ref_meta, resolve_ref_by_name, seal_ref_meta, KeyStore, RefId,
+    RefLogStateMachine, RefMeta, RefStore,
 };
-use alpha_store::{DurabilityState, LocalRepo, REPO_DIR_NAME};
+use alpha_store::{
+    DurabilityState, LocalRepo, UnlockedKeyStore, KEYSTORE_SALT_LEN, REPO_DIR_NAME,
+};
 use alpha_vcs::{
     build_tree_from_workspace, checkout_snapshot, create_snapshot, load_verified_snapshot,
     merge_trees_three_way, traverse_snapshot_ancestors, AlphaIgnore, CheckedOutEntry, ObjectStore,
@@ -806,6 +808,32 @@ pub fn repo_init_inner(
     repo_init_with_project_id_inner(vault, path, passphrase, r_min, accept_single_copy, None)
 }
 
+fn seed_p2p_node(
+    node: &AlphaP2pNode,
+    repo: &LocalRepo,
+    passphrase: &[u8],
+    params: Argon2idParams,
+) {
+    let _ = node.seed_from_repo(repo);
+    let salt_opt = fs::read(repo.alpha_dir().join("keystore.bin"))
+        .ok()
+        .and_then(|bytes| {
+            if bytes.len() >= 17 + KEYSTORE_SALT_LEN {
+                let mut salt = [0u8; KEYSTORE_SALT_LEN];
+                salt.copy_from_slice(&bytes[17..17 + KEYSTORE_SALT_LEN]);
+                Some(salt)
+            } else {
+                None
+            }
+        });
+    if let Ok(env) = repo
+        .keystore()
+        .seal_epoch0_for_join(&mut OsRng, passphrase, params, salt_opt)
+    {
+        node.set_join_epoch0_envelope(env);
+    }
+}
+
 pub fn repo_init_with_project_id_inner(
     vault: &mut SessionVault,
     path: &str,
@@ -813,6 +841,29 @@ pub fn repo_init_with_project_id_inner(
     r_min: u8,
     accept_single_copy: bool,
     explicit_project_id: Option<[u8; 16]>,
+) -> Result<RepoStatusDto, ApiError> {
+    repo_init_with_project_id_and_epoch_inner(
+        vault,
+        path,
+        passphrase,
+        r_min,
+        accept_single_copy,
+        explicit_project_id,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn repo_init_with_project_id_and_epoch_inner(
+    vault: &mut SessionVault,
+    path: &str,
+    passphrase: &str,
+    r_min: u8,
+    accept_single_copy: bool,
+    explicit_project_id: Option<[u8; 16]>,
+    epoch0_override: Option<EpochSecret>,
+    salt_override: Option<[u8; KEYSTORE_SALT_LEN]>,
 ) -> Result<RepoStatusDto, ApiError> {
     let root = PathBuf::from(path);
     if !root.exists() {
@@ -823,7 +874,7 @@ pub fn repo_init_with_project_id_inner(
     let mut rng = OsRng;
     let pw = Zeroizing::new(passphrase.as_bytes().to_vec());
     let mut repo = match explicit_project_id {
-        Some(pid) => LocalRepo::init_with_project_id(
+        Some(pid) => LocalRepo::init_with_project_id_and_epoch(
             &root,
             &mut rng,
             &pw,
@@ -831,6 +882,8 @@ pub fn repo_init_with_project_id_inner(
             r_min,
             accept_single_copy,
             pid,
+            epoch0_override,
+            salt_override,
         ),
         None => LocalRepo::init(&root, &mut rng, &pw, params, r_min, accept_single_copy),
     }
@@ -853,7 +906,7 @@ pub fn repo_init_with_project_id_inner(
 
     let p2p_node = start_p2p_if_identity(vault, &root);
     if let Some(ref node) = p2p_node {
-        let _ = node.seed_from_repo(&repo);
+        seed_p2p_node(node, &repo, &pw, params);
     }
     let session = UnlockedSession {
         repo_path: root,
@@ -888,7 +941,8 @@ pub fn repo_unlock_inner(
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let p2p_node = start_p2p_if_identity(vault, &root);
     if let Some(ref node) = p2p_node {
-        let _ = node.seed_from_repo(&repo);
+        let params = vault.argon_params.unwrap_or_default();
+        seed_p2p_node(node, &repo, &pw, params);
     }
     let session = UnlockedSession {
         repo_path: root,
@@ -1706,7 +1760,7 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
                 "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
             ));
         }
-        materialize_head_after_pull(&s.repo, &s.repo_path)?;
+        materialize_head_after_pull(&mut s.repo, &s.repo_path)?;
         let dur = durability_dto(&s.repo);
         return Ok(SyncResultDto {
             action: "pull".to_string(),
@@ -2476,12 +2530,13 @@ fn audit_verify(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<AuditRep
 }
 
 pub fn get_p2p_ticket_inner(vault: &mut SessionVault) -> Result<P2pTicketDto, ApiError> {
+    let params = vault.argon_params.unwrap_or_default();
     let s = require_session(vault)?;
     let node = s
         .p2p_node
         .as_ref()
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
-    let _ = node.seed_from_repo(&s.repo);
+    seed_p2p_node(node, &s.repo, &s.passphrase, params);
     let ticket = node.ticket().map_err(|e| ApiError::from_msg(e.to_string()))?;
     Ok(P2pTicketDto {
         node_id: node.alpha_id(),
@@ -2554,7 +2609,7 @@ pub fn pull_from_p2p_peer_inner(
             "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
         ));
     }
-    materialize_head_after_pull(&s.repo, &s.repo_path)?;
+    materialize_head_after_pull(&mut s.repo, &s.repo_path)?;
     Ok(SyncResultDto {
         action: "pull".to_string(),
         seq: report.last_seq,
@@ -2565,25 +2620,45 @@ pub fn pull_from_p2p_peer_inner(
     })
 }
 
-fn materialize_head_after_pull(repo: &LocalRepo, repo_path: &Path) -> Result<(), ApiError> {
+fn materialize_head_after_pull(repo: &mut LocalRepo, repo_path: &Path) -> Result<(), ApiError> {
     let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let target_oid = match read_head(repo) {
-        Ok(HeadTarget::Ref(id)) => sm.head(&id).map(|(_, oid)| oid),
+        Ok(HeadTarget::Ref(id)) => match sm.head(&id).map(|(_, oid)| oid) {
+            Some(oid) => Some(oid),
+            None => adopt_pulled_head(repo, &sm)?,
+        },
         Ok(HeadTarget::Detached(oid)) => Some(oid),
-        Err(_) => {
-            if let Some((&ref_id, &(_, oid))) = sm.heads().iter().next() {
-                write_head_ref(repo, &ref_id)?;
-                Some(oid)
-            } else {
-                None
-            }
-        }
+        Err(_) => adopt_pulled_head(repo, &sm)?,
     };
     if let Some(oid) = target_oid {
         materialize_snapshot(repo, repo_path, None, oid)?;
     }
     Ok(())
+}
+
+fn adopt_pulled_head(repo: &mut LocalRepo, sm: &RefLogStateMachine) -> Result<Option<ObjectId>, ApiError> {
+    if let Some((&ref_id, &(_, oid))) = sm.heads().iter().next() {
+        if repo.get_ref_meta_ciphertext(&ref_id).is_err() {
+            let ek = repo
+                .active_epoch_keys()
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let meta = RefMeta {
+                ref_id,
+                name: "main".to_string(),
+                ref_class: RefClass::Main,
+                created_at_ms: OsClock.now_ms(),
+            };
+            let ct = seal_ref_meta(&mut OsRng, &ek.metadata_key, repo.project_id(), &meta)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            repo.put_ref_meta_ciphertext(ref_id, &ct)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        }
+        write_head_ref(repo, &ref_id)?;
+        Ok(Some(oid))
+    } else {
+        Ok(None)
+    }
 }
 
 pub fn join_repo_by_ticket_inner(
@@ -2611,16 +2686,36 @@ pub fn join_repo_by_ticket_inner(
     if newly_initialized {
         let probe = AlphaP2pNode::start_blocking(Some(own_sk), None)
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let remote_pid = probe.query_peer_project_id(&clean_ticket);
+        let join_info = probe.query_peer_join_info(&clean_ticket);
         probe.shutdown();
-        let remote_pid = remote_pid.map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let _ = repo_init_with_project_id_inner(
+        let (remote_pid, sealed_epoch0) = join_info.map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let (epoch0_override, salt_override) = match sealed_epoch0 {
+            Some(bytes) => {
+                let salt_opt = if bytes.len() >= 17 + KEYSTORE_SALT_LEN {
+                    let mut salt = [0u8; KEYSTORE_SALT_LEN];
+                    salt.copy_from_slice(&bytes[17..17 + KEYSTORE_SALT_LEN]);
+                    Some(salt)
+                } else {
+                    None
+                };
+                let ks = UnlockedKeyStore::open_from_bytes(passphrase.as_bytes(), &bytes)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let epoch0 = ks
+                    .get_epoch_secret(0)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                (Some(epoch0), salt_opt)
+            }
+            None => (None, None),
+        };
+        let _ = repo_init_with_project_id_and_epoch_inner(
             vault,
             target_dir.trim(),
             passphrase,
             1,
             true,
             Some(remote_pid),
+            epoch0_override,
+            salt_override,
         )?;
     } else {
         let _ = repo_unlock_inner(vault, target_dir.trim(), passphrase)?;
@@ -3091,24 +3186,6 @@ mod tests {
             .ticket;
 
         let bob_dir = tempfile::tempdir().expect("bob");
-        {
-            let s = alice_vault.session.as_mut().expect("alice session");
-            let mut rng = OsRng;
-            let bundle = s.repo.export_bundle(&mut rng).expect("bundle");
-            let e0 = s.repo.keystore().get_epoch_secret(0).expect("e0");
-            let id_keys = s.repo.keystore().get_identity_keys().expect("id");
-            let _ = LocalRepo::import_bundle_into(
-                bob_dir.path(),
-                &mut rng,
-                b"pw",
-                argon,
-                e0,
-                id_keys,
-                &bundle,
-            )
-            .expect("import");
-        }
-
         let bob_id_dir = tempfile::tempdir().expect("bob_id");
         let mut bob_vault = SessionVault {
             session: None,
@@ -3116,6 +3193,18 @@ mod tests {
             identity_dir_override: Some(bob_id_dir.path().to_path_buf()),
         };
         let _ = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+
+        // Wrong passphrase must fail loudly without creating .alpha/
+        let bad_join = join_repo_by_ticket_inner(
+            &mut bob_vault,
+            &alice_ticket,
+            &bob_dir.path().to_string_lossy(),
+            "wrong-pw",
+        );
+        assert!(bad_join.is_err());
+        assert!(!bob_dir.path().join(REPO_DIR_NAME).exists());
+
+        // Matching passphrase joins empty folder, derives same EpochKeys, and materializes file
         let bob_st = join_repo_by_ticket_inner(
             &mut bob_vault,
             &alice_ticket,
@@ -3128,5 +3217,16 @@ mod tests {
             fs::read(bob_dir.path().join("direct.txt")).expect("materialized file"),
             b"direct p2p commit\n"
         );
+
+        // Verify KDF salt persisted in bob's keystore.bin matches alice's keystore.bin
+        let ks_a = fs::read(alice_dir.path().join(REPO_DIR_NAME).join("keystore.bin")).expect("ks_a");
+        let ks_b = fs::read(bob_dir.path().join(REPO_DIR_NAME).join("keystore.bin")).expect("ks_b");
+        assert_eq!(&ks_a[17..17 + KEYSTORE_SALT_LEN], &ks_b[17..17 + KEYSTORE_SALT_LEN]);
+
+        // Verify future unlocks of bob_dir with the same passphrase work
+        bob_vault.lock();
+        let reopened = repo_unlock_inner(&mut bob_vault, &bob_dir.path().to_string_lossy(), "pw")
+            .expect("reopen bob");
+        assert_eq!(reopened.project_id_hex, alice_st.project_id_hex);
     }
 }
