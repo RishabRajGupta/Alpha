@@ -1,9 +1,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useState } from "react";
-import type { IdentityStatus } from "../types/alpha";
+import { useEffect, useState } from "react";
+import { alphaApi } from "../api/tauri";
+import type { IdentityStatus, ProjectIndexItem } from "../types/alpha";
 
 interface Props {
   recentPaths: string[];
+  projects: ProjectIndexItem[];
   identity: IdentityStatus;
   busy: boolean;
   onUnlock: (path: string, passphrase: string) => Promise<void>;
@@ -15,19 +17,24 @@ interface Props {
   ) => Promise<void>;
   onJoin: (ticket: string, targetDir: string, passphrase: string) => Promise<void>;
   onCreateIdentity: (optionalKeyHex?: string) => Promise<void>;
+  onOpenIdentityModal: () => void;
 }
 
 export function UnlockScreen({
   recentPaths,
+  projects,
   identity,
   busy,
   onUnlock,
   onInit,
   onJoin,
   onCreateIdentity,
+  onOpenIdentityModal,
 }: Props) {
-  const [mode, setMode] = useState<"open" | "init" | "join">(recentPaths.length > 0 ? "open" : "init");
-  const [path, setPath] = useState(recentPaths[0] ?? "");
+  const [mode, setMode] = useState<"open" | "init" | "join">(
+    projects.length > 0 || recentPaths.length > 0 ? "open" : "init"
+  );
+  const [path, setPath] = useState(projects[0]?.localPath ?? recentPaths[0] ?? "");
   const [ticket, setTicket] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [showPw, setShowPw] = useState(false);
@@ -35,6 +42,26 @@ export function UnlockScreen({
   const [acceptSingleCopy, setAcceptSingleCopy] = useState(true);
   const [importKey, setImportKey] = useState("");
   const [showImport, setShowImport] = useState(false);
+  const [isIdentityWrapped, setIsIdentityWrapped] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (mode !== "open" || !path.trim()) {
+      setIsIdentityWrapped(false);
+      return;
+    }
+    alphaApi
+      .repoIsIdentityWrapped(path.trim())
+      .then((wrapped) => {
+        if (!cancelled) setIsIdentityWrapped(wrapped);
+      })
+      .catch(() => {
+        if (!cancelled) setIsIdentityWrapped(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, path]);
 
   const browseFolder = async () => {
     try {
@@ -49,13 +76,15 @@ export function UnlockScreen({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!path.trim() || !passphrase) return;
+    if (!path.trim()) return;
     if (mode === "open") {
-      await onUnlock(path.trim(), passphrase);
+      if (!isIdentityWrapped && !passphrase) return;
+      await onUnlock(path.trim(), isIdentityWrapped ? "" : passphrase);
     } else if (mode === "init") {
+      if (!identity.hasIdentity && !passphrase) return;
       await onInit(path.trim(), passphrase, rMin, acceptSingleCopy);
     } else {
-      if (!ticket.trim()) return;
+      if (!ticket.trim() || !passphrase) return;
       await onJoin(ticket.trim(), path.trim(), passphrase);
     }
     setPassphrase("");
@@ -73,7 +102,12 @@ export function UnlockScreen({
               Serverless peer-to-peer encrypted version control
             </p>
           </div>
-          <span className="pill pill-emerald mono shrink-0">v1.0.0</span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }} className="shrink-0">
+            <button type="button" className="btn btn-secondary" onClick={onOpenIdentityModal}>
+              Identity
+            </button>
+            <span className="pill pill-emerald mono">v1.0.0</span>
+          </div>
         </div>
 
         <div className="segmented" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
@@ -99,6 +133,44 @@ export function UnlockScreen({
             Join Shared Repo
           </button>
         </div>
+
+        {projects.length > 0 && mode === "open" && (
+          <div className="field">
+            <span className="field-label">My Projects (Signed Index)</span>
+            <div className="list-stack">
+              {projects.map((p) => (
+                <button
+                  key={p.projectIdHex}
+                  type="button"
+                  className="list-row"
+                  onClick={async () => {
+                    setPath(p.localPath);
+                    const wrapped = await alphaApi
+                      .repoIsIdentityWrapped(p.localPath)
+                      .catch(() => false);
+                    if (wrapped) {
+                      await onUnlock(p.localPath, "");
+                    }
+                  }}
+                  title={p.localPath}
+                  style={{
+                    borderColor: path === p.localPath ? "var(--ring-active)" : undefined,
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0 }}>
+                    <span style={{ fontSize: 12, fontWeight: 500 }}>{p.name}</span>
+                    <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: "100%" }}>
+                      {p.projectIdHex.slice(0, 12)} · {p.branches.join(", ")}
+                    </span>
+                  </div>
+                  <span className="shrink-0 pill pill-emerald" style={{ fontSize: 11 }}>
+                    {p.role}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {recentPaths.length > 0 && mode === "open" && (
           <div className="field">
@@ -212,30 +284,42 @@ export function UnlockScreen({
           </div>
         </div>
 
-        <div className="field">
-          <label className="field-label" htmlFor="vault-passphrase">
-            Vault Passphrase
-          </label>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              id="vault-passphrase"
-              type={showPw ? "text" : "password"}
-              className="input"
-              placeholder="Argon2id passphrase (held in memory only)"
-              value={passphrase}
-              onChange={(e) => setPassphrase(e.target.value)}
-              required
-            />
-            <button
-              type="button"
-              className="btn btn-secondary shrink-0"
-              onClick={() => setShowPw((v) => !v)}
-              aria-label={showPw ? "Hide passphrase" : "Show passphrase"}
-            >
-              {showPw ? "Hide" : "Show"}
-            </button>
+        {mode === "open" && isIdentityWrapped ? (
+          <div className="banner-emerald" style={{ fontSize: 12, padding: "10px 12px", borderRadius: 8 }}>
+            Identity-wrapped vault (ALPK v2) — unlocks automatically via OS keychain without a passphrase.
           </div>
-        </div>
+        ) : (
+          <div className="field">
+            <label className="field-label" htmlFor="vault-passphrase">
+              {mode === "init" && identity.hasIdentity
+                ? "Vault Passphrase (Optional — leave blank to use OS Keychain Identity)"
+                : "Vault Passphrase"}
+            </label>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                id="vault-passphrase"
+                type={showPw ? "text" : "password"}
+                className="input"
+                placeholder={
+                  mode === "init" && identity.hasIdentity
+                    ? "Leave blank for zero-passphrase identity unlock"
+                    : "Argon2id passphrase (held in memory only)"
+                }
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                required={mode === "join" || (mode === "init" && !identity.hasIdentity) || (mode === "open" && !isIdentityWrapped)}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary shrink-0"
+                onClick={() => setShowPw((v) => !v)}
+                aria-label={showPw ? "Hide passphrase" : "Show passphrase"}
+              >
+                {showPw ? "Hide" : "Show"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {mode === "init" && (
           <>

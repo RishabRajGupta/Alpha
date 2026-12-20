@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "./api/tauri";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
+import { DependenciesView } from "./components/DependenciesView";
+import { ExplorerView } from "./components/ExplorerView";
 import { GovernanceAuditView } from "./components/GovernanceAuditView";
+import { IdentityModal } from "./components/IdentityModal";
 import { InboxGrantsView } from "./components/InboxGrantsView";
 import { LeftRail } from "./components/LeftRail";
 import { ReplicasSyncView } from "./components/ReplicasSyncView";
@@ -14,12 +18,15 @@ import type {
   BranchItem,
   CrItem,
   GrantItem,
+  IdentityShow,
   IdentityStatus,
   P2pTicketInfo,
+  ProjectIndexItem,
   RepoStatus,
   SnapshotItem,
   StorageNodeItem,
   SyncResult,
+  SyncStatusEvent,
   TabId,
   ToastMessage,
 } from "./types/alpha";
@@ -61,6 +68,19 @@ export function App() {
   const [audit, setAudit] = useState<AuditReport | null>(null);
   const [p2pTicket, setP2pTicket] = useState<P2pTicketInfo | null>(null);
   const [identity, setIdentity] = useState<IdentityStatus>({ hasIdentity: false, nodeId: null });
+  const [identityShow, setIdentityShow] = useState<IdentityShow>({ nodeId: null, exists: false });
+  const [projects, setProjects] = useState<ProjectIndexItem[]>([]);
+  const [identityModalOpen, setIdentityModalOpen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusEvent>({
+    state: "offline",
+    phase: "offline",
+    progressPct: 0,
+    lastSyncedAt: null,
+    behindCount: 0,
+    updated: false,
+  });
+  const isUnlockedRef = useRef(false);
+  isUnlockedRef.current = status !== null;
 
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -123,7 +143,14 @@ export function App() {
 
   const refreshIdentity = useCallback(async () => {
     try {
-      setIdentity(await alphaApi.getIdentityStatus());
+      const [idStatus, idShow, projList] = await Promise.all([
+        alphaApi.getIdentityStatus(),
+        alphaApi.identityShow(),
+        alphaApi.projectsList(),
+      ]);
+      setIdentity(idStatus);
+      setIdentityShow(idShow);
+      setProjects(projList);
     } catch {
       // ignore outside Tauri
     }
@@ -132,6 +159,32 @@ export function App() {
   useEffect(() => {
     void refreshIdentity();
   }, [refreshIdentity]);
+
+  useEffect(() => {
+    let unlistenSync: (() => void) | undefined;
+    let unlistenUpdate: (() => void) | undefined;
+    listen<SyncStatusEvent>("alpha://sync-status", (event) => {
+      setSyncStatus(event.payload);
+      if (event.payload.state === "synced" && event.payload.updated && isUnlockedRef.current) {
+        void refreshAll().catch(() => {});
+      }
+    })
+      .then((fn) => {
+        unlistenSync = fn;
+      })
+      .catch(() => {});
+    listen<SyncStatusEvent>("alpha://update-available", (event) => {
+      setSyncStatus(event.payload);
+    })
+      .then((fn) => {
+        unlistenUpdate = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlistenSync) unlistenSync();
+      if (unlistenUpdate) unlistenUpdate();
+    };
+  }, [refreshAll]);
 
   const handleCreateIdentity = async (optionalKeyHex?: string) => {
     setBusy(true);
@@ -266,16 +319,22 @@ export function App() {
         void handleLock();
       } else if ((e.metaKey || e.ctrlKey) && e.key === "1") {
         e.preventDefault();
-        setActiveTab("workspace");
+        setActiveTab("explorer");
       } else if ((e.metaKey || e.ctrlKey) && e.key === "2") {
         e.preventDefault();
-        setActiveTab("replicas");
+        setActiveTab("workspace");
       } else if ((e.metaKey || e.ctrlKey) && e.key === "3") {
         e.preventDefault();
-        setActiveTab("inbox");
+        setActiveTab("replicas");
       } else if ((e.metaKey || e.ctrlKey) && e.key === "4") {
         e.preventDefault();
+        setActiveTab("inbox");
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "5") {
+        e.preventDefault();
         setActiveTab("governance");
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "6") {
+        e.preventDefault();
+        setActiveTab("dependencies");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -285,32 +344,46 @@ export function App() {
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const base: PaletteAction[] = [
       {
+        id: "tab-explorer",
+        label: "Go to File Explorer",
+        hint: "Tree, Visual Map & File Details",
+        shortcut: "⌘1",
+        run: () => setActiveTab("explorer"),
+      },
+      {
         id: "tab-workspace",
         label: "Go to Workspace",
         hint: "Changes, Snapshot Composer & History",
-        shortcut: "⌘1",
+        shortcut: "⌘2",
         run: () => setActiveTab("workspace"),
       },
       {
         id: "tab-replicas",
         label: "Go to Replicas & Sync",
         hint: "Durability health, Storage Nodes & Push/Pull",
-        shortcut: "⌘2",
+        shortcut: "⌘3",
         run: () => setActiveTab("replicas"),
       },
       {
         id: "tab-inbox",
         label: "Go to Inbox & Grants",
         hint: "Encrypted submissions & Guest Grants",
-        shortcut: "⌘3",
+        shortcut: "⌘4",
         run: () => setActiveTab("inbox"),
       },
       {
         id: "tab-gov",
         label: "Go to Governance & Audit",
         hint: "Change Request quorums & Audit Chain",
-        shortcut: "⌘4",
+        shortcut: "⌘5",
         run: () => setActiveTab("governance"),
+      },
+      {
+        id: "tab-deps",
+        label: "Go to Dependencies",
+        hint: "Interactive import graph & blast radius",
+        shortcut: "⌘6",
+        run: () => setActiveTab("dependencies"),
       },
       {
         id: "verify-integrity",
@@ -355,12 +428,21 @@ export function App() {
       <>
         <UnlockScreen
           recentPaths={recentPaths}
+          projects={projects}
           identity={identity}
           busy={busy}
           onUnlock={handleUnlock}
           onInit={handleInit}
           onJoin={handleJoin}
           onCreateIdentity={handleCreateIdentity}
+          onOpenIdentityModal={() => setIdentityModalOpen(true)}
+        />
+        <IdentityModal
+          open={identityModalOpen}
+          identity={identityShow}
+          onClose={() => setIdentityModalOpen(false)}
+          onChanged={refreshIdentity}
+          onCopy={copyText}
         />
         <ToastStack
           toasts={toasts}
@@ -396,17 +478,93 @@ export function App() {
           }
         }}
         onRunVerify={() => void handleRunVerify()}
+        onOpenIdentityModal={() => setIdentityModalOpen(true)}
+      />
+      <IdentityModal
+        open={identityModalOpen}
+        identity={identityShow}
+        onClose={() => setIdentityModalOpen(false)}
+        onChanged={refreshIdentity}
+        onCopy={copyText}
       />
 
       <div className="main-col">
         <TopBar
           status={status}
+          syncStatus={syncStatus}
           onAddReplica={() => setActiveTab("replicas")}
           onOpenPalette={() => setPaletteOpen(true)}
         />
 
-        <main className="canvas-scroll">
-          <div className="canvas-inner">
+        <main
+          className="canvas-scroll"
+          style={
+            activeTab === "workspace" || activeTab === "explorer" || activeTab === "dependencies"
+              ? { padding: 0, display: "flex", flexDirection: "column" }
+              : undefined
+          }
+        >
+          <div
+            className="canvas-inner"
+            style={
+              activeTab === "workspace" || activeTab === "explorer" || activeTab === "dependencies"
+                ? { maxWidth: "none", width: "100%", flex: 1, minHeight: 0, gap: 0 }
+                : undefined
+            }
+          >
+            {syncStatus.state === "update_available" && (
+              <div
+                className="banner-amber"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  marginBottom: 16,
+                  padding: "10px 14px",
+                  borderRadius: 10,
+                }}
+              >
+                <span style={{ fontSize: 12 }}>
+                  {syncStatus.behindCount} remote update(s) pulled into vault — uncommitted local edits preserved.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary shrink-0"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const next = await alphaApi.repoApplyRemoteUpdate();
+                      setStatus(next);
+                      await refreshAll();
+                      setSyncStatus({
+                        state: "synced",
+                        phase: "synced",
+                        progressPct: 100,
+                        lastSyncedAt: Date.now(),
+                        behindCount: 0,
+                        updated: false,
+                      });
+                      pushToast({ kind: "success", title: "Remote update applied" });
+                    } catch (err) {
+                      handleError("Failed to apply remote update", err);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Review / Merge
+                </button>
+              </div>
+            )}
+            {activeTab === "explorer" && (
+              <ExplorerView
+                status={status}
+                onCopy={copyText}
+                onNotify={(kind, title, detail) => pushToast({ kind, title, detail })}
+              />
+            )}
             {activeTab === "workspace" && (
               <WorkspaceView
                 status={status}
@@ -657,6 +815,13 @@ export function App() {
                     setBusy(false);
                   }
                 }}
+              />
+            )}
+
+            {activeTab === "dependencies" && (
+              <DependenciesView
+                onCopy={copyText}
+                onNotify={(kind, title, detail) => pushToast({ kind, title, detail })}
               />
             )}
           </div>

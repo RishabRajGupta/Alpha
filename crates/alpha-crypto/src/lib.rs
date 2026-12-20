@@ -12,11 +12,16 @@ extern crate alloc;
 
 pub mod domains;
 pub mod error;
+pub mod identity;
 pub mod primitives;
 pub mod secret;
 pub mod traits;
 
 pub use error::{CryptoError, SuiteId, SUITE_ID_V1};
+pub use identity::{
+    format_node_id, generate_identity, identity_from_mnemonic, identity_from_seed,
+    identity_seed_from_mnemonic, identity_to_mnemonic,
+};
 pub use primitives::{
     aead_decrypt, aead_encrypt, aead_encrypt_slice, argon2id_derive_key, blake3_derive_key,
     blake3_hash, blake3_keyed, build_signing_input, compute_audit_answer, derive_chunk_content_key,

@@ -249,3 +249,166 @@ fn iroh_p2p_large_multi_mb_100_plus_chunks_regression() {
     alice_node.shutdown();
     peer_node.shutdown();
 }
+
+#[test]
+fn auto_pull_clean_fast_forwards_and_dirty_returns_update_available() {
+    use alpha_net::p2p::{sync_auto_pull, AutoPullOutcome};
+
+    let peer_dir = tempfile::tempdir().expect("peer");
+    let alice_dir = tempfile::tempdir().expect("alice");
+    let bob_dir = tempfile::tempdir().expect("bob");
+
+    let peer_node =
+        AlphaP2pNode::start_blocking(Some([0x71u8; 32]), Some(peer_dir.path().to_path_buf()))
+            .expect("peer node");
+    let ticket = peer_node.ticket().expect("ticket");
+
+    let argon = Argon2idParams {
+        m_cost_kib: 4096,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let pw = b"auto-pull-pw";
+    let mut rng_a = XorRng(0xA1FA_7001);
+    let mut rng_b = XorRng(0xB0B0_7002);
+
+    let mut alice =
+        LocalRepo::init(alice_dir.path(), &mut rng_a, pw, argon, 1, true).expect("alice init");
+    let ek = alice.active_epoch_keys().expect("ek");
+    let alice_id = alice.keystore().get_identity_keys().expect("id");
+    let pid = *alice.project_id();
+    let main_ref =
+        create_named_ref(&mut rng_a, &mut alice, &ek.metadata_key, &pid, "main", RefClass::Main, 0)
+            .expect("ref");
+    let bundle = alice.export_bundle(&mut rng_a).expect("bundle");
+    let e0 = alice.keystore().get_epoch_secret(0).expect("e0");
+    let mut bob = LocalRepo::import_bundle_into(
+        bob_dir.path(),
+        &mut rng_b,
+        pw,
+        argon,
+        e0,
+        alice_id.duplicate(),
+        &bundle,
+    )
+    .expect("bob import");
+
+    let p = PrincipalKeys {
+        identity_pubkey: alice_id.signing_public,
+        device_pubkey: alice_id.agreement_public,
+    };
+
+    // v1 commit & push
+    let mut ws1 = BTreeMap::new();
+    ws1.insert(
+        "doc.txt".to_string(),
+        WorkspaceEntry::File {
+            data: b"v1\n".to_vec(),
+            executable: false,
+            media_hint: None,
+        },
+    );
+    let t1 = build_tree_from_workspace(&mut alice, &ek, &AlphaIgnore::default(), &ws1).expect("t1");
+    let (snap1, _) = create_snapshot(
+        &mut alice,
+        &WallClock,
+        &alice_id.signing_secret,
+        p,
+        p,
+        t1,
+        vec![],
+        "v1".to_string(),
+        None,
+    )
+    .expect("snap1");
+
+    let alice_node =
+        AlphaP2pNode::start_blocking(Some([0x72u8; 32]), Some(alice_dir.path().to_path_buf()))
+            .expect("alice node");
+    alice_node
+        .push_repo_to_ticket(&alice, &ticket, main_ref.ref_id, RefClass::Main, snap1)
+        .expect("push v1");
+
+    let bob_node =
+        AlphaP2pNode::start_blocking(Some([0x73u8; 32]), Some(bob_dir.path().to_path_buf()))
+            .expect("bob node");
+
+    // Clean working tree -> WorkingTreeUpdated & materializes v1
+    let res1 = sync_auto_pull(
+        &bob_node,
+        &mut bob,
+        std::slice::from_ref(&ticket),
+        None,
+        false,
+        |repo, _prev, next| {
+            let files = checkout_snapshot(repo, &next).expect("checkout v1");
+            if let CheckedOutEntry::File { data, .. } = &files["doc.txt"] {
+                std::fs::write(bob_dir.path().join("doc.txt"), data.expose_plaintext()).unwrap();
+            }
+            Ok(())
+        },
+    )
+    .expect("auto pull v1");
+    assert_eq!(
+        res1,
+        AutoPullOutcome::WorkingTreeUpdated {
+            new_head: snap1,
+            snapshots_applied: 1,
+        }
+    );
+    assert_eq!(std::fs::read(bob_dir.path().join("doc.txt")).unwrap(), b"v1\n");
+
+    // v2 commit & push from Alice
+    let mut ws2 = BTreeMap::new();
+    ws2.insert(
+        "doc.txt".to_string(),
+        WorkspaceEntry::File {
+            data: b"v2\n".to_vec(),
+            executable: false,
+            media_hint: None,
+        },
+    );
+    let t2 = build_tree_from_workspace(&mut alice, &ek, &AlphaIgnore::default(), &ws2).expect("t2");
+    let (snap2, _) = create_snapshot(
+        &mut alice,
+        &WallClock,
+        &alice_id.signing_secret,
+        p,
+        p,
+        t2,
+        vec![snap1],
+        "v2".to_string(),
+        None,
+    )
+    .expect("snap2");
+    alice_node
+        .push_repo_to_ticket(&alice, &ticket, main_ref.ref_id, RefClass::Main, snap2)
+        .expect("push v2");
+
+    // Dirty working tree on Bob -> UpdateAvailable without clobbering local edit!
+    std::fs::write(bob_dir.path().join("doc.txt"), b"local uncommitted edit\n").unwrap();
+    let res2 = sync_auto_pull(
+        &bob_node,
+        &mut bob,
+        std::slice::from_ref(&ticket),
+        Some(snap1),
+        true,
+        |_repo, _prev, _next| panic!("must not overwrite dirty working tree"),
+    )
+    .expect("auto pull v2 dirty");
+    assert_eq!(
+        res2,
+        AutoPullOutcome::UpdateAvailable {
+            behind_count: 1,
+            remote_head: snap2,
+        }
+    );
+    assert_eq!(
+        std::fs::read(bob_dir.path().join("doc.txt")).unwrap(),
+        b"local uncommitted edit\n"
+    );
+
+    bob_node.shutdown();
+    alice_node.shutdown();
+    peer_node.shutdown();
+}

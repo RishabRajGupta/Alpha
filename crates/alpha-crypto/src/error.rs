@@ -49,6 +49,10 @@ pub enum CryptoError {
     /// X25519 key agreement produced a non-contributory (low-order / all-zero) shared secret.
     #[error("ALPHA-E-CRYPTO-009: non-contributory key agreement rejected")]
     NonContributoryKeyAgreement,
+
+    /// Invalid BIP-39 recovery mnemonic or checksum mismatch.
+    #[error("ALPHA-E-CRYPTO-010: invalid BIP-39 recovery mnemonic or checksum")]
+    InvalidMnemonic,
 }
 
 impl CryptoError {
@@ -65,6 +69,7 @@ impl CryptoError {
             Self::InvalidHkdfLength => 7,
             Self::Argon2Failed => 8,
             Self::NonContributoryKeyAgreement => 9,
+            Self::InvalidMnemonic => 10,
         }
     }
 }
@@ -86,6 +91,7 @@ mod tests {
             CryptoError::InvalidHkdfLength,
             CryptoError::Argon2Failed,
             CryptoError::NonContributoryKeyAgreement,
+            CryptoError::InvalidMnemonic,
         ];
         for e in all {
             let prefix = format!("ALPHA-E-CRYPTO-{:03}:", e.code());

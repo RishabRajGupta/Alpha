@@ -10,6 +10,18 @@
 //!   or file plaintexts ever appear on disk in cleartext or in error messages.
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod identity_store;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod project_index;
+#[cfg(not(target_arch = "wasm32"))]
+pub use identity_store::{
+    os_keychain_backend_label, IdentityRecord, KeychainIdentityStore, ENV_IDENTITY_PASSPHRASE,
+    ENV_IDENTITY_SEED_HEX, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use project_index::{ProjectIndexEntry, ProjectIndexStore};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
@@ -17,9 +29,10 @@ use std::path::{Path, PathBuf};
 
 use alpha_chunker::{parse_header, ChunkError};
 use alpha_crypto::{
-    aead_decrypt, aead_encrypt, argon2id_derive_key, blake3_keyed, derive_epoch_keys,
-    ed25519_generate, random_nonce, x25519_generate, Argon2idParams, CryptoError, EpochKeys,
-    EpochSecret, IdentityKeys, Plaintext, Rng, SecretKey, SUITE_ID_V1, XCHACHA_NONCE_LEN,
+    aead_decrypt, aead_encrypt, argon2id_derive_key, blake3_keyed, ct_eq_bytes, derive_epoch_keys,
+    ed25519_generate, hkdf_sha256_32, identity_from_seed, random_nonce, x25519_diffie_hellman,
+    x25519_generate, Argon2idParams, CryptoError, EpochKeys, EpochSecret, IdentityKeys, Plaintext,
+    Rng, SecretKey, SUITE_ID_V1, XCHACHA_NONCE_LEN,
 };
 use alpha_format::{
     decode_canonical, encode_canonical, CborValue, FormatError, IntMap, ObjectId, FORMAT_MAJOR_V1,
@@ -45,14 +58,25 @@ pub const EXIT_CODE_SINGLE_COPY_AMBER: i32 = 9;
 
 const KEYSTORE_MAGIC: &[u8; 4] = b"ALPK";
 const KEYSTORE_VERSION: u8 = 1;
+const KEYSTORE_VERSION_IDENTITY: u8 = 2;
 pub const KEYSTORE_SALT_LEN: usize = 16;
 const KEYSTORE_HEADER_LEN: usize = 4 + 1 + 12 + KEYSTORE_SALT_LEN + XCHACHA_NONCE_LEN;
+const KEYSTORE_V2_HEADER_LEN: usize = 4 + 1 + 32 + 32 + XCHACHA_NONCE_LEN;
+const KEYSTORE_ECIES_INFO: &[u8] = b"alpha/v1/keystore-ecies";
 
 const BUNDLE_MAGIC: &[u8; 4] = b"ALPB";
 const BUNDLE_VERSION: u8 = 1;
 const BUNDLE_HEADER_LEN: usize = 4 + 1 + 16 + XCHACHA_NONCE_LEN;
 
 const AAD_OBJECT_PREFIX: &[u8] = b"alpha/v1/store/object\0";
+
+/// Persisted storage replica descriptor stored in `.alpha/replicas.cbor`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersistedReplica {
+    pub label: String,
+    pub failure_domain: String,
+    pub url: Option<String>,
+}
 
 /// Errors returned by `alpha-store` (`ALPHA-E-STORE-NNN`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -429,6 +453,193 @@ impl UnlockedKeyStore {
 
         Ok(Self { identity, epochs })
     }
+
+    /// Returns `true` if `sealed` is an identity-wrapped (`ALPK` v2) keystore envelope.
+    #[must_use]
+    pub fn is_identity_wrapped(sealed: &[u8]) -> bool {
+        sealed.len() >= KEYSTORE_V2_HEADER_LEN
+            && &sealed[0..4] == KEYSTORE_MAGIC
+            && sealed[4] == KEYSTORE_VERSION_IDENTITY
+    }
+
+    /// Seals identity and epoch secrets using X25519 ECIES to `recipient.agreement_public`
+    /// (`ALPK` v2) so the repo can be unlocked via the OS keychain without a passphrase.
+    pub fn seal_to_identity<R: Rng>(
+        &self,
+        rng: &mut R,
+        recipient: &IdentityKeys,
+    ) -> Result<Vec<u8>, StoreError> {
+        let mut epoch_items = Vec::with_capacity(self.epochs.len());
+        for (ep, sec) in &self.epochs {
+            let mut raw = sec.expose_secret().to_vec();
+            epoch_items.push(CborValue::Array(vec![
+                CborValue::from(*ep),
+                CborValue::Bytes(raw.clone()),
+            ]));
+            raw.zeroize();
+        }
+        let map_entries = if let Some(ref id) = self.identity {
+            let mut s_sk = id.signing_secret.expose_secret().to_vec();
+            let mut a_sk = id.agreement_secret.expose_secret().to_vec();
+            let entries = vec![
+                (CborValue::Unsigned(0), CborValue::Bool(true)),
+                (CborValue::Unsigned(1), CborValue::Bytes(s_sk.clone())),
+                (
+                    CborValue::Unsigned(2),
+                    CborValue::Bytes(id.signing_public.to_vec()),
+                ),
+                (CborValue::Unsigned(3), CborValue::Bytes(a_sk.clone())),
+                (
+                    CborValue::Unsigned(4),
+                    CborValue::Bytes(id.agreement_public.to_vec()),
+                ),
+                (CborValue::Unsigned(5), CborValue::Array(epoch_items)),
+            ];
+            s_sk.zeroize();
+            a_sk.zeroize();
+            entries
+        } else {
+            vec![
+                (CborValue::Unsigned(0), CborValue::Bool(false)),
+                (CborValue::Unsigned(5), CborValue::Array(epoch_items)),
+            ]
+        };
+        let encoded = encode_canonical(&CborValue::Map(map_entries))?;
+        let pt = Plaintext::new(encoded);
+
+        let (eph_sk, eph_pk) = x25519_generate(rng);
+        let shared = x25519_diffie_hellman(SUITE_ID_V1, &eph_sk, &recipient.agreement_public)?;
+        let mut wrapping_key = hkdf_sha256_32(
+            shared.expose_secret(),
+            &recipient.signing_public,
+            KEYSTORE_ECIES_INFO,
+        )?;
+        let nonce = random_nonce(rng);
+
+        let mut header = [0u8; KEYSTORE_V2_HEADER_LEN];
+        header[0..4].copy_from_slice(KEYSTORE_MAGIC);
+        header[4] = KEYSTORE_VERSION_IDENTITY;
+        header[5..37].copy_from_slice(&recipient.signing_public);
+        header[37..69].copy_from_slice(&eph_pk);
+        header[69..KEYSTORE_V2_HEADER_LEN].copy_from_slice(&nonce);
+
+        let ct = aead_encrypt(
+            SUITE_ID_V1,
+            wrapping_key.expose_secret(),
+            &nonce,
+            &header,
+            &pt,
+        )?;
+        wrapping_key.zeroize();
+
+        let mut out = Vec::with_capacity(KEYSTORE_V2_HEADER_LEN + ct.len());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&ct);
+        Ok(out)
+    }
+
+    /// Unlocks an identity-wrapped (`ALPK` v2) keystore envelope using `identity`.
+    pub fn open_with_identity(identity: &IdentityKeys, sealed: &[u8]) -> Result<Self, StoreError> {
+        if sealed.len() < KEYSTORE_V2_HEADER_LEN || &sealed[0..4] != KEYSTORE_MAGIC {
+            return Err(StoreError::CorruptStoreEntry);
+        }
+        if sealed[4] != KEYSTORE_VERSION_IDENTITY {
+            return Err(StoreError::CorruptStoreEntry);
+        }
+        if !ct_eq_bytes(&sealed[5..37], &identity.signing_public) {
+            return Err(StoreError::KeyStoreAuthFailed);
+        }
+        let mut eph_pk = [0u8; 32];
+        eph_pk.copy_from_slice(&sealed[37..69]);
+        let mut nonce = [0u8; XCHACHA_NONCE_LEN];
+        nonce.copy_from_slice(&sealed[69..KEYSTORE_V2_HEADER_LEN]);
+
+        let shared = x25519_diffie_hellman(SUITE_ID_V1, &identity.agreement_secret, &eph_pk)
+            .map_err(|_| StoreError::KeyStoreAuthFailed)?;
+        let mut wrapping_key = hkdf_sha256_32(
+            shared.expose_secret(),
+            &identity.signing_public,
+            KEYSTORE_ECIES_INFO,
+        )
+        .map_err(|_| StoreError::KeyStoreAuthFailed)?;
+
+        let pt = aead_decrypt(
+            SUITE_ID_V1,
+            wrapping_key.expose_secret(),
+            &nonce,
+            &sealed[..KEYSTORE_V2_HEADER_LEN],
+            &sealed[KEYSTORE_V2_HEADER_LEN..],
+        )
+        .map_err(|_| {
+            wrapping_key.zeroize();
+            StoreError::KeyStoreAuthFailed
+        })?;
+        wrapping_key.zeroize();
+
+        let decoded =
+            decode_canonical(pt.expose_plaintext()).map_err(|_| StoreError::CorruptStoreEntry)?;
+        let mut map = IntMap::from_cbor(decoded, &[0, 1, 2, 3, 4, 5])
+            .map_err(|_| StoreError::CorruptStoreEntry)?;
+        let has_id = map
+            .req_value(0)
+            .and_then(|v| v.as_bool())
+            .map_err(|_| StoreError::CorruptStoreEntry)?;
+        let unlocked_identity = if has_id {
+            let mut s_sk = map
+                .req_value(1)
+                .and_then(|v| v.as_bytes_fixed::<32>())
+                .map_err(|_| StoreError::CorruptStoreEntry)?;
+            let s_pk = map
+                .req_value(2)
+                .and_then(|v| v.as_bytes_fixed::<32>())
+                .map_err(|_| StoreError::CorruptStoreEntry)?;
+            let mut a_sk = map
+                .req_value(3)
+                .and_then(|v| v.as_bytes_fixed::<32>())
+                .map_err(|_| StoreError::CorruptStoreEntry)?;
+            let a_pk = map
+                .req_value(4)
+                .and_then(|v| v.as_bytes_fixed::<32>())
+                .map_err(|_| StoreError::CorruptStoreEntry)?;
+            let id = IdentityKeys {
+                signing_secret: SecretKey::from_bytes(s_sk),
+                signing_public: s_pk,
+                agreement_secret: SecretKey::from_bytes(a_sk),
+                agreement_public: a_pk,
+            };
+            s_sk.zeroize();
+            a_sk.zeroize();
+            Some(id)
+        } else {
+            None
+        };
+        let ep_val = map.req_value(5).map_err(|_| StoreError::CorruptStoreEntry)?;
+        let CborValue::Array(ep_arr) = ep_val else {
+            return Err(StoreError::CorruptStoreEntry);
+        };
+        let mut epochs = BTreeMap::new();
+        for item in ep_arr {
+            let CborValue::Array(pair) = item else {
+                return Err(StoreError::CorruptStoreEntry);
+            };
+            if pair.len() != 2 {
+                return Err(StoreError::CorruptStoreEntry);
+            }
+            let ep = pair[0]
+                .as_u64()
+                .map_err(|_| StoreError::CorruptStoreEntry)?;
+            let mut sec_raw = pair[1]
+                .as_bytes_fixed::<32>()
+                .map_err(|_| StoreError::CorruptStoreEntry)?;
+            let sec = EpochSecret::from_bytes(sec_raw);
+            sec_raw.zeroize();
+            epochs.insert(ep, sec);
+        }
+        Ok(Self {
+            identity: unlocked_identity,
+            epochs,
+        })
+    }
 }
 
 impl KeyStore for UnlockedKeyStore {
@@ -665,6 +876,115 @@ impl LocalRepo {
         Ok(repo)
     }
 
+    /// Initializes a new `.alpha/` repository sealed to `recipient`'s X25519 identity (no passphrase).
+    pub fn init_with_identity<R: Rng>(
+        worktree_root: &Path,
+        rng: &mut R,
+        recipient: &IdentityKeys,
+        r_min: u8,
+        accept_single_copy_risk: bool,
+    ) -> Result<Self, StoreError> {
+        let alpha_dir = worktree_root.join(REPO_DIR_NAME);
+        if alpha_dir.exists() {
+            return Err(StoreError::RepoAlreadyExists);
+        }
+        if r_min > 1 && !accept_single_copy_risk {
+            return Err(StoreError::SingleCopyRiskNotAccepted);
+        }
+        let mut project_id = [0u8; 16];
+        rng.fill(&mut project_id);
+        if project_id == [0u8; 16] {
+            project_id[0] = 1;
+        }
+        let mut keystore = UnlockedKeyStore::new();
+        keystore.put_identity_keys(recipient.duplicate())?;
+        let _epoch0_keys = init_local_epoch(rng, &mut keystore, &project_id)?;
+
+        let durability = DurabilityStatus::new_local(r_min, accept_single_copy_risk);
+        let nonce_seed = SecretKey::from_rng(rng);
+        for sub in ["chunks", "objects", "refs/meta", "refs/log"] {
+            fs::create_dir_all(alpha_dir.join(sub)).map_err(|_| StoreError::Io)?;
+        }
+        let mut repo = Self {
+            root: worktree_root.to_path_buf(),
+            project_id,
+            durability,
+            keystore,
+            nonce_seed,
+            write_seq: 0,
+        };
+        let sealed_ks = repo.keystore.seal_to_identity(rng, recipient)?;
+        atomic_write(
+            &alpha_dir,
+            &alpha_dir.join("keystore.bin"),
+            &mut repo.write_seq,
+            &sealed_ks,
+        )?;
+        repo.persist_config()?;
+        repo.persist_pins(&BTreeSet::new())?;
+        atomic_write(
+            &alpha_dir,
+            &alpha_dir.join("format"),
+            &mut repo.write_seq,
+            b"1.0\n",
+        )?;
+        let _ = fs::remove_dir_all(alpha_dir.join(".tmp"));
+        Ok(repo)
+    }
+
+    /// Returns `true` if `<worktree_root>/.alpha/keystore.bin` is identity-wrapped (`ALPK` v2).
+    #[must_use]
+    pub fn is_identity_wrapped(worktree_root: &Path) -> bool {
+        let path = worktree_root.join(REPO_DIR_NAME).join("keystore.bin");
+        fs::read(path)
+            .map(|b| UnlockedKeyStore::is_identity_wrapped(&b))
+            .unwrap_or(false)
+    }
+
+    /// Opens an identity-wrapped `.alpha/` repository using `identity` (no passphrase).
+    pub fn open_with_identity<R: Rng>(
+        worktree_root: &Path,
+        rng: &mut R,
+        identity: &IdentityKeys,
+    ) -> Result<Self, StoreError> {
+        let alpha_dir = worktree_root.join(REPO_DIR_NAME);
+        let fmt_path = alpha_dir.join("format");
+        if !fmt_path.exists() {
+            return Err(StoreError::NotARepository);
+        }
+        let fmt_raw = fs::read_to_string(&fmt_path).map_err(|_| StoreError::Io)?;
+        if fmt_raw.trim() != REPO_FORMAT_V1 {
+            return Err(StoreError::UnsupportedRepoFormat);
+        }
+        let _ = fs::remove_dir_all(alpha_dir.join(".tmp"));
+        let ks_bytes = fs::read(alpha_dir.join("keystore.bin")).map_err(|_| StoreError::Io)?;
+        let keystore = UnlockedKeyStore::open_with_identity(identity, &ks_bytes)?;
+        let cfg_bytes = fs::read(alpha_dir.join("config.cbor")).map_err(|_| StoreError::Io)?;
+        let (project_id, durability) = Self::decode_config(&cfg_bytes)?;
+        Ok(Self {
+            root: worktree_root.to_path_buf(),
+            project_id,
+            durability,
+            keystore,
+            nonce_seed: SecretKey::from_rng(rng),
+            write_seq: 0,
+        })
+    }
+
+    /// Opens an identity-wrapped `.alpha/` repository using `KeychainIdentityStore` (no passphrase).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_with_keychain<R: Rng>(
+        worktree_root: &Path,
+        rng: &mut R,
+        store: &KeychainIdentityStore,
+    ) -> Result<Self, StoreError> {
+        let seed = store
+            .load_seed()?
+            .ok_or(StoreError::KeyStoreAuthFailed)?;
+        let id = identity_from_seed(seed.expose_secret());
+        Self::open_with_identity(worktree_root, rng, &id)
+    }
+
     /// Opens an existing `.alpha/` repository, cleans crash residue in `.alpha/.tmp`, and unlocks its keystore.
     pub fn open<R: Rng>(
         worktree_root: &Path,
@@ -781,6 +1101,70 @@ impl LocalRepo {
             &mut self.write_seq,
             &bytes,
         )
+    }
+
+    /// Persists configured storage replicas into `.alpha/replicas.cbor` atomically.
+    pub fn persist_replicas(&mut self, replicas: &[PersistedReplica]) -> Result<(), StoreError> {
+        let items = replicas
+            .iter()
+            .map(|r| {
+                CborValue::Array(vec![
+                    CborValue::Text(r.label.clone()),
+                    CborValue::Text(r.failure_domain.clone()),
+                    match &r.url {
+                        Some(u) => CborValue::Text(u.clone()),
+                        None => CborValue::Null,
+                    },
+                ])
+            })
+            .collect();
+        let bytes = encode_canonical(&CborValue::Array(items))?;
+        let alpha_dir = self.alpha_dir();
+        atomic_write(
+            &alpha_dir,
+            &alpha_dir.join("replicas.cbor"),
+            &mut self.write_seq,
+            &bytes,
+        )
+    }
+
+    /// Loads persisted storage replicas from `.alpha/replicas.cbor` (empty if none saved yet).
+    pub fn load_replicas(&self) -> Result<Vec<PersistedReplica>, StoreError> {
+        let path = self.alpha_dir().join("replicas.cbor");
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read(&path).map_err(|_| StoreError::Io)?;
+        let CborValue::Array(items) = decode_canonical(&raw).map_err(|_| StoreError::CorruptStoreEntry)?
+        else {
+            return Err(StoreError::CorruptStoreEntry);
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let CborValue::Array(parts) = item else {
+                return Err(StoreError::CorruptStoreEntry);
+            };
+            if parts.len() != 3 {
+                return Err(StoreError::CorruptStoreEntry);
+            }
+            let CborValue::Text(label) = &parts[0] else {
+                return Err(StoreError::CorruptStoreEntry);
+            };
+            let CborValue::Text(failure_domain) = &parts[1] else {
+                return Err(StoreError::CorruptStoreEntry);
+            };
+            let url = match &parts[2] {
+                CborValue::Text(u) => Some(u.clone()),
+                CborValue::Null => None,
+                _ => return Err(StoreError::CorruptStoreEntry),
+            };
+            out.push(PersistedReplica {
+                label: label.clone(),
+                failure_domain: failure_domain.clone(),
+                url,
+            });
+        }
+        Ok(out)
     }
 
     fn decode_config(bytes: &[u8]) -> Result<([u8; 16], DurabilityStatus), StoreError> {

@@ -1,4 +1,4 @@
-export type TabId = "workspace" | "replicas" | "inbox" | "governance";
+export type TabId = "explorer" | "workspace" | "replicas" | "inbox" | "governance" | "dependencies";
 
 export interface ApiError {
   code: string;
@@ -153,4 +153,112 @@ export interface ToastMessage {
   title: string;
   code?: string;
   detail?: string;
+}
+
+export interface IdentityShow {
+  nodeId: string | null;
+  exists: boolean;
+  label?: string | null;
+  backend?: string | null;
+}
+
+export interface IdentityRecordItem {
+  id: string;
+  label: string;
+  nodeId: string;
+  backend: string;
+  createdAt: number;
+  active: boolean;
+}
+
+export interface IdentityList {
+  activeId: string | null;
+  identities: IdentityRecordItem[];
+}
+
+export interface IdentityInit {
+  nodeId: string;
+  mnemonic: string;
+}
+
+export interface IdentityExport {
+  mnemonic: string;
+}
+
+export interface ProjectIndexItem {
+  projectIdHex: string;
+  name: string;
+  localPath: string;
+  role: string;
+  peerNodeIds: string[];
+  branches: string[];
+  updatedAt: number;
+}
+
+export interface SyncStatusEvent {
+  state: "synced" | "pulling" | "pushing" | "committing" | "update_available" | "offline";
+  phase: string;
+  progressPct: number;
+  lastSyncedAt: number | null;
+  behindCount: number;
+  updated: boolean;
+  error?: string | null;
+}
+
+export interface SnapshotDiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  oldSize: number;
+  newSize: number;
+  diffPreview?: string | null;
+}
+
+export interface SnapshotInspect {
+  oid: string;
+  shortId: string;
+  parentOid: string | null;
+  authorNodeId: string;
+  message: string;
+  timestampMs: number;
+  branch: string;
+  fileCount: number;
+  totalBytes: number;
+  changedFiles: SnapshotDiffFile[];
+}
+
+export interface FileTreeNode {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  kind: "dir" | "code" | "image" | "doc" | "bin";
+  children: FileTreeNode[];
+}
+
+export interface OpenFileResult {
+  opened: boolean;
+  fallback: string | null;
+  message: string;
+}
+
+export interface DepNode {
+  id: string;
+  name: string;
+  group: string;
+  importsCount: number;
+  dependentsCount: number;
+  blastRadius: string[];
+  inCycle: boolean;
+}
+
+export interface DepEdge {
+  from: string;
+  to: string;
+  circular: boolean;
+}
+
+export interface DependencyGraph {
+  nodes: DepNode[];
+  edges: DepEdge[];
+  cycleCount: number;
 }

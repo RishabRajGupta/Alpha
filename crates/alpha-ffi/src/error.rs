@@ -96,6 +96,7 @@ const fn crypto_code_cstr(err: &CryptoError) -> &'static CStr {
         CryptoError::InvalidHkdfLength => c"ALPHA-E-CRYPTO-007",
         CryptoError::Argon2Failed => c"ALPHA-E-CRYPTO-008",
         CryptoError::NonContributoryKeyAgreement => c"ALPHA-E-CRYPTO-009",
+        CryptoError::InvalidMnemonic => c"ALPHA-E-CRYPTO-010",
     }
 }
 
@@ -110,6 +111,7 @@ const fn crypto_code_str(err: &CryptoError) -> &'static str {
         CryptoError::InvalidHkdfLength => "ALPHA-E-CRYPTO-007",
         CryptoError::Argon2Failed => "ALPHA-E-CRYPTO-008",
         CryptoError::NonContributoryKeyAgreement => "ALPHA-E-CRYPTO-009",
+        CryptoError::InvalidMnemonic => "ALPHA-E-CRYPTO-010",
     }
 }
 

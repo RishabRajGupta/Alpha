@@ -12,7 +12,8 @@ use alpha_collab::{
     EncryptedInboxMessage, GuestGrantTracker,
 };
 use alpha_crypto::{
-    blake3_hash, ed25519_generate, ed25519_public_key, Argon2idParams, Clock, EpochSecret, Rng,
+    blake3_hash, ed25519_generate, ed25519_public_key, format_node_id, identity_from_seed,
+    identity_seed_from_mnemonic, identity_to_mnemonic, Argon2idParams, Clock, EpochSecret, Rng,
     SecretKey, SUITE_ID_V1,
 };
 use alpha_format::{
@@ -22,7 +23,7 @@ use alpha_format::{
 use alpha_gov::{evaluate_cr_quorum, AuditChain, BranchPolicy};
 use alpha_net::p2p::{
     decode_peer_target, encode_node_id, prepare_snapshot_manifest, sanitize_replica_input,
-    AlphaP2pNode,
+    sync_auto_pull, AlphaP2pNode, AutoPullOutcome,
 };
 use alpha_net::{
     http_fetch_health, http_fetch_share, http_register_share, parse_remote_health,
@@ -35,7 +36,8 @@ use alpha_refs::{
     RefLogStateMachine, RefMeta, RefStore,
 };
 use alpha_store::{
-    DurabilityState, LocalRepo, UnlockedKeyStore, KEYSTORE_SALT_LEN, REPO_DIR_NAME,
+    DurabilityState, KeychainIdentityStore, LocalRepo, PersistedReplica, ProjectIndexEntry,
+    ProjectIndexStore, UnlockedKeyStore, KEYSTORE_SALT_LEN, REPO_DIR_NAME,
 };
 use alpha_vcs::{
     build_tree_from_workspace, checkout_snapshot, create_snapshot, load_verified_snapshot,
@@ -43,6 +45,7 @@ use alpha_vcs::{
     WorkspaceEntry,
 };
 use serde::Serialize;
+use tauri::{Emitter, Manager};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Serialize)]
@@ -898,6 +901,14 @@ pub fn repo_init_with_project_id_and_epoch_inner(
             epoch0_override,
             salt_override,
         ),
+        None if passphrase.is_empty() => {
+            if let Some(sk_bytes) = read_global_identity_key(vault, None) {
+                let recipient = alpha_crypto::identity_from_seed(&sk_bytes);
+                LocalRepo::init_with_identity(&root, &mut rng, &recipient, r_min, accept_single_copy)
+            } else {
+                LocalRepo::init(&root, &mut rng, &pw, params, r_min, accept_single_copy)
+            }
+        }
         None => LocalRepo::init(&root, &mut rng, &pw, params, r_min, accept_single_copy),
     }
     .map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -921,13 +932,24 @@ pub fn repo_init_with_project_id_and_epoch_inner(
     if let Some(ref node) = p2p_node {
         seed_p2p_node(node, &repo, &pw, params);
     }
+    register_project_in_index(
+        vault,
+        &repo,
+        &root,
+        if explicit_project_id.is_some() {
+            "peer"
+        } else {
+            "owner"
+        },
+    );
+    let storage_entries = load_persisted_storage_entries(&repo);
     let session = UnlockedSession {
         repo_path: root,
         passphrase: pw,
         repo,
         last_verified_ok: None,
         last_verified_ms: None,
-        storage_entries: Vec::new(),
+        storage_entries,
         cluster: None,
         grants: Vec::new(),
         grant_tracker: GuestGrantTracker::new(),
@@ -950,20 +972,30 @@ pub fn repo_unlock_inner(
     let root = PathBuf::from(path);
     let mut rng = OsRng;
     let pw = Zeroizing::new(passphrase.as_bytes().to_vec());
-    let repo = LocalRepo::open(&root, &mut rng, &pw)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let repo = if LocalRepo::is_identity_wrapped(&root) {
+        let sk_bytes = read_global_identity_key(vault, Some(&root)).ok_or_else(|| {
+            ApiError::from_msg("ALPHA-E-STORE-006: persistent identity required to unlock")
+        })?;
+        let id = alpha_crypto::identity_from_seed(&sk_bytes);
+        LocalRepo::open_with_identity(&root, &mut rng, &id)
+    } else {
+        LocalRepo::open(&root, &mut rng, &pw)
+    }
+    .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let p2p_node = start_p2p_if_identity(vault, &root);
     if let Some(ref node) = p2p_node {
         let params = vault.argon_params.unwrap_or_default();
         seed_p2p_node(node, &repo, &pw, params);
     }
+    register_project_in_index(vault, &repo, &root, "owner");
+    let storage_entries = load_persisted_storage_entries(&repo);
     let session = UnlockedSession {
         repo_path: root,
         passphrase: pw,
         repo,
         last_verified_ok: None,
         last_verified_ms: None,
-        storage_entries: Vec::new(),
+        storage_entries,
         cluster: None,
         grants: Vec::new(),
         grant_tracker: GuestGrantTracker::new(),
@@ -976,6 +1008,25 @@ pub fn repo_unlock_inner(
     let dto = build_status_dto(&session)?;
     vault.session = Some(session);
     Ok(dto)
+}
+
+fn load_persisted_storage_entries(repo: &LocalRepo) -> Vec<StorageNodeEntry> {
+    repo.load_replicas()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| {
+            let secret = blake3_hash(format!("{}::{}", r.label, r.failure_domain).as_bytes());
+            let sk = SecretKey::from_bytes(secret);
+            let node_pk = ed25519_public_key(&sk);
+            StorageNodeEntry {
+                label: r.label,
+                failure_domain: r.failure_domain,
+                secret,
+                node_pk,
+                url: r.url,
+            }
+        })
+        .collect()
 }
 
 fn require_session(vault: &mut SessionVault) -> Result<&mut UnlockedSession, ApiError> {
@@ -1561,6 +1612,18 @@ pub fn storage_add_inner(
     s.repo
         .update_eligible_replicas(replicas)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let persisted: Vec<PersistedReplica> = s
+        .storage_entries
+        .iter()
+        .map(|n| PersistedReplica {
+            label: n.label.clone(),
+            failure_domain: n.failure_domain.clone(),
+            url: n.url.clone(),
+        })
+        .collect();
+    s.repo
+        .persist_replicas(&persisted)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
     Ok(durability_dto(&s.repo))
 }
 
@@ -1574,6 +1637,18 @@ pub fn storage_verify_inner(vault: &mut SessionVault) -> Result<DurabilityDto, A
     let replicas = u8::try_from(domains.len()).unwrap_or(u8::MAX);
     s.repo
         .update_eligible_replicas(replicas)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let persisted: Vec<PersistedReplica> = s
+        .storage_entries
+        .iter()
+        .map(|n| PersistedReplica {
+            label: n.label.clone(),
+            failure_domain: n.failure_domain.clone(),
+            url: n.url.clone(),
+        })
+        .collect();
+    s.repo
+        .persist_replicas(&persisted)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     Ok(durability_dto(&s.repo))
 }
@@ -1632,6 +1707,9 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
         let dur = durability_dto(&s.repo);
         let up_to_date = report.uploaded_chunks == 0 && report.receipts_verified == 0;
+        if !up_to_date {
+            let _ = node.notify_peer_ref_updated(&ticket, *s.repo.project_id());
+        }
         return Ok(SyncResultDto {
             action: "push".to_string(),
             seq: report.seq,
@@ -2298,29 +2376,65 @@ pub fn audit_verify_inner(vault: &mut SessionVault) -> Result<AuditReportDto, Ap
 }
 
 #[tauri::command]
-fn repo_init(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn repo_init(
+    app: tauri::AppHandle,
     path: String,
     passphrase: String,
     r_min: u8,
     accept_single_copy: bool,
 ) -> Result<RepoStatusDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_init_inner(&mut vault, &path, &passphrase, r_min, accept_single_copy)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_init_inner(&mut vault, &path, &passphrase, r_min, accept_single_copy)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn repo_unlock(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn repo_unlock(
+    app: tauri::AppHandle,
     path: String,
     passphrase: String,
 ) -> Result<RepoStatusDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_unlock_inner(&mut vault, &path, &passphrase)
+    let app_bg = app.clone();
+    let dto = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_unlock_inner(&mut vault, &path, &passphrase)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = app_bg.emit(
+            "alpha://sync-status",
+            SyncStatusEvent {
+                state: "pulling".to_string(),
+                phase: "pulling".to_string(),
+                progress_pct: 20,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: None,
+            },
+        );
+        let st = app_bg.state::<Mutex<SessionVault>>();
+        let ev = {
+            let Ok(mut vault) = st.lock() else { return };
+            run_auto_pull_cycle(&mut vault)
+        };
+        if ev.state == "update_available" {
+            let _ = app_bg.emit("alpha://update-available", ev.clone());
+        }
+        let _ = app_bg.emit("alpha://sync-status", ev);
+    });
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -2333,41 +2447,223 @@ fn repo_lock(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<(), ApiErro
 }
 
 #[tauri::command]
-fn repo_status(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<RepoStatusDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_status_inner(&mut vault)
+async fn repo_status(app: tauri::AppHandle) -> Result<RepoStatusDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_status_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn repo_snapshot(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-    message: String,
-) -> Result<SnapshotDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_snapshot_inner(&mut vault, &message)
+async fn repo_snapshot(app: tauri::AppHandle, message: String) -> Result<SnapshotDto, ApiError> {
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let emit_commit_progress = |state_str: &str, pct: u8| {
+            let _ = app_for_task.emit(
+                "alpha://sync-status",
+                SyncStatusEvent {
+                    state: state_str.to_string(),
+                    phase: state_str.to_string(),
+                    progress_pct: pct,
+                    last_synced_at: if state_str == "synced" {
+                        Some(OsClock.now_ms())
+                    } else {
+                        None
+                    },
+                    behind_count: 0,
+                    updated: false,
+                    error: None,
+                },
+            );
+        };
+
+        emit_commit_progress("committing", 15);
+        // 1. Brief lock: clone only the lightweight path/passphrase/identity metadata needed to open a worker handle.
+        let (repo_path, passphrase, identity_seed_opt) = {
+            let state = app_for_task.state::<Mutex<SessionVault>>();
+            let mut vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            let (repo_path, passphrase) = {
+                let s = require_session(&mut vault)?;
+                (s.repo_path.clone(), s.passphrase.clone())
+            };
+            let seed_opt = if LocalRepo::is_identity_wrapped(&repo_path) {
+                read_global_identity_key(&vault, Some(&repo_path))
+            } else {
+                None
+            };
+            (repo_path, passphrase, seed_opt)
+        };
+
+        // 2. Lock-free heavy I/O, chunking, AEAD encryption, and DAG sealing.
+        let res = (|| -> Result<(SnapshotDto, ObjectId, alpha_crypto::IdentityKeys, u64), ApiError> {
+            let mut rng = OsRng;
+            let mut repo = if let Some(sk_bytes) = identity_seed_opt {
+                let id = alpha_crypto::identity_from_seed(&sk_bytes);
+                LocalRepo::open_with_identity(&repo_path, &mut rng, &id)
+            } else {
+                LocalRepo::open(&repo_path, &mut rng, &passphrase)
+            }
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+
+            let now_ms = OsClock.now_ms();
+            let ek = repo
+                .active_epoch_keys()
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let id_keys = repo
+                .keystore()
+                .get_identity_keys()
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let principal = PrincipalKeys {
+                identity_pubkey: id_keys.signing_public,
+                device_pubkey: id_keys.agreement_public,
+            };
+            let head = read_head(&repo)?;
+            let branch_ref_id = match head {
+                HeadTarget::Ref(id) => id,
+                HeadTarget::Detached(_) => {
+                    return Err(ApiError::from_msg(
+                        "ALPHA-E-REFS-003: detached HEAD cannot snapshot",
+                    ));
+                }
+            };
+            let ct = repo
+                .get_ref_meta_ciphertext(&branch_ref_id)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let meta = open_ref_meta(&ek.metadata_key, repo.project_id(), &branch_ref_id, &ct)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let mut sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let parent_opt = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+            let parents = parent_opt.into_iter().collect::<Vec<_>>();
+            let ws = scan_worktree(&repo_path)?;
+            emit_commit_progress("committing", 45);
+            let tree_id = build_tree_from_workspace(&mut repo, &ek, &AlphaIgnore::default(), &ws)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            emit_commit_progress("committing", 75);
+            let (snap_id, _) = create_snapshot(
+                &mut repo,
+                &FixedClock(now_ms),
+                &id_keys.signing_secret,
+                principal,
+                principal,
+                tree_id,
+                parents.clone(),
+                message.clone(),
+                None,
+            )
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let (manifest_chunk_ids, manifest_ptr_ct) =
+                prepare_snapshot_manifest(&mut repo, &ek, snap_id)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+
+            let next_seq = sm.last_seq() + 1;
+            let entry = RefLogEntry {
+                project_id: *repo.project_id(),
+                seq: next_seq,
+                prev_hash: *sm.last_body_hash(),
+                updates: vec![RefUpdate {
+                    ref_id: branch_ref_id,
+                    ref_class: meta.ref_class,
+                    old_target: parent_opt,
+                    new_target: Some(snap_id),
+                }],
+                policy_version: 1,
+                approvals: Vec::new(),
+                timestamp: now_ms,
+                manifest_chunk_ids,
+                manifest_ptr_ct,
+                replica_receipts_digest: [0u8; 32],
+                epoch: 0,
+                ancestry_attestation: None,
+            };
+            let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            sm.apply_signed_entry(&signed, now_ms)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            let raw = encode_canonical(&signed.to_cbor())
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            repo.append_reflog_bytes(next_seq, &raw)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            repo.pin_root(snap_id)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+            emit_commit_progress("committing", 95);
+
+            let full_id = hex_encode(snap_id.as_bytes());
+            let dto = SnapshotDto {
+                short_id: full_id[..12].to_string(),
+                id: full_id,
+                message,
+                timestamp_ms: now_ms,
+                parents: parents
+                    .iter()
+                    .map(|p| hex_encode(p.as_bytes())[..12].to_string())
+                    .collect(),
+                author_short: hex_encode(&id_keys.signing_public)[..12].to_string(),
+            };
+            Ok((dto, snap_id, id_keys, now_ms))
+        })();
+
+        let (dto, snap_id, id_keys, now_ms) = match res {
+            Ok(v) => v,
+            Err(e) => {
+                emit_commit_progress("synced", 100);
+                return Err(e);
+            }
+        };
+
+        // 3. Brief re-lock: sync P2P seed & audit chain.
+        {
+            let state = app_for_task.state::<Mutex<SessionVault>>();
+            if let Ok(mut vault) = state.lock() {
+                if let Some(ref mut s) = vault.session {
+                    if let Some(ref node) = s.p2p_node {
+                        let _ = node.seed_from_repo(&s.repo);
+                    }
+                    let _ = s
+                        .audit_chain
+                        .append(&id_keys.signing_secret, "snapshot.commit", snap_id, now_ms);
+                }
+            }
+        }
+
+        emit_commit_progress("synced", 100);
+        Ok(dto)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn repo_log(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-    limit: usize,
-) -> Result<Vec<SnapshotDto>, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_log_inner(&mut vault, limit)
+async fn repo_log(app: tauri::AppHandle, limit: usize) -> Result<Vec<SnapshotDto>, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_log_inner(&mut vault, limit)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn repo_verify(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<VerifyReportDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_verify_inner(&mut vault)
+async fn repo_verify(app: tauri::AppHandle) -> Result<VerifyReportDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_verify_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -2445,29 +2741,112 @@ fn storage_verify(
 }
 
 #[tauri::command]
-fn sync_push(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<SyncResultDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    sync_push_inner(&mut vault)
+async fn sync_push(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError> {
+    let _ = app.emit(
+        "alpha://sync-status",
+        SyncStatusEvent {
+            state: "pushing".to_string(),
+            phase: "pushing".to_string(),
+            progress_pct: 35,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: None,
+        },
+    );
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        let r = sync_push_inner(&mut vault);
+        let ev = match &r {
+            Ok(_) => SyncStatusEvent {
+                state: "synced".to_string(),
+                phase: "synced".to_string(),
+                progress_pct: 100,
+                last_synced_at: Some(OsClock.now_ms()),
+                behind_count: 0,
+                updated: false,
+                error: None,
+            },
+            Err(e) => SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: Some(e.message.clone()),
+            },
+        };
+        let _ = app.emit("alpha://sync-status", ev);
+        r
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
+    res
 }
 
 #[tauri::command]
-fn sync_pull(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<SyncResultDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    sync_pull_inner(&mut vault)
+async fn sync_pull(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError> {
+    let _ = app.emit(
+        "alpha://sync-status",
+        SyncStatusEvent {
+            state: "pulling".to_string(),
+            phase: "pulling".to_string(),
+            progress_pct: 40,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: None,
+        },
+    );
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        let r = sync_pull_inner(&mut vault);
+        let ev = match &r {
+            Ok(ok) => SyncStatusEvent {
+                state: "synced".to_string(),
+                phase: "synced".to_string(),
+                progress_pct: 100,
+                last_synced_at: Some(OsClock.now_ms()),
+                behind_count: 0,
+                updated: ok.applied_entries > 0,
+                error: None,
+            },
+            Err(e) => SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: Some(e.message.clone()),
+            },
+        };
+        let _ = app.emit("alpha://sync-status", ev);
+        r
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
+    res
 }
 
 #[tauri::command]
-fn sync_reconcile(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<SyncResultDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    sync_reconcile_inner(&mut vault)
+async fn sync_reconcile(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        sync_reconcile_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -2636,6 +3015,9 @@ pub fn push_to_p2p_peer_inner(
         .push_repo_to_ticket(&s.repo, &clean_ticket, branch_ref_id, meta.ref_class, snap_id)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let up_to_date = report.uploaded_chunks == 0 && report.receipts_verified == 0;
+    if !up_to_date {
+        let _ = node.notify_peer_ref_updated(&clean_ticket, *s.repo.project_id());
+    }
     Ok(SyncResultDto {
         action: "push".to_string(),
         seq: report.seq,
@@ -2836,6 +3218,114 @@ pub fn join_repo_by_ticket_inner(
     repo_status_inner(vault)
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatusEvent {
+    pub state: String,
+    pub phase: String,
+    pub progress_pct: u8,
+    pub last_synced_at: Option<u64>,
+    pub behind_count: usize,
+    pub updated: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDiffFileDto {
+    pub path: String,
+    pub status: String,
+    pub old_size: u64,
+    pub new_size: u64,
+    pub diff_preview: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotInspectDto {
+    pub oid: String,
+    pub short_id: String,
+    pub parent_oid: Option<String>,
+    pub author_node_id: String,
+    pub message: String,
+    pub timestamp_ms: u64,
+    pub branch: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub changed_files: Vec<SnapshotDiffFileDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTreeNodeDto {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub kind: String,
+    pub children: Vec<FileTreeNodeDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFileResultDto {
+    pub opened: bool,
+    pub fallback: Option<String>,
+    pub message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityShowDto {
+    pub node_id: Option<String>,
+    pub exists: bool,
+    pub label: Option<String>,
+    pub backend: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityRecordDto {
+    pub id: String,
+    pub label: String,
+    pub node_id: String,
+    pub backend: String,
+    pub created_at: u64,
+    pub active: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityListDto {
+    pub active_id: Option<String>,
+    pub identities: Vec<IdentityRecordDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityInitDto {
+    pub node_id: String,
+    pub mnemonic: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityExportDto {
+    pub mnemonic: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectIndexDto {
+    pub project_id_hex: String,
+    pub name: String,
+    pub local_path: String,
+    pub role: String,
+    pub peer_node_ids: Vec<String>,
+    pub branches: Vec<String>,
+    pub updated_at: u64,
+}
+
 #[tauri::command]
 fn get_identity_status(
     state: tauri::State<'_, Mutex<SessionVault>>,
@@ -2874,39 +3364,1285 @@ fn get_p2p_ticket(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<P2pTic
 }
 
 #[tauri::command]
-fn join_repo_by_ticket(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn join_repo_by_ticket(
+    app: tauri::AppHandle,
     ticket: String,
     target_dir: String,
     passphrase: String,
 ) -> Result<RepoStatusDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    join_repo_by_ticket_inner(&mut vault, &ticket, &target_dir, &passphrase)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        join_repo_by_ticket_inner(&mut vault, &ticket, &target_dir, &passphrase)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn push_to_p2p_peer(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn push_to_p2p_peer(
+    app: tauri::AppHandle,
     ticket: String,
 ) -> Result<SyncResultDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    push_to_p2p_peer_inner(&mut vault, &ticket)
+    let _ = app.emit(
+        "alpha://sync-status",
+        SyncStatusEvent {
+            state: "pushing".to_string(),
+            phase: "pushing".to_string(),
+            progress_pct: 40,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: None,
+        },
+    );
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        let r = push_to_p2p_peer_inner(&mut vault, &ticket);
+        let ev = match &r {
+            Ok(_) => SyncStatusEvent {
+                state: "synced".to_string(),
+                phase: "synced".to_string(),
+                progress_pct: 100,
+                last_synced_at: Some(OsClock.now_ms()),
+                behind_count: 0,
+                updated: false,
+                error: None,
+            },
+            Err(e) => SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: Some(e.message.clone()),
+            },
+        };
+        let _ = app.emit("alpha://sync-status", ev);
+        r
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
+    res
 }
 
 #[tauri::command]
-fn pull_from_p2p_peer(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn pull_from_p2p_peer(
+    app: tauri::AppHandle,
     ticket: String,
 ) -> Result<SyncResultDto, ApiError> {
-    let mut vault = state
+    let _ = app.emit(
+        "alpha://sync-status",
+        SyncStatusEvent {
+            state: "pulling".to_string(),
+            phase: "pulling".to_string(),
+            progress_pct: 40,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: None,
+        },
+    );
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        let r = pull_from_p2p_peer_inner(&mut vault, &ticket);
+        let ev = match &r {
+            Ok(ok) => SyncStatusEvent {
+                state: "synced".to_string(),
+                phase: "synced".to_string(),
+                progress_pct: 100,
+                last_synced_at: Some(OsClock.now_ms()),
+                behind_count: 0,
+                updated: ok.applied_entries > 0,
+                error: None,
+            },
+            Err(e) => SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: Some(e.message.clone()),
+            },
+        };
+        let _ = app.emit("alpha://sync-status", ev);
+        r
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
+    res
+}
+
+fn vault_keychain_store(vault: &SessionVault) -> KeychainIdentityStore {
+    match vault.identity_dir_override {
+        Some(ref dir) => KeychainIdentityStore::with_fallback_dir(dir.clone()),
+        None => KeychainIdentityStore::default_store(),
+    }
+}
+
+fn vault_project_index_store(vault: &SessionVault) -> ProjectIndexStore {
+    match vault.identity_dir_override {
+        Some(ref dir) => ProjectIndexStore::with_path(dir.join("project_index.cbor")),
+        None => ProjectIndexStore::default_store(),
+    }
+}
+
+fn register_project_in_index(vault: &SessionVault, repo: &LocalRepo, root: &Path, role: &str) {
+    let seed_opt = vault_keychain_store(vault)
+        .load_seed()
+        .ok()
+        .flatten()
+        .or_else(|| read_global_identity_key(vault, Some(root)).map(SecretKey::from_bytes));
+    let Some(seed) = seed_opt else {
+        return;
+    };
+    let id = identity_from_seed(seed.expose_secret());
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "alpha-repo".to_string());
+    let mut branches = Vec::new();
+    if let Ok(ek) = repo.active_epoch_keys() {
+        if let Ok(ids) = repo.list_ref_ids() {
+            for rid in ids {
+                if let Ok(ct) = repo.get_ref_meta_ciphertext(&rid) {
+                    if let Ok(meta) = open_ref_meta(&ek.metadata_key, repo.project_id(), &rid, &ct) {
+                        branches.push(meta.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    if branches.is_empty() {
+        branches.push("main".to_string());
+    }
+    let peer_node_ids: Vec<[u8; 32]> = repo
+        .load_replicas()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| r.url)
+        .filter_map(|u| decode_peer_target(&u).ok().map(|d| d.node_id))
+        .collect();
+    let entry = ProjectIndexEntry {
+        project_id: *repo.project_id(),
+        name,
+        local_path: root.to_string_lossy().into_owned(),
+        role: role.to_string(),
+        peer_node_ids,
+        branches,
+        updated_at: OsClock.now_ms(),
+        signer_node_id: [0u8; 32],
+        signature: [0u8; 64],
+    };
+    let _ = vault_project_index_store(vault).upsert_signed(&id, entry);
+}
+
+pub fn identity_show_inner(vault: &SessionVault) -> Result<IdentityShowDto, ApiError> {
+    let store = vault_keychain_store(vault);
+    if let Ok(Some(seed)) = store.load_seed() {
+        let id = identity_from_seed(seed.expose_secret());
+        return Ok(IdentityShowDto {
+            node_id: Some(format_node_id(&id.signing_public)),
+            exists: true,
+            label: store.active_record().ok().flatten().as_ref().map(|r| r.label.clone()),
+            backend: store.active_record().ok().flatten().map(|r| r.backend),
+        });
+    }
+    if let Some(sk) = read_global_identity_key(vault, None) {
+        let id = identity_from_seed(&sk);
+        return Ok(IdentityShowDto {
+            node_id: Some(format_node_id(&id.signing_public)),
+            exists: true,
+            label: Some("default".to_string()),
+            backend: Some("Encrypted File".to_string()),
+        });
+    }
+    Ok(IdentityShowDto {
+        node_id: None,
+        exists: false,
+        label: None,
+        backend: None,
+    })
+}
+
+pub fn identity_list_inner(vault: &SessionVault) -> Result<IdentityListDto, ApiError> {
+    let store = vault_keychain_store(vault);
+    let (active_id, records) = store
+        .list_identities()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let identities = records
+        .into_iter()
+        .map(|r| {
+            let active = Some(r.id.as_str()) == active_id.as_deref();
+            IdentityRecordDto {
+                id: r.id,
+                label: r.label,
+                node_id: r.node_id,
+                backend: r.backend,
+                created_at: r.created_at,
+                active,
+            }
+        })
+        .collect();
+    Ok(IdentityListDto {
+        active_id,
+        identities,
+    })
+}
+
+pub fn identity_switch_inner(
+    vault: &SessionVault,
+    target: &str,
+) -> Result<IdentityShowDto, ApiError> {
+    let rec = vault_keychain_store(vault)
+        .switch_identity(target)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(IdentityShowDto {
+        node_id: Some(rec.node_id),
+        exists: true,
+        label: Some(rec.label),
+        backend: Some(rec.backend),
+    })
+}
+
+pub fn identity_init_inner(vault: &SessionVault) -> Result<IdentityInitDto, ApiError> {
+    identity_init_labeled_inner(vault, None)
+}
+
+pub fn identity_init_labeled_inner(
+    vault: &SessionVault,
+    label: Option<&str>,
+) -> Result<IdentityInitDto, ApiError> {
+    let store = vault_keychain_store(vault);
+    let lbl = label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let (_rec, keys, mnemonic) = store
+        .create_identity_with_label(&mut OsRng, lbl, OsClock.now_ms(), None)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(IdentityInitDto {
+        node_id: format_node_id(&keys.signing_public),
+        mnemonic,
+    })
+}
+
+pub fn identity_export_inner(
+    vault: &SessionVault,
+    confirm: bool,
+) -> Result<IdentityExportDto, ApiError> {
+    identity_export_format_inner(vault, confirm, "mnemonic")
+}
+
+pub fn identity_export_format_inner(
+    vault: &SessionVault,
+    confirm: bool,
+    format: &str,
+) -> Result<IdentityExportDto, ApiError> {
+    if !confirm {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-CRYPTO-002: explicit confirmation required to reveal recovery phrase",
+        ));
+    }
+    let seed = vault_keychain_store(vault)
+        .load_seed()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?
+        .or_else(|| read_global_identity_key(vault, None).map(SecretKey::from_bytes))
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-CRYPTO-002: no identity found"))?;
+    let val = if format.eq_ignore_ascii_case("hex") {
+        hex_encode(seed.expose_secret())
+    } else {
+        identity_to_mnemonic(seed.expose_secret())
+    };
+    Ok(IdentityExportDto { mnemonic: val })
+}
+
+pub fn identity_import_inner(
+    vault: &SessionVault,
+    mnemonic: &str,
+) -> Result<IdentityShowDto, ApiError> {
+    identity_import_labeled_inner(vault, mnemonic, None)
+}
+
+pub fn identity_import_labeled_inner(
+    vault: &SessionVault,
+    input: &str,
+    label: Option<&str>,
+) -> Result<IdentityShowDto, ApiError> {
+    let trimmed = input.trim();
+    let seed = if trimmed.len() == 64 && !trimmed.contains(' ') {
+        let bytes = hex_decode_32(trimmed)?;
+        SecretKey::from_bytes(bytes)
+    } else {
+        identity_seed_from_mnemonic(trimmed).map_err(|e| ApiError::from_msg(e.to_string()))?
+    };
+    let lbl = label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("imported");
+    let (rec, keys) = vault_keychain_store(vault)
+        .import_identity_with_label(seed.expose_secret(), lbl, OsClock.now_ms(), None)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(IdentityShowDto {
+        node_id: Some(format_node_id(&keys.signing_public)),
+        exists: true,
+        label: Some(rec.label),
+        backend: Some(rec.backend),
+    })
+}
+
+pub fn projects_list_inner(vault: &SessionVault) -> Result<Vec<ProjectIndexDto>, ApiError> {
+    let expected_node = vault_keychain_store(vault)
+        .load_seed()
+        .ok()
+        .flatten()
+        .map(|s| identity_from_seed(s.expose_secret()).signing_public);
+    let entries = vault_project_index_store(vault)
+        .load_verified(expected_node.as_ref())
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(entries
+        .into_iter()
+        .map(|e| ProjectIndexDto {
+            project_id_hex: hex_encode(&e.project_id),
+            name: e.name,
+            local_path: e.local_path,
+            role: e.role,
+            peer_node_ids: e.peer_node_ids.iter().map(format_node_id).collect(),
+            branches: e.branches,
+            updated_at: e.updated_at,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn identity_show(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+) -> Result<IdentityShowDto, ApiError> {
+    let vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    pull_from_p2p_peer_inner(&mut vault, &ticket)
+    identity_show_inner(&vault)
 }
+
+#[tauri::command]
+fn identity_init(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+) -> Result<IdentityInitDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_init_inner(&vault)
+}
+
+#[tauri::command]
+fn identity_export(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    confirm: bool,
+) -> Result<IdentityExportDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_export_inner(&vault, confirm)
+}
+
+#[tauri::command]
+fn identity_import(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    mnemonic: String,
+) -> Result<IdentityShowDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_import_inner(&vault, &mnemonic)
+}
+
+#[tauri::command]
+fn projects_list(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+) -> Result<Vec<ProjectIndexDto>, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    projects_list_inner(&vault)
+}
+
+#[tauri::command]
+fn repo_is_identity_wrapped(path: String) -> bool {
+    LocalRepo::is_identity_wrapped(&PathBuf::from(path.trim()))
+}
+
+#[tauri::command]
+fn identity_list(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+) -> Result<IdentityListDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_list_inner(&vault)
+}
+
+#[tauri::command]
+fn identity_switch(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    target: String,
+) -> Result<IdentityShowDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_switch_inner(&vault, &target)
+}
+
+#[tauri::command]
+fn identity_init_labeled(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    label: Option<String>,
+) -> Result<IdentityInitDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_init_labeled_inner(&vault, label.as_deref())
+}
+
+#[tauri::command]
+fn identity_export_format(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    confirm: bool,
+    format: String,
+) -> Result<IdentityExportDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_export_format_inner(&vault, confirm, &format)
+}
+
+pub fn run_auto_pull_cycle(vault: &mut SessionVault) -> SyncStatusEvent {
+    let now = OsClock.now_ms();
+    let Some(s) = vault.session.as_mut() else {
+        return SyncStatusEvent {
+            state: "offline".to_string(),
+            phase: "offline".to_string(),
+            progress_pct: 0,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: None,
+        };
+    };
+    let Some(ref node) = s.p2p_node else {
+        return SyncStatusEvent {
+            state: "offline".to_string(),
+            phase: "offline".to_string(),
+            progress_pct: 0,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: None,
+        };
+    };
+    let replicas: Vec<String> = s
+        .storage_entries
+        .iter()
+        .filter_map(|n| n.url.clone())
+        .collect();
+    let prev_head = current_head_oid(&s.repo);
+    let is_dirty = scan_worktree(&s.repo_path)
+        .and_then(|ws| compute_workspace_changes(&s.repo, prev_head, &ws))
+        .map(|c| !c.is_empty())
+        .unwrap_or(false);
+    let repo_path = s.repo_path.clone();
+    match sync_auto_pull(
+        node,
+        &mut s.repo,
+        &replicas,
+        prev_head,
+        is_dirty,
+        |repo, prev, next| {
+            let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
+                .map_err(|_| alpha_net::NetError::TransportFailed)?;
+            if let Some((&rid, _)) = sm.heads().iter().max_by_key(|(_, (seq, _))| *seq) {
+                let _ = adopt_pulled_ref(repo, rid, next);
+            }
+            materialize_snapshot(repo, &repo_path, prev, next)
+                .map_err(|_| alpha_net::NetError::TransportFailed)?;
+            Ok(())
+        },
+    ) {
+        Ok(AutoPullOutcome::UpToDate { .. }) => SyncStatusEvent {
+            state: "synced".to_string(),
+            phase: "synced".to_string(),
+            progress_pct: 100,
+            last_synced_at: Some(now),
+            behind_count: 0,
+            updated: false,
+            error: None,
+        },
+        Ok(AutoPullOutcome::WorkingTreeUpdated { .. }) => SyncStatusEvent {
+            state: "synced".to_string(),
+            phase: "synced".to_string(),
+            progress_pct: 100,
+            last_synced_at: Some(now),
+            behind_count: 0,
+            updated: true,
+            error: None,
+        },
+        Ok(AutoPullOutcome::UpdateAvailable { behind_count, .. }) => SyncStatusEvent {
+            state: "update_available".to_string(),
+            phase: "update_available".to_string(),
+            progress_pct: 100,
+            last_synced_at: Some(now),
+            behind_count,
+            updated: false,
+            error: None,
+        },
+        Err(e) => SyncStatusEvent {
+            state: "offline".to_string(),
+            phase: "offline".to_string(),
+            progress_pct: 0,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+pub fn repo_apply_remote_update_inner(vault: &mut SessionVault) -> Result<RepoStatusDto, ApiError> {
+    let s = require_session(vault)?;
+    let prev_head = current_head_oid(&s.repo);
+    materialize_head_after_pull(&mut s.repo, &s.repo_path, prev_head)?;
+    build_status_dto(s)
+}
+
+#[tauri::command]
+async fn repo_apply_remote_update(app: tauri::AppHandle) -> Result<RepoStatusDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_apply_remote_update_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+fn build_diff_preview(old_data: &[u8], new_data: &[u8]) -> Option<String> {
+    if old_data.len() > 16 * 1024 || new_data.len() > 16 * 1024 {
+        return None;
+    }
+    let old_str = std::str::from_utf8(old_data).ok()?;
+    let new_str = std::str::from_utf8(new_data).ok()?;
+    let mut lines = Vec::new();
+    for line in old_str.lines().take(50) {
+        if !new_str.lines().any(|n| n == line) {
+            lines.push(format!("- {line}"));
+        }
+    }
+    for line in new_str.lines().take(50) {
+        if !old_str.lines().any(|o| o == line) {
+            lines.push(format!("+ {line}"));
+        }
+    }
+    if lines.is_empty() {
+        Some(new_str.lines().take(20).collect::<Vec<_>>().join("\n"))
+    } else {
+        Some(lines.into_iter().take(120).collect::<Vec<_>>().join("\n"))
+    }
+}
+
+pub fn repo_snapshot_inspect_inner(
+    vault: &mut SessionVault,
+    oid_hex: &str,
+) -> Result<SnapshotInspectDto, ApiError> {
+    let s = require_session(vault)?;
+    let raw = hex_decode_32(oid_hex.trim())?;
+    let oid = ObjectId::from(raw);
+    let snap = load_verified_snapshot(&s.repo, &oid)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let next_entries = checkout_snapshot(&s.repo, &oid)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let parent_oid = snap.body.parents.first().copied();
+    let prev_entries = match parent_oid {
+        Some(pid) => checkout_snapshot(&s.repo, &pid)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?,
+        None => BTreeMap::new(),
+    };
+
+    let file_count = next_entries.len();
+    let mut total_bytes = 0u64;
+    let mut changed_files = Vec::new();
+
+    for (path, next_entry) in &next_entries {
+        let new_bytes = match next_entry {
+            CheckedOutEntry::File { data, .. } => data.expose_plaintext(),
+            CheckedOutEntry::Symlink { target } => target.as_bytes(),
+        };
+        let new_size = u64::try_from(new_bytes.len()).unwrap_or(u64::MAX);
+        total_bytes = total_bytes.saturating_add(new_size);
+        match prev_entries.get(path) {
+            None => {
+                changed_files.push(SnapshotDiffFileDto {
+                    path: path.clone(),
+                    status: "added".to_string(),
+                    old_size: 0,
+                    new_size,
+                    diff_preview: build_diff_preview(&[], new_bytes),
+                });
+            }
+            Some(prev_entry) => {
+                let old_bytes = match prev_entry {
+                    CheckedOutEntry::File { data, .. } => data.expose_plaintext(),
+                    CheckedOutEntry::Symlink { target } => target.as_bytes(),
+                };
+                if old_bytes != new_bytes {
+                    let old_size = u64::try_from(old_bytes.len()).unwrap_or(u64::MAX);
+                    changed_files.push(SnapshotDiffFileDto {
+                        path: path.clone(),
+                        status: "modified".to_string(),
+                        old_size,
+                        new_size,
+                        diff_preview: build_diff_preview(old_bytes, new_bytes),
+                    });
+                }
+            }
+        }
+    }
+    for (path, prev_entry) in &prev_entries {
+        if !next_entries.contains_key(path) {
+            let old_bytes = match prev_entry {
+                CheckedOutEntry::File { data, .. } => data.expose_plaintext(),
+                CheckedOutEntry::Symlink { target } => target.as_bytes(),
+            };
+            let old_size = u64::try_from(old_bytes.len()).unwrap_or(u64::MAX);
+            changed_files.push(SnapshotDiffFileDto {
+                path: path.clone(),
+                status: "deleted".to_string(),
+                old_size,
+                new_size: 0,
+                diff_preview: build_diff_preview(old_bytes, &[]),
+            });
+        }
+    }
+
+    let branch = build_status_dto(s)
+        .map(|st| st.active_branch)
+        .unwrap_or_else(|_| "main".to_string());
+    let full_oid = hex_encode(oid.as_bytes());
+    Ok(SnapshotInspectDto {
+        short_id: full_oid[..12].to_string(),
+        oid: full_oid,
+        parent_oid: parent_oid.map(|p| hex_encode(p.as_bytes())),
+        author_node_id: format_node_id(&snap.body.author.identity_pubkey),
+        message: snap.body.message.clone(),
+        timestamp_ms: snap.body.timestamp,
+        branch,
+        file_count,
+        total_bytes,
+        changed_files,
+    })
+}
+
+fn classify_file_kind(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" => "image",
+        "pdf" | "doc" | "docx" | "md" | "txt" | "rtf" => "doc",
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "cpp" | "h" | "json" | "toml"
+        | "yaml" | "yml" | "css" | "html" | "sh" => "code",
+        _ => "bin",
+    }
+}
+
+fn collect_tree_dir(root: &Path, dir: &Path) -> Result<Vec<FileTreeNodeDto>, ApiError> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let entries = fs::read_dir(dir)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    for ent in entries.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if name == REPO_DIR_NAME
+            || name == ".DS_Store"
+            || name == "node_modules"
+            || name == "target"
+            || name == ".git"
+            || name == "dist"
+        {
+            continue;
+        }
+        let path = ent.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if path.is_dir() {
+            let children = collect_tree_dir(root, &path)?;
+            dirs.push(FileTreeNodeDto {
+                name,
+                path: rel,
+                is_dir: true,
+                size: 0,
+                kind: "dir".to_string(),
+                children,
+            });
+        } else {
+            let size = ent.metadata().map(|m| m.len()).unwrap_or(0);
+            let kind = classify_file_kind(&name).to_string();
+            files.push(FileTreeNodeDto {
+                name,
+                path: rel,
+                is_dir: false,
+                size,
+                kind,
+                children: Vec::new(),
+            });
+        }
+    }
+    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs.extend(files);
+    Ok(dirs)
+}
+
+pub fn repo_list_tree_inner(vault: &mut SessionVault) -> Result<Vec<FileTreeNodeDto>, ApiError> {
+    let s = require_session(vault)?;
+    collect_tree_dir(&s.repo_path, &s.repo_path)
+}
+
+pub fn repo_open_file_inner(
+    vault: &mut SessionVault,
+    rel_path: &str,
+) -> Result<OpenFileResultDto, ApiError> {
+    let s = require_session(vault)?;
+    let root = fs::canonicalize(&s.repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let target = fs::canonicalize(root.join(rel_path.trim()))
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    if !target.starts_with(&root) {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: path escapes repository root",
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let ok = std::process::Command::new("open")
+            .arg(&target)
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false);
+        if ok {
+            return Ok(OpenFileResultDto {
+                opened: true,
+                fallback: None,
+                message: format!("Opened {}", rel_path),
+            });
+        }
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&target)
+            .status();
+        return Ok(OpenFileResultDto {
+            opened: false,
+            fallback: Some("choose_app".to_string()),
+            message: "No default app — revealed in Finder".to_string(),
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(&target)
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false);
+        return Ok(OpenFileResultDto {
+            opened: ok,
+            fallback: if ok { None } else { Some("choose_app".to_string()) },
+            message: if ok {
+                format!("Opened {}", rel_path)
+            } else {
+                "No default application associated".to_string()
+            },
+        });
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let ok = std::process::Command::new("xdg-open")
+            .arg(&target)
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false);
+        Ok(OpenFileResultDto {
+            opened: ok,
+            fallback: if ok { None } else { Some("choose_app".to_string()) },
+            message: if ok {
+                format!("Opened {}", rel_path)
+            } else {
+                "No default application associated".to_string()
+            },
+        })
+    }
+}
+
+#[tauri::command]
+async fn repo_snapshot_inspect(
+    app: tauri::AppHandle,
+    oid: String,
+) -> Result<SnapshotInspectDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_snapshot_inspect_inner(&mut vault, &oid)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_list_tree(app: tauri::AppHandle) -> Result<Vec<FileTreeNodeDto>, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let repo_path = {
+            let state = app.state::<Mutex<SessionVault>>();
+            let mut vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            require_session(&mut vault)?.repo_path.clone()
+        };
+        collect_tree_dir(&repo_path, &repo_path)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepNodeDto {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub imports_count: usize,
+    pub dependents_count: usize,
+    pub blast_radius: Vec<String>,
+    pub in_cycle: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepEdgeDto {
+    pub from: String,
+    pub to: String,
+    pub circular: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyGraphDto {
+    pub nodes: Vec<DepNodeDto>,
+    pub edges: Vec<DepEdgeDto>,
+    pub cycle_count: usize,
+}
+
+pub fn repo_reveal_file_inner(
+    vault: &mut SessionVault,
+    rel_path: &str,
+) -> Result<OpenFileResultDto, ApiError> {
+    let s = require_session(vault)?;
+    let root = fs::canonicalize(&s.repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let target = fs::canonicalize(root.join(rel_path.trim()))
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    if !target.starts_with(&root) {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: path escapes repository root",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&target)
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", target.display()))
+            .status();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(parent) = target.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(parent).status();
+        }
+    }
+    Ok(OpenFileResultDto {
+        opened: true,
+        fallback: None,
+        message: format!("Revealed {rel_path}"),
+    })
+}
+
+fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for ent in entries.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if name == REPO_DIR_NAME
+            || name == "node_modules"
+            || name == "target"
+            || name == ".git"
+            || name == "dist"
+        {
+            continue;
+        }
+        let path = ent.path();
+        if path.is_dir() {
+            collect_source_files(root, &path, out);
+        } else {
+            let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if matches!(
+                ext.as_str(),
+                "rs" | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "py"
+                    | "go"
+                    | "c"
+                    | "h"
+                    | "cc"
+                    | "cpp"
+                    | "cxx"
+                    | "hpp"
+                    | "hxx"
+            ) {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+}
+
+fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>) -> Vec<String> {
+    let mut targets = Vec::new();
+    let dir_prefix = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let mut raw_refs: Vec<String> = Vec::new();
+
+    for line in content.lines() {
+        let t = line.trim();
+        // JS/TS: import ... from '...' or require('...')
+        for quote in ['\'', '"'] {
+            if let Some(idx) = t.find("from ") {
+                let rest = &t[idx + 5..].trim_start();
+                if let Some(after) = rest.strip_prefix(quote) {
+                    if let Some(end) = after.find(quote) {
+                        raw_refs.push(after[..end].to_string());
+                    }
+                }
+            }
+            if let Some(idx) = t.find("require(") {
+                let rest = &t[idx + 8..].trim_start();
+                if let Some(after) = rest.strip_prefix(quote) {
+                    if let Some(end) = after.find(quote) {
+                        raw_refs.push(after[..end].to_string());
+                    }
+                }
+            }
+        }
+        // Rust: mod foo; or use crate::foo
+        if let Some(rest) = t.strip_prefix("mod ") {
+            if let Some(name) = rest.strip_suffix(';') {
+                let m = name.trim();
+                if !m.is_empty() && !m.contains(' ') {
+                    raw_refs.push(format!("./{m}"));
+                }
+            }
+        }
+        if let Some(rest) = t.strip_prefix("use crate::") {
+            let seg = rest.split("::").next().unwrap_or("").trim_end_matches(';').trim();
+            if !seg.is_empty() {
+                raw_refs.push(format!("crate/{seg}"));
+            }
+        }
+        // Python: from foo import ... or import foo
+        if t.starts_with("from ") && t.contains(" import ") {
+            let mod_part = t[5..].split(" import ").next().unwrap_or("").trim().trim_start_matches('.');
+            if !mod_part.is_empty() {
+                raw_refs.push(mod_part.replace('.', "/"));
+            }
+        }
+        // C/C++: #include "local/path.h" or #include <header.hpp>
+        if let Some(rest) = t.strip_prefix("#include") {
+            let inc = rest.trim();
+            if let Some(inner) = inc.strip_prefix('"').and_then(|s| s.split('"').next()) {
+                if !inner.is_empty() {
+                    raw_refs.push(inner.replace('\\', "/"));
+                }
+            } else if let Some(inner) = inc.strip_prefix('<').and_then(|s| s.split('>').next()) {
+                if !inner.is_empty() {
+                    raw_refs.push(inner.replace('\\', "/"));
+                }
+            }
+        }
+    }
+
+    for r in raw_refs {
+        let mut norms = Vec::new();
+        if r.starts_with("./") || r.starts_with("../") {
+            let mut parts: Vec<&str> = if dir_prefix.is_empty() {
+                Vec::new()
+            } else {
+                dir_prefix.split('/').collect()
+            };
+            for seg in r.split('/') {
+                match seg {
+                    "." | "" => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    s => parts.push(s),
+                }
+            }
+            norms.push(parts.join("/"));
+        } else {
+            let clean = r.trim_start_matches("crate/").to_string();
+            if !dir_prefix.is_empty() {
+                norms.push(format!("{dir_prefix}/{clean}"));
+            }
+            norms.push(clean.clone());
+            norms.push(format!("include/{clean}"));
+            norms.push(format!("src/{clean}"));
+        }
+        let mut matched = false;
+        for norm in norms {
+            let candidates = [
+                norm.clone(),
+                format!("{norm}.ts"),
+                format!("{norm}.tsx"),
+                format!("{norm}.js"),
+                format!("{norm}.jsx"),
+                format!("{norm}.rs"),
+                format!("{norm}/mod.rs"),
+                format!("{norm}.py"),
+                format!("{norm}.go"),
+                format!("{norm}.h"),
+                format!("{norm}.hpp"),
+                format!("{norm}.hxx"),
+                format!("{norm}.c"),
+                format!("{norm}.cpp"),
+                format!("{norm}.cc"),
+                format!("{norm}.cxx"),
+                format!("{norm}/index.ts"),
+                format!("{norm}/index.tsx"),
+                format!("src/{norm}.rs"),
+                format!("src/{norm}.ts"),
+                format!("src/{norm}.tsx"),
+            ];
+            for cand in candidates {
+                if cand != rel && all_files.contains(&cand) {
+                    if !targets.contains(&cand) {
+                        targets.push(cand);
+                    }
+                    matched = true;
+                    break;
+                }
+            }
+            if matched {
+                break;
+            }
+        }
+    }
+    targets
+}
+
+pub fn repo_dependency_graph_from_path(repo_path: &Path) -> Result<DependencyGraphDto, ApiError> {
+    let mut files = Vec::new();
+    collect_source_files(repo_path, repo_path, &mut files);
+    files.sort();
+    files.truncate(300);
+
+    let file_set: BTreeSet<String> = files.iter().cloned().collect();
+    let mut adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut rev: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for f in &files {
+        adj.insert(f.clone(), Vec::new());
+        rev.insert(f.clone(), Vec::new());
+    }
+
+    for f in &files {
+        if let Ok(content) = fs::read_to_string(repo_path.join(f)) {
+            let imps = extract_import_targets(f, &content, &file_set);
+            for target in &imps {
+                rev.entry(target.clone()).or_default().push(f.clone());
+            }
+            adj.insert(f.clone(), imps);
+        }
+    }
+
+    // Detect edges participating in any cycle via reachability check (to -> from)
+    let mut cycle_edges: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut cycle_nodes: BTreeSet<String> = BTreeSet::new();
+    for (u, neighbors) in &adj {
+        for v in neighbors {
+            let mut visited = BTreeSet::new();
+            let mut stack = vec![v.clone()];
+            let mut reaches_u = false;
+            while let Some(cur) = stack.pop() {
+                if &cur == u {
+                    reaches_u = true;
+                    break;
+                }
+                if visited.insert(cur.clone()) {
+                    if let Some(nexts) = adj.get(&cur) {
+                        for n in nexts {
+                            stack.push(n.clone());
+                        }
+                    }
+                }
+            }
+            if reaches_u {
+                cycle_edges.insert((u.clone(), v.clone()));
+                cycle_nodes.insert(u.clone());
+                cycle_nodes.insert(v.clone());
+            }
+        }
+    }
+
+    let mut edges = Vec::new();
+    for (u, neighbors) in &adj {
+        for v in neighbors {
+            edges.push(DepEdgeDto {
+                from: u.clone(),
+                to: v.clone(),
+                circular: cycle_edges.contains(&(u.clone(), v.clone())),
+            });
+        }
+    }
+
+    let mut nodes = Vec::with_capacity(files.len());
+    for f in &files {
+        let mut blast = BTreeSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        if let Some(direct) = rev.get(f) {
+            for d in direct {
+                if blast.insert(d.clone()) {
+                    queue.push_back(d.clone());
+                }
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(parents) = rev.get(&cur) {
+                for p in parents {
+                    if blast.insert(p.clone()) {
+                        queue.push_back(p.clone());
+                    }
+                }
+            }
+        }
+        let name = f.rsplit('/').next().unwrap_or(f).to_string();
+        let group = f.split('/').next().unwrap_or("root").to_string();
+        let imports_count = adj.get(f).map(|v| v.len()).unwrap_or(0);
+        let blast_vec: Vec<String> = blast.into_iter().collect();
+        nodes.push(DepNodeDto {
+            id: f.clone(),
+            name,
+            group,
+            imports_count,
+            dependents_count: blast_vec.len(),
+            blast_radius: blast_vec,
+            in_cycle: cycle_nodes.contains(f),
+        });
+    }
+
+    Ok(DependencyGraphDto {
+        nodes,
+        edges,
+        cycle_count: cycle_edges.len(),
+    })
+}
+
+#[tauri::command]
+async fn repo_reveal_file(
+    app: tauri::AppHandle,
+    rel_path: String,
+) -> Result<OpenFileResultDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_reveal_file_inner(&mut vault, &rel_path)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+pub fn repo_dependency_graph_inner(
+    vault: &mut SessionVault,
+) -> Result<DependencyGraphDto, ApiError> {
+    let repo_path = require_session(vault)?.repo_path.clone();
+    repo_dependency_graph_from_path(&repo_path)
+}
+
+#[tauri::command]
+async fn repo_dependency_graph(app: tauri::AppHandle) -> Result<DependencyGraphDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let repo_path = {
+            let state = app.state::<Mutex<SessionVault>>();
+            let mut vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            require_session(&mut vault)?.repo_path.clone()
+        };
+        repo_dependency_graph_from_path(&repo_path)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_open_file(
+    app: tauri::AppHandle,
+    rel_path: String,
+) -> Result<OpenFileResultDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_open_file_inner(&mut vault, &rel_path)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+fn identity_import_labeled(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    input: String,
+    label: Option<String>,
+) -> Result<IdentityShowDto, ApiError> {
+    let vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    identity_import_labeled_inner(&vault, &input, label.as_deref())
+}
+
+static SYNC_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -2914,6 +4650,70 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(SessionVault::default()))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut tick = 0u32;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    tick = tick.wrapping_add(1);
+                    if SYNC_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire) {
+                        continue;
+                    }
+                    let state = handle.state::<Mutex<SessionVault>>();
+                    let should_run = {
+                        let Ok(vault) = state.try_lock() else { continue };
+                        let Some(ref s) = vault.session else { continue };
+                        let pending = s
+                            .p2p_node
+                            .as_ref()
+                            .is_some_and(|n| n.has_pending_incoming());
+                        pending || tick % 15 == 0
+                    };
+                    if !should_run {
+                        continue;
+                    }
+                    if SYNC_IN_FLIGHT
+                        .compare_exchange(
+                            false,
+                            true,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Relaxed,
+                        )
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let _ = handle.emit(
+                        "alpha://sync-status",
+                        SyncStatusEvent {
+                            state: "pulling".to_string(),
+                            phase: "pulling".to_string(),
+                            progress_pct: 30,
+                            last_synced_at: None,
+                            behind_count: 0,
+                            updated: false,
+                            error: None,
+                        },
+                    );
+                    let ev = {
+                        if let Ok(mut vault) = state.try_lock() {
+                            Some(run_auto_pull_cycle(&mut vault))
+                        } else {
+                            None
+                        }
+                    };
+                    SYNC_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+                    if let Some(ev) = ev {
+                        if ev.state == "update_available" {
+                            let _ = handle.emit("alpha://update-available", ev.clone());
+                        }
+                        let _ = handle.emit("alpha://sync-status", ev);
+                    }
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             repo_init,
             repo_unlock,
@@ -2950,6 +4750,23 @@ pub fn run() {
             join_repo_by_ticket,
             push_to_p2p_peer,
             pull_from_p2p_peer,
+            identity_show,
+            identity_init,
+            identity_export,
+            identity_import,
+            projects_list,
+            repo_is_identity_wrapped,
+            identity_list,
+            identity_switch,
+            identity_init_labeled,
+            identity_export_format,
+            identity_import_labeled,
+            repo_apply_remote_update,
+            repo_snapshot_inspect,
+            repo_list_tree,
+            repo_open_file,
+            repo_reveal_file,
+            repo_dependency_graph,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alpha desktop application");

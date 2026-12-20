@@ -501,6 +501,21 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                     .encode_frame()
                                     .unwrap_or_default()
                             }
+                            SyncMessage::DirectoryQuery { project_id: _, chunk_ids }
+                                if chunk_ids == &[[0xFEu8; 32]] =>
+                            {
+                                guard.pending_incoming.store(true, Ordering::Release);
+                                SyncEnvelope::new(
+                                    env.request_id,
+                                    SyncMessage::Hello {
+                                        protocol_major: 1,
+                                        protocol_minor: 0,
+                                        node_id: *guard.storage_node.node_id(),
+                                    },
+                                )
+                                .encode_frame()
+                                .unwrap_or_default()
+                            }
                             SyncMessage::DirectoryQuery { project_id, chunk_ids }
                                 if *project_id == [0u8; 16] && chunk_ids.is_empty() =>
                             {
@@ -575,11 +590,19 @@ impl AlphaP2pNode {
                 .build()
                 .map_err(|_| NetError::TransportFailed)?,
         );
-        let sk_bytes = secret_key_bytes.unwrap_or_else(|| {
-            let mut b = [0u8; 32];
-            OsRng.fill(&mut b);
-            b
-        });
+        let sk_bytes = secret_key_bytes
+            .or_else(|| {
+                alpha_store::KeychainIdentityStore::default_store()
+                    .load_seed()
+                    .ok()
+                    .flatten()
+                    .map(|sk| *sk.expose_secret())
+            })
+            .unwrap_or_else(|| {
+                let mut b = [0u8; 32];
+                OsRng.fill(&mut b);
+                b
+            });
         let iroh_sk = IrohSecretKey::from_bytes(&sk_bytes);
         let alpha_sk = SecretKey::from_bytes(sk_bytes);
         let (state, auth_pk, node_cert) =
@@ -800,10 +823,14 @@ impl AlphaP2pNode {
     ) -> Result<PushReport, NetError> {
         let decoded = decode_peer_target(ticket)?;
         let conn = self.runtime.block_on(async {
-            self.endpoint
-                .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN)
-                .await
-                .map_err(|_| NetError::TransportFailed)
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                self.endpoint
+                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
+            )
+            .await
+            .map_err(|_| NetError::TransportFailed)?
+            .map_err(|_| NetError::TransportFailed)
         })?;
         let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
         let ek = repo
@@ -1065,6 +1092,32 @@ impl AlphaP2pNode {
         Ok(applied)
     }
 
+    /// Sends a lightweight `RefUpdated` notification to a peer so online collaborators pull immediately.
+    pub fn notify_peer_ref_updated(&self, ticket: &str, project_id: [u8; 16]) -> Result<(), NetError> {
+        let decoded = decode_peer_target(ticket)?;
+        let conn = self.runtime.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                self.endpoint
+                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
+            )
+            .await
+            .map_err(|_| NetError::TransportFailed)?
+            .map_err(|_| NetError::TransportFailed)
+        })?;
+        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let req = SyncEnvelope::new(
+            1,
+            SyncMessage::DirectoryQuery {
+                project_id,
+                chunk_ids: vec![[0xFEu8; 32]],
+            },
+        )
+        .encode_frame()?;
+        let _ = transport.send_to_authority(&req)?;
+        Ok(())
+    }
+
     pub fn pull_repo_from_ticket(
         &self,
         repo: &mut LocalRepo,
@@ -1072,10 +1125,14 @@ impl AlphaP2pNode {
     ) -> Result<PullReport, NetError> {
         let decoded = decode_peer_target(ticket)?;
         let conn = self.runtime.block_on(async {
-            self.endpoint
-                .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN)
-                .await
-                .map_err(|_| NetError::TransportFailed)
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                self.endpoint
+                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
+            )
+            .await
+            .map_err(|_| NetError::TransportFailed)?
+            .map_err(|_| NetError::TransportFailed)
         })?;
         let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
         let ek = repo
@@ -1107,10 +1164,14 @@ impl AlphaP2pNode {
     pub fn query_peer_join_info(&self, ticket: &str) -> Result<([u8; 16], Option<Vec<u8>>), NetError> {
         let decoded = decode_peer_target(ticket)?;
         let conn = self.runtime.block_on(async {
-            self.endpoint
-                .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN)
-                .await
-                .map_err(|_| NetError::TransportFailed)
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                self.endpoint
+                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
+            )
+            .await
+            .map_err(|_| NetError::TransportFailed)?
+            .map_err(|_| NetError::TransportFailed)
         })?;
         let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
         let req = SyncEnvelope::new(
@@ -1152,10 +1213,14 @@ impl AlphaP2pNode {
     pub fn query_peer_project_id(&self, ticket: &str) -> Result<[u8; 16], NetError> {
         let decoded = decode_peer_target(ticket)?;
         let conn = self.runtime.block_on(async {
-            self.endpoint
-                .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN)
-                .await
-                .map_err(|_| NetError::TransportFailed)
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                self.endpoint
+                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
+            )
+            .await
+            .map_err(|_| NetError::TransportFailed)?
+            .map_err(|_| NetError::TransportFailed)
         })?;
         let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
         let req = SyncEnvelope::new(
@@ -1192,6 +1257,90 @@ impl AlphaP2pNode {
     }
 }
 
+/// Result of a non-destructive [`sync_auto_pull`] cycle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoPullOutcome {
+    UpToDate {
+        head: Option<alpha_format::ObjectId>,
+    },
+    WorkingTreeUpdated {
+        new_head: alpha_format::ObjectId,
+        snapshots_applied: usize,
+    },
+    UpdateAvailable {
+        behind_count: usize,
+        remote_head: alpha_format::ObjectId,
+    },
+}
+
+/// Pulls new encrypted ref-log entries, DAG objects, and `.alp1` chunks from all configured
+/// P2P replicas into `repo`.
+///
+/// - If the working tree is clean (`!is_dirty`), invokes `materialize` to fast-forward files on disk.
+/// - If the working tree is dirty (`is_dirty`), preserves uncommitted local edits and returns
+///   [`AutoPullOutcome::UpdateAvailable`].
+pub fn sync_auto_pull<F>(
+    node: &AlphaP2pNode,
+    repo: &mut LocalRepo,
+    replicas: &[String],
+    current_head: Option<alpha_format::ObjectId>,
+    is_dirty: bool,
+    mut materialize: F,
+) -> Result<AutoPullOutcome, NetError>
+where
+    F: FnMut(&mut LocalRepo, Option<alpha_format::ObjectId>, alpha_format::ObjectId) -> Result<(), NetError>,
+{
+    let mut total_applied = node.absorb_authority_into_repo(repo)?;
+    let p2p_targets: Vec<&String> = replicas
+        .iter()
+        .filter(|u| u.starts_with("alpha-id:") || u.starts_with("alpha-iroh-v1:"))
+        .collect();
+    let mut any_reachable = p2p_targets.is_empty();
+    let mut last_err: Option<NetError> = None;
+
+    for target in p2p_targets {
+        match node.pull_repo_from_ticket(repo, target) {
+            Ok(rep) => {
+                any_reachable = true;
+                total_applied += rep.applied_entries;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    if !any_reachable {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)?;
+    let latest_head = sm
+        .heads()
+        .iter()
+        .max_by_key(|(_, (seq, _))| *seq)
+        .map(|(_, (_, oid))| *oid);
+
+    if total_applied == 0 && latest_head == current_head {
+        return Ok(AutoPullOutcome::UpToDate { head: current_head });
+    }
+    if let Some(new_head) = latest_head {
+        if is_dirty {
+            return Ok(AutoPullOutcome::UpdateAvailable {
+                behind_count: total_applied.max(1),
+                remote_head: new_head,
+            });
+        }
+        materialize(repo, current_head, new_head)?;
+        return Ok(AutoPullOutcome::WorkingTreeUpdated {
+            new_head,
+            snapshots_applied: total_applied.max(1),
+        });
+    }
+    Ok(AutoPullOutcome::UpToDate { head: current_head })
+}
+
 /// Native-only `iroh` QUIC [`SyncTransport`] over `b"alpha/alp1/1"` bi-directional streams.
 pub struct IrohSyncTransport {
     runtime: Arc<Runtime>,
@@ -1211,13 +1360,17 @@ impl IrohSyncTransport {
 
     fn exchange_frame(&mut self, frame: &[u8]) -> Result<Vec<u8>, NetError> {
         self.runtime.block_on(async {
-            let (mut send, mut recv) = self
-                .conn
-                .open_bi()
-                .await
-                .map_err(|_| NetError::TransportFailed)?;
-            write_framed_stream(&mut send, frame).await?;
-            read_framed_stream(&mut recv).await
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                let (mut send, mut recv) = self
+                    .conn
+                    .open_bi()
+                    .await
+                    .map_err(|_| NetError::TransportFailed)?;
+                write_framed_stream(&mut send, frame).await?;
+                read_framed_stream(&mut recv).await
+            })
+            .await
+            .map_err(|_| NetError::TransportFailed)?
         })
     }
 }

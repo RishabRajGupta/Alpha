@@ -15,8 +15,8 @@
         "title": "Alpha",
         "width": 1240,
         "height": 820,
-        "minWidth": 900,
-        "minHeight": 620
+        "minWidth": 960,
+        "minHeight": 640
       }
     ],
     "security": {

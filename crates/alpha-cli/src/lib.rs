@@ -12,7 +12,9 @@ use alpha_collab::{
     EncryptedInboxMessage,
 };
 use alpha_crypto::{
-    blake3_hash, ed25519_public_key, Argon2idParams, Clock, EpochKeys, Rng, SecretKey, SUITE_ID_V1,
+    blake3_hash, ed25519_public_key, format_node_id, identity_from_seed,
+    identity_seed_from_mnemonic, identity_to_mnemonic, Argon2idParams, Clock, EpochKeys, Rng,
+    SecretKey, SUITE_ID_V1,
 };
 use alpha_format::{
     decode_canonical, encode_canonical, Approval, CborValue, CheckResult, CheckStatus, NodeCert,
@@ -30,8 +32,8 @@ use alpha_refs::{
     RefLogStateMachine, RefMeta, RefStore,
 };
 use alpha_store::{
-    DurabilityState, LocalRepo, StoreError, EXIT_CODE_SINGLE_COPY_AMBER, REPO_DIR_NAME,
-    SINGLE_COPY_AMBER_LABEL,
+    DurabilityState, KeychainIdentityStore, LocalRepo, ProjectIndexEntry, ProjectIndexStore,
+    StoreError, EXIT_CODE_SINGLE_COPY_AMBER, REPO_DIR_NAME, SINGLE_COPY_AMBER_LABEL,
 };
 use alpha_vcs::{
     build_tree_from_workspace, checkout_snapshot, collect_reachable_set, create_snapshot,
@@ -64,6 +66,8 @@ pub struct CliEnv {
     pub clock: Box<dyn Clock>,
     pub rng: Box<dyn Rng>,
     pub passphrase_reader: PassphraseReader,
+    pub identity_store: Option<KeychainIdentityStore>,
+    pub project_index_store: Option<ProjectIndexStore>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
@@ -82,9 +86,23 @@ impl CliEnv {
             clock,
             rng,
             passphrase_reader,
+            identity_store: None,
+            project_index_store: None,
             stdout: Vec::new(),
             stderr: Vec::new(),
         }
+    }
+
+    fn identity_store(&self) -> KeychainIdentityStore {
+        self.identity_store
+            .clone()
+            .unwrap_or_else(KeychainIdentityStore::default_store)
+    }
+
+    fn project_index_store(&self) -> ProjectIndexStore {
+        self.project_index_store
+            .clone()
+            .unwrap_or_else(ProjectIndexStore::default_store)
     }
 
     #[must_use]
@@ -202,7 +220,9 @@ where
                inbox      Inspect or open encrypted inbox contributions\n  \
                grant      Issue, verify, or fetch signed guest grants\n  \
                cr         Create, approve, check, or merge-check change requests\n  \
-               audit      Verify hash-chained Ed25519 audit log",
+               audit      Verify hash-chained Ed25519 audit log\n  \
+               identity   Manage persistent Ed25519 identity & 24-word BIP-39 phrase\n  \
+               projects   List or verify signed local project index entries",
         );
         return EXIT_OK;
     }
@@ -228,6 +248,8 @@ where
         "contribute" => cmd_contribute(rest, env),
         "grant" => cmd_grant(rest, env),
         "audit" => cmd_audit(rest, env),
+        "identity" => cmd_identity(rest, env),
+        "projects" => cmd_projects(rest, env),
         _ => Err(CliFailure::Usage("usage: unknown alpha command")),
     };
 
@@ -308,6 +330,11 @@ fn read_head(repo: &LocalRepo) -> Result<HeadTarget, CliFailure> {
 }
 
 fn open_repo(env: &mut CliEnv) -> Result<LocalRepo, CliFailure> {
+    let store = env.identity_store();
+    if LocalRepo::is_identity_wrapped(&env.cwd) {
+        let mut rng = DynRng(&mut *env.rng);
+        return Ok(LocalRepo::open_with_keychain(&env.cwd, &mut rng, &store)?);
+    }
     let mut pw = env.read_passphrase("Passphrase: ")?;
     let mut rng = DynRng(&mut *env.rng);
     let res = LocalRepo::open(&env.cwd, &mut rng, &pw);
@@ -453,14 +480,16 @@ fn append_reflog_update(
 fn cmd_init(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     let mut r_min_explicit: Option<u8> = None;
     let mut accept_single_flag = false;
+    let mut use_passphrase = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--accept-single-copy" => accept_single_flag = true,
+            "--passphrase" => use_passphrase = true,
             "--r-min" => {
                 i += 1;
                 let val = args.get(i).ok_or(CliFailure::Usage(
-                    "usage: alpha init [--r-min <N>] [--accept-single-copy]",
+                    "usage: alpha init [--r-min <N>] [--accept-single-copy] [--passphrase]",
                 ))?;
                 r_min_explicit = Some(
                     val.parse::<u8>()
@@ -469,7 +498,7 @@ fn cmd_init(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             }
             _ => {
                 return Err(CliFailure::Usage(
-                    "usage: alpha init [--r-min <N>] [--accept-single-copy]",
+                    "usage: alpha init [--r-min <N>] [--accept-single-copy] [--passphrase]",
                 ))
             }
         }
@@ -481,12 +510,24 @@ fn cmd_init(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         None => (1, true),
     };
 
-    let mut pw = env.read_passphrase("New repository passphrase: ")?;
+    let identity_seed = if !use_passphrase {
+        env.identity_store()
+            .load_seed()
+            .map_err(|e| CliFailure::Msg(e.to_string()))?
+    } else {
+        None
+    };
+
     let argon_params = env.argon_params;
     let now_ms = env.clock.now_ms();
     let cwd = env.cwd.clone();
 
-    let mut repo = {
+    let mut repo = if let Some(seed) = identity_seed {
+        let recipient = identity_from_seed(seed.expose_secret());
+        let mut rng = DynRng(&mut *env.rng);
+        LocalRepo::init_with_identity(&cwd, &mut rng, &recipient, r_min, accept_single)?
+    } else {
+        let mut pw = env.read_passphrase("New repository passphrase: ")?;
         let mut rng = DynRng(&mut *env.rng);
         let res = LocalRepo::init(&cwd, &mut rng, &pw, argon_params, r_min, accept_single);
         pw.zeroize();
@@ -508,6 +549,26 @@ fn cmd_init(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         )?
     };
     write_head(&repo, HeadTarget::Ref(meta.ref_id))?;
+
+    if let Ok(Some(seed)) = env.identity_store().load_seed() {
+        let id = identity_from_seed(seed.expose_secret());
+        let name = cwd
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "alpha-repo".to_string());
+        let entry = ProjectIndexEntry {
+            project_id,
+            name,
+            local_path: cwd.to_string_lossy().into_owned(),
+            role: "owner".to_string(),
+            peer_node_ids: Vec::new(),
+            branches: vec!["main".to_string()],
+            updated_at: now_ms,
+            signer_node_id: [0u8; 32],
+            signature: [0u8; 64],
+        };
+        let _ = env.project_index_store().upsert_signed(&id, entry);
+    }
 
     env.out_line("Initialized empty Alpha repository.");
     if repo.durability().state() == DurabilityState::SingleCopyAmber {
@@ -867,7 +928,17 @@ fn materialize_snapshot_to_worktree(
                 for old_path in old_flat.keys() {
                     if !checked.contains_key(old_path) {
                         let p = worktree.join(old_path);
-                        let _ = fs::remove_file(p);
+                        let _ = fs::remove_file(&p);
+                        let mut dir = p.parent();
+                        while let Some(d) = dir {
+                            if d == worktree || d.file_name().is_some_and(|n| n == REPO_DIR_NAME) {
+                                break;
+                            }
+                            if fs::remove_dir(d).is_err() {
+                                break;
+                            }
+                            dir = d.parent();
+                        }
                     }
                 }
             }
@@ -944,6 +1015,45 @@ fn cmd_checkout(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         let oid = ObjectId::from(raw_oid);
         let _ = load_verified_snapshot(&repo, &oid)?;
         (HeadTarget::Detached(oid), oid)
+    } else if target_arg.len() >= 4 && target_arg.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let prefix = target_arg.to_ascii_lowercase();
+        let mut matches = Vec::new();
+        if let Ok(shards) = fs::read_dir(repo.alpha_dir().join("objects")) {
+            for shard in shards.flatten() {
+                if let Ok(files) = fs::read_dir(shard.path()) {
+                    for ent in files.flatten() {
+                        if let Some(full_hex) = ent
+                            .file_name()
+                            .to_str()
+                            .and_then(|n| n.strip_suffix(".enc"))
+                        {
+                            if full_hex.starts_with(&prefix) {
+                                if let Some(raw) = hex_decode_fixed::<32>(full_hex) {
+                                    let oid = ObjectId::from(raw);
+                                    if load_verified_snapshot(&repo, &oid).is_ok() {
+                                        matches.push(oid);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match matches.len() {
+            0 => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-REFS-001: target ref or snapshot not found".into(),
+                ));
+            }
+            1 => (HeadTarget::Detached(matches[0]), matches[0]),
+            _ => {
+                return Err(CliFailure::Msg(format!(
+                    "ALPHA-E-REFS-001: ambiguous snapshot prefix '{target_arg}' ({} matches)",
+                    matches.len()
+                )));
+            }
+        }
     } else {
         return Err(CliFailure::Msg(
             "ALPHA-E-REFS-001: target ref or snapshot not found".into(),
@@ -2950,4 +3060,287 @@ fn cmd_audit(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     };
     env.out_line(&format!("Verified {count} audit record(s)."));
     Ok(EXIT_OK)
+}
+
+fn cmd_identity(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(CliFailure::Usage(
+            "usage: alpha identity <init|list|switch|show|export|import>",
+        ));
+    };
+    let store = env.identity_store();
+    let now_ms = env.clock.now_ms();
+    match sub.as_str() {
+        "init" => {
+            let mut force = false;
+            let mut label: Option<String> = None;
+            let mut i = 0usize;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--force" => force = true,
+                    "--label" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or(CliFailure::Usage(
+                            "usage: alpha identity init [--label <name>] [--force]",
+                        ))?;
+                        label = Some(val.clone());
+                    }
+                    _ => {
+                        return Err(CliFailure::Usage(
+                            "usage: alpha identity init [--label <name>] [--force]",
+                        ))
+                    }
+                }
+                i += 1;
+            }
+            if label.is_none() && store.has_seed() && !force {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-CRYPTO-002: identity already exists; pass --label <name> or --force".into(),
+                ));
+            }
+            let lbl = label.unwrap_or_else(|| "default".to_string());
+            let (rec, keys, mnemonic) = store
+                .create_identity_with_label(&mut *env.rng, &lbl, now_ms, None)
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            env.out_line(&format!("Label: {}", rec.label));
+            env.out_line(&format!("NodeId: {}", format_node_id(&keys.signing_public)));
+            env.out_line(&format!("Backend: {}", rec.backend));
+            env.out_line(&format!("Recovery phrase (24 words): {mnemonic}"));
+            env.out_line(
+                "WARNING: Write down these 24 words offline. They are the only way to recover your identity.",
+            );
+            Ok(EXIT_OK)
+        }
+        "list" => {
+            if !rest.is_empty() {
+                return Err(CliFailure::Usage("usage: alpha identity list"));
+            }
+            let (active_id, list) = store
+                .list_identities()
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            if list.is_empty() {
+                env.out_line("No identities configured. Run 'alpha identity init'.");
+            } else {
+                for r in list {
+                    let marker = if Some(r.id.as_str()) == active_id.as_deref() {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    env.out_line(&format!(
+                        "{marker} {}  {}  [{}]",
+                        r.label, r.node_id, r.backend
+                    ));
+                }
+            }
+            Ok(EXIT_OK)
+        }
+        "switch" => {
+            let [target] = rest else {
+                return Err(CliFailure::Usage(
+                    "usage: alpha identity switch <label|node_id_prefix>",
+                ));
+            };
+            let rec = store
+                .switch_identity(target)
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            env.out_line(&format!("Switched to {} ({})", rec.label, rec.node_id));
+            Ok(EXIT_OK)
+        }
+        "show" => {
+            if !rest.is_empty() {
+                return Err(CliFailure::Usage("usage: alpha identity show"));
+            }
+            let seed = store
+                .load_seed()
+                .map_err(|e| CliFailure::Msg(e.to_string()))?
+                .ok_or_else(|| {
+                    CliFailure::Msg(
+                        "ALPHA-E-CRYPTO-002: no identity found; run 'alpha identity init' or 'alpha identity import'".into(),
+                    )
+                })?;
+            let keys = identity_from_seed(seed.expose_secret());
+            env.out_line(&format!("NodeId: {}", format_node_id(&keys.signing_public)));
+            Ok(EXIT_OK)
+        }
+        "export" => {
+            let mut confirmed = false;
+            let mut format = "mnemonic";
+            let mut i = 0usize;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--confirm-show-secret" => confirmed = true,
+                    "--format" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or(CliFailure::Usage(
+                            "usage: alpha identity export [--format mnemonic|hex] [--confirm-show-secret]",
+                        ))?;
+                        format = match val.as_str() {
+                            "mnemonic" => "mnemonic",
+                            "hex" => "hex",
+                            _ => {
+                                return Err(CliFailure::Usage(
+                                    "usage: --format must be 'mnemonic' or 'hex'",
+                                ))
+                            }
+                        };
+                    }
+                    _ => {
+                        return Err(CliFailure::Usage(
+                            "usage: alpha identity export [--format mnemonic|hex] [--confirm-show-secret]",
+                        ))
+                    }
+                }
+                i += 1;
+            }
+            if !confirmed {
+                let ans = env.read_passphrase("Type YES to reveal your private identity: ")?;
+                let ans_str = String::from_utf8_lossy(&ans);
+                if !ans_str.trim().eq_ignore_ascii_case("yes") {
+                    return Err(CliFailure::Msg(
+                        "ALPHA-E-CRYPTO-002: export cancelled (confirmation not given)".into(),
+                    ));
+                }
+            }
+            let seed = store
+                .load_seed()
+                .map_err(|e| CliFailure::Msg(e.to_string()))?
+                .ok_or_else(|| {
+                    CliFailure::Msg(
+                        "ALPHA-E-CRYPTO-002: no identity found; run 'alpha identity init' or 'alpha identity import'".into(),
+                    )
+                })?;
+            if format == "hex" {
+                env.out_line(&hex_encode(seed.expose_secret()));
+            } else {
+                let mnemonic = identity_to_mnemonic(seed.expose_secret());
+                env.out_line(&mnemonic);
+            }
+            Ok(EXIT_OK)
+        }
+        "import" => {
+            let mut label: Option<String> = None;
+            let mut words: Vec<String> = Vec::new();
+            let mut i = 0usize;
+            while i < rest.len() {
+                if rest[i] == "--label" {
+                    i += 1;
+                    let val = rest.get(i).ok_or(CliFailure::Usage(
+                        "usage: alpha identity import [--label <name>] <24 words | 64-char hex>",
+                    ))?;
+                    label = Some(val.clone());
+                } else {
+                    words.push(rest[i].clone());
+                }
+                i += 1;
+            }
+            if words.is_empty() {
+                return Err(CliFailure::Usage(
+                    "usage: alpha identity import [--label <name>] <24 words | 64-char hex>",
+                ));
+            }
+            let raw_input = words.join(" ");
+            let trimmed = raw_input.trim();
+            let seed = if words.len() == 1 && trimmed.len() == 64 {
+                let bytes = hex_decode_fixed::<32>(trimmed).ok_or_else(|| {
+                    CliFailure::Msg("ALPHA-E-CRYPTO-002: invalid 64-char hex seed".into())
+                })?;
+                SecretKey::from_bytes(bytes)
+            } else {
+                identity_seed_from_mnemonic(trimmed)
+                    .map_err(|e| CliFailure::Msg(e.to_string()))?
+            };
+            let lbl = label.unwrap_or_else(|| "imported".to_string());
+            let (_rec, keys) = store
+                .import_identity_with_label(seed.expose_secret(), &lbl, now_ms, None)
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            env.out_line(&format!(
+                "Restored NodeId: {}",
+                format_node_id(&keys.signing_public)
+            ));
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha identity <init|list|switch|show|export|import>",
+        )),
+    }
+}
+
+fn cmd_projects(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(CliFailure::Usage(
+            "usage: alpha projects <list|verify|prune|remove>",
+        ));
+    };
+    let idx_store = env.project_index_store();
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(CliFailure::Usage("usage: alpha projects list"));
+            }
+            let expected_node = env
+                .identity_store()
+                .load_seed()
+                .ok()
+                .flatten()
+                .map(|s| identity_from_seed(s.expose_secret()).signing_public);
+            let entries = idx_store
+                .load_verified(expected_node.as_ref())
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            if entries.is_empty() {
+                env.out_line("No registered projects.");
+            } else {
+                for e in entries {
+                    env.out_line(&format!(
+                        "{}  id={}  role={}  path={}  branches=[{}]",
+                        e.name,
+                        hex_encode(&e.project_id),
+                        e.role,
+                        e.local_path,
+                        e.branches.join(", ")
+                    ));
+                }
+            }
+            Ok(EXIT_OK)
+        }
+        "verify" => {
+            if !rest.is_empty() {
+                return Err(CliFailure::Usage("usage: alpha projects verify"));
+            }
+            let entries = idx_store
+                .load_verified(None)
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            env.out_line(&format!("Verified {} project index entries.", entries.len()));
+            Ok(EXIT_OK)
+        }
+        "prune" => {
+            if !rest.is_empty() {
+                return Err(CliFailure::Usage("usage: alpha projects prune"));
+            }
+            let removed = idx_store
+                .prune()
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            env.out_line(&format!("Pruned {removed} missing project(s)."));
+            Ok(EXIT_OK)
+        }
+        "remove" => {
+            let [target] = rest else {
+                return Err(CliFailure::Usage("usage: alpha projects remove <id|path>"));
+            };
+            let removed = idx_store
+                .remove(target)
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            if removed {
+                env.out_line(&format!("Removed project matching '{target}'."));
+                Ok(EXIT_OK)
+            } else {
+                Err(CliFailure::Msg(format!(
+                    "ALPHA-E-STORE-005: no project matching '{target}'"
+                )))
+            }
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha projects <list|verify|prune|remove>",
+        )),
+    }
 }
