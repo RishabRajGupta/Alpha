@@ -165,7 +165,7 @@ pub(crate) fn seal_manifest_ptr<R: Rng>(
     Ok(out)
 }
 
-fn open_manifest_ptr(epoch_keys: &EpochKeys, bytes: &[u8]) -> Result<Vec<ChunkRef>, NetError> {
+pub(crate) fn open_manifest_ptr(epoch_keys: &EpochKeys, bytes: &[u8]) -> Result<Vec<ChunkRef>, NetError> {
     if bytes.len() < XCHACHA_NONCE_LEN {
         return Err(NetError::Format(FormatError::InvalidFieldValue));
     }

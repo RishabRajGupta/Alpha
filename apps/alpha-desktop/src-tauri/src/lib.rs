@@ -20,7 +20,10 @@ use alpha_format::{
     PrincipalKeys, Rank, RefClass, RefLogEntry, RefUpdate, SignedObject,
 };
 use alpha_gov::{evaluate_cr_quorum, AuditChain, BranchPolicy};
-use alpha_net::p2p::{decode_peer_target, encode_node_id, sanitize_replica_input, AlphaP2pNode};
+use alpha_net::p2p::{
+    decode_peer_target, encode_node_id, prepare_snapshot_manifest, sanitize_replica_input,
+    AlphaP2pNode,
+};
 use alpha_net::{
     http_fetch_health, http_fetch_share, http_register_share, parse_remote_health,
     pull_from_network, push_snapshot_to_network, reconcile_heads, HttpSyncTransport,
@@ -972,8 +975,26 @@ fn require_session(vault: &mut SessionVault) -> Result<&mut UnlockedSession, Api
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-STORE-006: vault is locked"))
 }
 
+fn absorb_pending_incoming(s: &mut UnlockedSession) -> Result<usize, ApiError> {
+    let has_pending = s.p2p_node.as_ref().is_some_and(|n| n.has_pending_incoming());
+    if !has_pending {
+        return Ok(0);
+    }
+    let applied = if let Some(ref node) = s.p2p_node {
+        node.absorb_authority_into_repo(&mut s.repo)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?
+    } else {
+        0
+    };
+    if applied > 0 {
+        materialize_head_after_pull(&mut s.repo, &s.repo_path)?;
+    }
+    Ok(applied)
+}
+
 pub fn repo_status_inner(vault: &mut SessionVault) -> Result<RepoStatusDto, ApiError> {
     let s = require_session(vault)?;
+    absorb_pending_incoming(s)?;
     build_status_dto(s)
 }
 
@@ -1029,6 +1050,9 @@ pub fn repo_snapshot_inner(
     )
     .map_err(|e| ApiError::from_msg(e.to_string()))?;
 
+    let (manifest_chunk_ids, manifest_ptr_ct) = prepare_snapshot_manifest(&mut s.repo, &ek, snap_id)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+
     let next_seq = sm.last_seq() + 1;
     let entry = RefLogEntry {
         project_id: *s.repo.project_id(),
@@ -1043,8 +1067,8 @@ pub fn repo_snapshot_inner(
         policy_version: 1,
         approvals: Vec::new(),
         timestamp: now_ms,
-        manifest_chunk_ids: Vec::new(),
-        manifest_ptr_ct: Vec::new(),
+        manifest_chunk_ids,
+        manifest_ptr_ct,
         replica_receipts_digest: [0u8; 32],
         epoch: 0,
         ancestry_attestation: None,
@@ -1085,6 +1109,7 @@ pub fn repo_snapshot_inner(
 
 pub fn repo_log_inner(vault: &mut SessionVault, limit: usize) -> Result<Vec<SnapshotDto>, ApiError> {
     let s = require_session(vault)?;
+    absorb_pending_incoming(s)?;
     let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let head = match read_head(&s.repo)? {
@@ -1378,6 +1403,10 @@ pub fn repo_merge_inner(
     )
     .map_err(|e| ApiError::from_msg(e.to_string()))?;
 
+    let (manifest_chunk_ids, manifest_ptr_ct) =
+        prepare_snapshot_manifest(&mut s.repo, &ek, merge_snap)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+
     let next_seq = sm.last_seq() + 1;
     let entry = RefLogEntry {
         project_id: *s.repo.project_id(),
@@ -1392,8 +1421,8 @@ pub fn repo_merge_inner(
         policy_version: 1,
         approvals: Vec::new(),
         timestamp: now_ms,
-        manifest_chunk_ids: Vec::new(),
-        manifest_ptr_ct: Vec::new(),
+        manifest_chunk_ids,
+        manifest_ptr_ct,
         replica_receipts_digest: [0u8; 32],
         epoch: 0,
         ancestry_attestation: None,
@@ -1583,13 +1612,18 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
             .push_repo_to_ticket(&s.repo, &ticket, branch_ref_id, meta.ref_class, snap_id)
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
         let dur = durability_dto(&s.repo);
+        let up_to_date = report.uploaded_chunks == 0 && report.receipts_verified == 0;
         return Ok(SyncResultDto {
             action: "push".to_string(),
             seq: report.seq,
-            applied_entries: 1,
+            applied_entries: if up_to_date { 0 } else { 1 },
             uploaded_chunks: report.uploaded_chunks,
             durability: dur,
-            summary: format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks),
+            summary: if up_to_date {
+                format!("Already up to date (seq={}, P2P iroh)", report.seq)
+            } else {
+                format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks)
+            },
         });
     }
     let http_urls: Vec<String> = remote_urls
@@ -1748,6 +1782,7 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         .find(|u| u.starts_with("alpha-iroh-v1:") || u.starts_with("alpha-id:"))
         .cloned()
     {
+        let absorbed = absorb_pending_incoming(s)?;
         let node = s
             .p2p_node
             .as_ref()
@@ -1755,7 +1790,8 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         let report = node
             .pull_repo_from_ticket(&mut s.repo, &ticket)
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        if report.applied_entries == 0 && sm.last_seq() == 0 {
+        let total_applied = absorbed + report.applied_entries;
+        if total_applied == 0 && sm.last_seq() == 0 {
             return Err(ApiError::from_msg(
                 "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
             ));
@@ -1765,10 +1801,10 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         return Ok(SyncResultDto {
             action: "pull".to_string(),
             seq: report.last_seq,
-            applied_entries: report.applied_entries,
+            applied_entries: total_applied,
             uploaded_chunks: 0,
             durability: dur,
-            summary: format!("Pulled {} entries (P2P iroh, seq={})", report.applied_entries, report.last_seq),
+            summary: format!("Pulled {} entries (P2P iroh, seq={})", total_applied, report.last_seq),
         });
     }
     let http_urls: Vec<String> = remote_urls
@@ -2579,13 +2615,18 @@ pub fn push_to_p2p_peer_inner(
     let report = node
         .push_repo_to_ticket(&s.repo, &clean_ticket, branch_ref_id, meta.ref_class, snap_id)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let up_to_date = report.uploaded_chunks == 0 && report.receipts_verified == 0;
     Ok(SyncResultDto {
         action: "push".to_string(),
         seq: report.seq,
-        applied_entries: 1,
+        applied_entries: if up_to_date { 0 } else { 1 },
         uploaded_chunks: report.uploaded_chunks,
         durability: durability_dto(&s.repo),
-        summary: format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks),
+        summary: if up_to_date {
+            format!("Already up to date (seq={}, P2P iroh)", report.seq)
+        } else {
+            format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks)
+        },
     })
 }
 
@@ -2595,6 +2636,7 @@ pub fn pull_from_p2p_peer_inner(
 ) -> Result<SyncResultDto, ApiError> {
     let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let s = require_session(vault)?;
+    let absorbed = absorb_pending_incoming(s)?;
     let before_sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let node = s
@@ -2604,7 +2646,8 @@ pub fn pull_from_p2p_peer_inner(
     let report = node
         .pull_repo_from_ticket(&mut s.repo, &clean_ticket)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    if report.applied_entries == 0 && before_sm.last_seq() == 0 {
+    let total_applied = absorbed + report.applied_entries;
+    if total_applied == 0 && before_sm.last_seq() == 0 {
         return Err(ApiError::from_msg(
             "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
         ));
@@ -2613,19 +2656,34 @@ pub fn pull_from_p2p_peer_inner(
     Ok(SyncResultDto {
         action: "pull".to_string(),
         seq: report.last_seq,
-        applied_entries: report.applied_entries,
+        applied_entries: total_applied,
         uploaded_chunks: 0,
         durability: durability_dto(&s.repo),
-        summary: format!("Pulled {} entries (P2P iroh, seq={})", report.applied_entries, report.last_seq),
+        summary: format!("Pulled {} entries (P2P iroh, seq={})", total_applied, report.last_seq),
     })
 }
 
 fn materialize_head_after_pull(repo: &mut LocalRepo, repo_path: &Path) -> Result<(), ApiError> {
     let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let latest_pulled = sm
+        .heads()
+        .iter()
+        .max_by_key(|(_, (seq, _))| *seq)
+        .map(|(&rid, &(seq, oid))| (rid, seq, oid));
     let target_oid = match read_head(repo) {
-        Ok(HeadTarget::Ref(id)) => match sm.head(&id).map(|(_, oid)| oid) {
-            Some(oid) => Some(oid),
+        Ok(HeadTarget::Ref(id)) => match sm.head(&id) {
+            Some((cur_seq, oid)) => {
+                if let Some((latest_rid, latest_seq, latest_oid)) = latest_pulled {
+                    if latest_rid != id && latest_seq > cur_seq {
+                        adopt_pulled_ref(repo, latest_rid, latest_oid)?
+                    } else {
+                        Some(oid)
+                    }
+                } else {
+                    Some(oid)
+                }
+            }
             None => adopt_pulled_head(repo, &sm)?,
         },
         Ok(HeadTarget::Detached(oid)) => Some(oid),
@@ -2638,27 +2696,35 @@ fn materialize_head_after_pull(repo: &mut LocalRepo, repo_path: &Path) -> Result
 }
 
 fn adopt_pulled_head(repo: &mut LocalRepo, sm: &RefLogStateMachine) -> Result<Option<ObjectId>, ApiError> {
-    if let Some((&ref_id, &(_, oid))) = sm.heads().iter().next() {
-        if repo.get_ref_meta_ciphertext(&ref_id).is_err() {
-            let ek = repo
-                .active_epoch_keys()
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let meta = RefMeta {
-                ref_id,
-                name: "main".to_string(),
-                ref_class: RefClass::Main,
-                created_at_ms: OsClock.now_ms(),
-            };
-            let ct = seal_ref_meta(&mut OsRng, &ek.metadata_key, repo.project_id(), &meta)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            repo.put_ref_meta_ciphertext(ref_id, &ct)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        }
-        write_head_ref(repo, &ref_id)?;
-        Ok(Some(oid))
+    if let Some((&ref_id, &(_, oid))) = sm.heads().iter().max_by_key(|(_, (seq, _))| *seq) {
+        adopt_pulled_ref(repo, ref_id, oid)
     } else {
         Ok(None)
     }
+}
+
+fn adopt_pulled_ref(
+    repo: &mut LocalRepo,
+    ref_id: RefId,
+    oid: ObjectId,
+) -> Result<Option<ObjectId>, ApiError> {
+    if repo.get_ref_meta_ciphertext(&ref_id).is_err() {
+        let ek = repo
+            .active_epoch_keys()
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let meta = RefMeta {
+            ref_id,
+            name: "main".to_string(),
+            ref_class: RefClass::Main,
+            created_at_ms: OsClock.now_ms(),
+        };
+        let ct = seal_ref_meta(&mut OsRng, &ek.metadata_key, repo.project_id(), &meta)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        repo.put_ref_meta_ciphertext(ref_id, &ct)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    }
+    write_head_ref(repo, &ref_id)?;
+    Ok(Some(oid))
 }
 
 pub fn join_repo_by_ticket_inner(
@@ -3228,5 +3294,95 @@ mod tests {
         let reopened = repo_unlock_inner(&mut bob_vault, &bob_dir.path().to_string_lossy(), "pw")
             .expect("reopen bob");
         assert_eq!(reopened.project_id_hex, alice_st.project_id_hex);
+    }
+
+    #[test]
+    fn bidirectional_p2p_sync_a_to_b_to_a() {
+        let argon = Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let alice_dir = tempfile::tempdir().expect("alice");
+        let alice_id_dir = tempfile::tempdir().expect("alice_id");
+        let mut alice_vault = SessionVault {
+            session: None,
+            argon_params: Some(argon),
+            identity_dir_override: Some(alice_id_dir.path().to_path_buf()),
+        };
+        let _ = create_or_import_identity_inner(&mut alice_vault, None).expect("alice id");
+        let _ = repo_init_inner(
+            &mut alice_vault,
+            &alice_dir.path().to_string_lossy(),
+            "pw",
+            1,
+            true,
+        )
+        .expect("alice init");
+
+        // 1. Peer A commits hello.txt
+        fs::write(alice_dir.path().join("hello.txt"), b"from A\n").expect("write1");
+        let _ = repo_snapshot_inner(&mut alice_vault, "commit 1").expect("snap1");
+        let alice_ticket = get_p2p_ticket_inner(&mut alice_vault)
+            .expect("alice ticket")
+            .ticket;
+
+        // 2. Peer B joins & materializes hello.txt
+        let bob_dir = tempfile::tempdir().expect("bob");
+        let bob_id_dir = tempfile::tempdir().expect("bob_id");
+        let mut bob_vault = SessionVault {
+            session: None,
+            argon_params: Some(argon),
+            identity_dir_override: Some(bob_id_dir.path().to_path_buf()),
+        };
+        let _ = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+        let _ = join_repo_by_ticket_inner(
+            &mut bob_vault,
+            &alice_ticket,
+            &bob_dir.path().to_string_lossy(),
+            "pw",
+        )
+        .expect("bob join");
+        assert_eq!(
+            fs::read(bob_dir.path().join("hello.txt")).expect("bob hello"),
+            b"from A\n"
+        );
+
+        // 3. Clicking Push twice on Peer B with no new commit is idempotent (seq stays 1)
+        let push_noop = push_to_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob noop push");
+        assert_eq!(push_noop.seq, 1);
+        assert_eq!(push_noop.applied_entries, 0);
+        assert_eq!(push_noop.uploaded_chunks, 0);
+
+        // 4. Peer B commits reply.txt & pushes to Peer A (seq=2), then pushes again (stays seq=2)
+        fs::write(bob_dir.path().join("reply.txt"), b"from B\n").expect("write2");
+        let _ = repo_snapshot_inner(&mut bob_vault, "commit 2").expect("snap2");
+        let push_res = push_to_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob push");
+        assert_eq!(push_res.seq, 2);
+        let push_res2 = push_to_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob push 2");
+        assert_eq!(push_res2.seq, 2);
+        assert_eq!(push_res2.applied_entries, 0);
+        let bob_status = repo_status_inner(&mut bob_vault).expect("bob status");
+        let bob_ticket = get_p2p_ticket_inner(&mut bob_vault)
+            .expect("bob ticket")
+            .ticket;
+
+        // 5. Peer A pulls from Peer B (absorbs seq=2, no ALPHA-E-REFS-005), matches Bob's head, & materializes reply.txt
+        let pull_res = pull_from_p2p_peer_inner(&mut alice_vault, &bob_ticket).expect("alice pull");
+        assert_eq!(pull_res.applied_entries, 1);
+        assert_eq!(pull_res.seq, 2);
+        let alice_status = repo_status_inner(&mut alice_vault).expect("alice status");
+        assert_eq!(alice_status.head_hash, bob_status.head_hash);
+        assert_eq!(
+            fs::read(alice_dir.path().join("reply.txt")).expect("alice reply"),
+            b"from B\n"
+        );
+
+        // 6. Peer B pulls back from Peer A with no ALPHA-E-REFS-005 and matching head/seq
+        let bob_pull = pull_from_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob pull");
+        assert_eq!(bob_pull.applied_entries, 0);
+        assert_eq!(bob_pull.seq, 2);
+        let bob_status_after = repo_status_inner(&mut bob_vault).expect("bob status after");
+        assert_eq!(bob_status_after.head_hash, alice_status.head_hash);
     }
 }

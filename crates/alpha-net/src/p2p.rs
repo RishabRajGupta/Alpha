@@ -7,17 +7,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha_authority::AuthorityGroup;
-use alpha_chunker::seal_chunk;
+use alpha_chunker::{open_chunk, seal_chunk};
 use alpha_crypto::{blake3_hash, ed25519_public_key, Clock, Rng, SecretKey, SUITE_ID_V1};
 use alpha_format::{
-    decode_canonical, encode_canonical, CborValue, NodeCert, ObjectSchema, PrincipalKeys, RefClass,
-    RefLogEntry, SequencedRefLogEntry, SignedObject,
+    decode_canonical, encode_canonical, CborValue, FormatError, NodeCert, Object, ObjectSchema,
+    PrincipalKeys, RefClass, RefLogEntry, SequencedRefLogEntry, SignedObject,
 };
-use alpha_node::{NodeChunkStorage, NodeError, StorageNode, NODE_CLASS_STORAGE};
+use alpha_node::{
+    evaluate_chunk_durability, NodeChunkStorage, NodeError, StorageNode, NODE_CLASS_STORAGE,
+};
 use alpha_proto::{SyncEnvelope, SyncMessage, WireErrorCode};
 use alpha_refs::{open_ref_meta, KeyStore, RefId, RefLogStateMachine, RefStore};
 use alpha_store::LocalRepo;
@@ -27,14 +30,48 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey as IrohSecret
 use tokio::runtime::Runtime;
 
 use crate::{
-    pull_from_network, push_snapshot_to_network, seal_manifest_ptr, NetError, PullReport,
-    PushReport, SyncTransport,
+    open_manifest_ptr, pull_from_network, push_snapshot_to_network, seal_manifest_ptr, NetError,
+    PullReport, PushReport, SyncTransport,
 };
 
 pub const ALPHA_ALP1_ALPN: &[u8] = b"alpha/alp1/1";
 const TICKET_PREFIX: &str = "alpha-iroh-v1:";
 const ALPHA_ID_PREFIX: &str = "alpha-id:";
 const MAX_QUIC_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// Builds and seals `Manifest` chunks for `snap_id`, stores them in `repo`, and returns
+/// `(manifest_chunk_ids, manifest_ptr_ct)` so local `RefLogEntry` hashes match P2P authority entries.
+pub fn prepare_snapshot_manifest(
+    repo: &mut LocalRepo,
+    ek: &alpha_crypto::EpochKeys,
+    snap_id: alpha_format::ObjectId,
+) -> Result<(Vec<[u8; 32]>, Vec<u8>), NetError> {
+    let mut mem_objects = InMemoryVcsStore::new();
+    let reach = collect_reachable_set(repo, &[snap_id])?;
+    for oid in &reach.objects {
+        mem_objects.put_object_bytes(*oid, &repo.get_object_bytes(oid)?)?;
+    }
+    let (_manifest_id, manifest) = build_manifest(
+        &mut mem_objects,
+        snap_id,
+        None,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+    )?;
+    let manifest_bytes = manifest.encode_canonical_body()?;
+    const MAX_MANIFEST_PART_LEN: usize = 512 * 1024;
+    let mut manifest_refs = Vec::new();
+    let mut manifest_chunk_ids = Vec::new();
+    for part in manifest_bytes.chunks(MAX_MANIFEST_PART_LEN) {
+        let sealed = seal_chunk(&ek.dedup_secret, &ek.blind_id_key, part, false)?;
+        let cid = sealed.chunk_ref.chunk_id;
+        repo.put_chunk(cid, &sealed.stored)?;
+        manifest_chunk_ids.push(cid);
+        manifest_refs.push(sealed.chunk_ref);
+    }
+    let manifest_ptr_ct = seal_manifest_ptr(&mut OsRng, ek, &manifest_refs)?;
+    Ok((manifest_chunk_ids, manifest_ptr_ct))
+}
 
 #[must_use]
 pub fn encode_node_id(node_id: &[u8; 32]) -> String {
@@ -284,6 +321,7 @@ struct PeerServerState {
     storage_node: StorageNode<DiskChunkStore, WallClock>,
     authority: AuthorityGroup<WallClock>,
     join_epoch0_envelope: Option<Vec<u8>>,
+    pending_incoming: AtomicBool,
 }
 
 fn build_peer_state(
@@ -342,6 +380,7 @@ fn build_peer_state(
             storage_node,
             authority,
             join_epoch0_envelope: None,
+            pending_incoming: AtomicBool::new(false),
         })),
         auth_pk,
         cert,
@@ -426,6 +465,7 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                         if let Some(ref ad) = guard.alpha_dir {
                                             persist_p2p_entry(ad, entry_bytes);
                                         }
+                                        guard.pending_incoming.store(true, Ordering::Release);
                                     }
                                 }
                                 reply
@@ -625,13 +665,17 @@ impl AlphaP2pNode {
 
         let mut req_id = 1u64;
         for (idx, raw) in local_entries.iter().skip(existing_count).enumerate() {
-            let mut entry = if let Ok(seq_entry) = SequencedRefLogEntry::decode_and_verify(raw) {
-                seq_entry.entry.body
+            let original_signed = if let Ok(seq_entry) = SequencedRefLogEntry::decode_and_verify(raw)
+            {
+                seq_entry.entry
             } else {
-                SignedObject::<RefLogEntry>::decode_and_verify(raw)?.body
+                SignedObject::<RefLogEntry>::decode_and_verify(raw)?
             };
+            let expected_seq = (existing_count + idx + 1) as u64;
+            let mut entry = original_signed.body.clone();
+            let already_manifested = !entry.manifest_ptr_ct.is_empty();
 
-            if entry.manifest_ptr_ct.is_empty() {
+            if already_manifested {
                 if let Some(snap_id) = entry.updates.iter().find_map(|u| u.new_target) {
                     let mut mem_objects = InMemoryVcsStore::new();
                     let reach = collect_reachable_set(repo, &[snap_id])?;
@@ -658,40 +702,82 @@ impl AlphaP2pNode {
                         .encode_frame()?;
                         let _ = guard.storage_node.handle_frame(&put);
                     }
-                    let manifest_bytes = manifest.encode_canonical_body()?;
-                    const MAX_MANIFEST_PART_LEN: usize = 512 * 1024;
-                    let mut manifest_refs = Vec::new();
-                    let mut manifest_chunk_ids = Vec::new();
-                    for part in manifest_bytes.chunks(MAX_MANIFEST_PART_LEN) {
-                        let sealed = seal_chunk(
-                            &ek.dedup_secret,
-                            &ek.blind_id_key,
-                            part,
-                            false,
-                        )?;
-                        let cid = sealed.chunk_ref.chunk_id;
+                }
+                for cid in &entry.manifest_chunk_ids {
+                    if let Ok(stored) = repo.get_chunk(cid) {
                         req_id += 1;
                         let put = SyncEnvelope::new(
                             req_id,
                             SyncMessage::PutChunk {
-                                chunk_id: cid,
-                                stored: sealed.stored,
+                                chunk_id: *cid,
+                                stored,
                             },
                         )
                         .encode_frame()?;
                         let _ = guard.storage_node.handle_frame(&put);
-                        manifest_chunk_ids.push(cid);
-                        manifest_refs.push(sealed.chunk_ref);
                     }
-                    entry.manifest_chunk_ids = manifest_chunk_ids;
-                    entry.manifest_ptr_ct = seal_manifest_ptr(&mut OsRng, &ek, &manifest_refs)?;
                 }
+            } else if let Some(snap_id) = entry.updates.iter().find_map(|u| u.new_target) {
+                let mut mem_objects = InMemoryVcsStore::new();
+                let reach = collect_reachable_set(repo, &[snap_id])?;
+                for oid in &reach.objects {
+                    mem_objects.put_object_bytes(*oid, &repo.get_object_bytes(oid)?)?;
+                }
+                let (_manifest_id, manifest) = build_manifest(
+                    &mut mem_objects,
+                    snap_id,
+                    None,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                )?;
+                for cid in &manifest.chunk_ids {
+                    let stored = repo.get_chunk(cid)?;
+                    req_id += 1;
+                    let put = SyncEnvelope::new(
+                        req_id,
+                        SyncMessage::PutChunk {
+                            chunk_id: *cid,
+                            stored,
+                        },
+                    )
+                    .encode_frame()?;
+                    let _ = guard.storage_node.handle_frame(&put);
+                }
+                let manifest_bytes = manifest.encode_canonical_body()?;
+                const MAX_MANIFEST_PART_LEN: usize = 512 * 1024;
+                let mut manifest_refs = Vec::new();
+                let mut manifest_chunk_ids = Vec::new();
+                for part in manifest_bytes.chunks(MAX_MANIFEST_PART_LEN) {
+                    let sealed = seal_chunk(&ek.dedup_secret, &ek.blind_id_key, part, false)?;
+                    let cid = sealed.chunk_ref.chunk_id;
+                    req_id += 1;
+                    let put = SyncEnvelope::new(
+                        req_id,
+                        SyncMessage::PutChunk {
+                            chunk_id: cid,
+                            stored: sealed.stored,
+                        },
+                    )
+                    .encode_frame()?;
+                    let _ = guard.storage_node.handle_frame(&put);
+                    manifest_chunk_ids.push(cid);
+                    manifest_refs.push(sealed.chunk_ref);
+                }
+                entry.manifest_chunk_ids = manifest_chunk_ids;
+                entry.manifest_ptr_ct = seal_manifest_ptr(&mut OsRng, &ek, &manifest_refs)?;
             }
 
-            entry.seq = (existing_count + idx + 1) as u64;
-            entry.prev_hash = prev_hash;
-            entry.timestamp = WallClock.now_ms();
-            let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)?;
+            let signed = if already_manifested
+                && entry.seq == expected_seq
+                && entry.prev_hash == prev_hash
+            {
+                original_signed
+            } else {
+                entry.seq = expected_seq;
+                entry.prev_hash = prev_hash;
+                entry.timestamp = WallClock.now_ms();
+                SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)?
+            };
             let entry_bytes = signed.encode()?;
             if guard.authority.propose_ref_update(&entry_bytes).is_ok() {
                 if let Some(ref ad) = guard.alpha_dir {
@@ -730,6 +816,145 @@ impl AlphaP2pNode {
         let now_ms = WallClock.now_ms();
         let project_id = *repo.project_id();
         let mut remote_sm = RefLogStateMachine::new(project_id);
+        let get_req = SyncEnvelope::new(
+            1,
+            SyncMessage::GetRefLog {
+                project_id,
+                since_seq: 0,
+            },
+        )
+        .encode_frame()?;
+        let get_resp_bytes = transport.send_to_authority(&get_req)?;
+        let get_resp = SyncEnvelope::decode_frame(&get_resp_bytes)?;
+        if let SyncMessage::RefLogEntries { entries } = get_resp.message {
+            for raw_seq in entries {
+                let sequenced = SequencedRefLogEntry::decode_and_verify(&raw_seq)?;
+                remote_sm.apply_sequenced_entry(&sequenced, now_ms, &[decoded.auth_pk], 1)?;
+            }
+        }
+        let old_target = remote_sm.head(&branch_ref_id).map(|(_, oid)| oid);
+        if old_target == Some(new_snapshot_id) {
+            return Ok(PushReport {
+                seq: remote_sm.last_seq(),
+                uploaded_chunks: 0,
+                receipts_verified: 0,
+                durability: evaluate_chunk_durability(1, true, 1),
+            });
+        }
+
+        // Fast-path: if local repo already has chained, manifested RefLogEntries after
+        // `remote_sm.last_seq()`, push those exact SignedObject<RefLogEntry> bytes so both
+        // peers keep identical `body_hash` chains with zero divergence.
+        let local_entries = repo.list_reflog_bytes()?;
+        let start_idx = remote_sm.last_seq() as usize;
+        if local_entries.len() > start_idx {
+            let mut expected_prev = *remote_sm.last_body_hash();
+            let mut expected_seq = remote_sm.last_seq() + 1;
+            let mut chain_ok = true;
+            let mut to_push: Vec<SignedObject<RefLogEntry>> = Vec::new();
+            for raw in &local_entries[start_idx..] {
+                let signed = if let Ok(seq_e) = SequencedRefLogEntry::decode_and_verify(raw) {
+                    seq_e.entry
+                } else {
+                    SignedObject::<RefLogEntry>::decode_and_verify(raw)?
+                };
+                if signed.body.seq != expected_seq
+                    || signed.body.prev_hash != expected_prev
+                    || signed.body.manifest_ptr_ct.is_empty()
+                {
+                    chain_ok = false;
+                    break;
+                }
+                let canonical_body = encode_canonical(&signed.body.to_cbor_body()?)?;
+                expected_prev = blake3_hash(&canonical_body);
+                expected_seq += 1;
+                to_push.push(signed);
+            }
+            if chain_ok && !to_push.is_empty() {
+                let mut req_id = 1u64;
+                let mut uploaded = 0usize;
+                let mut last_seq = remote_sm.last_seq();
+                for signed in to_push {
+                    if let Some(snap_id) = signed.body.updates.iter().find_map(|u| u.new_target) {
+                        let mut mem_objects = InMemoryVcsStore::new();
+                        let reach = collect_reachable_set(repo, &[snap_id])?;
+                        for oid in &reach.objects {
+                            mem_objects.put_object_bytes(*oid, &repo.get_object_bytes(oid)?)?;
+                        }
+                        let (_mid, manifest) = build_manifest(
+                            &mut mem_objects,
+                            snap_id,
+                            None,
+                            &BTreeSet::new(),
+                            &BTreeSet::new(),
+                        )?;
+                        for cid in manifest.chunk_ids {
+                            let stored = repo.get_chunk(&cid)?;
+                            req_id += 1;
+                            let put = SyncEnvelope::new(
+                                req_id,
+                                SyncMessage::PutChunk {
+                                    chunk_id: cid,
+                                    stored,
+                                },
+                            )
+                            .encode_frame()?;
+                            let _ = transport.send_to_storage(&decoded.node_id, &put)?;
+                            uploaded += 1;
+                        }
+                    }
+                    for cid in &signed.body.manifest_chunk_ids {
+                        let stored = repo.get_chunk(cid)?;
+                        req_id += 1;
+                        let put = SyncEnvelope::new(
+                            req_id,
+                            SyncMessage::PutChunk {
+                                chunk_id: *cid,
+                                stored,
+                            },
+                        )
+                        .encode_frame()?;
+                        let _ = transport.send_to_storage(&decoded.node_id, &put)?;
+                        uploaded += 1;
+                    }
+                    req_id += 1;
+                    let prop = SyncEnvelope::new(
+                        req_id,
+                        SyncMessage::ProposeRefUpdate {
+                            entry_bytes: signed.encode()?,
+                        },
+                    )
+                    .encode_frame()?;
+                    let resp_bytes = transport.send_to_authority(&prop)?;
+                    let resp = SyncEnvelope::decode_frame(&resp_bytes)?;
+                    match resp.message {
+                        SyncMessage::RefUpdateResult {
+                            accepted: true,
+                            seq,
+                            ..
+                        } => {
+                            last_seq = seq;
+                        }
+                        SyncMessage::RefUpdateResult {
+                            accepted: false,
+                            error_code: Some(code),
+                            ..
+                        }
+                        | SyncMessage::Error { code, .. } => {
+                            return Err(NetError::RemoteRejected(code));
+                        }
+                        _ => return Err(NetError::TransportFailed),
+                    }
+                }
+                return Ok(PushReport {
+                    seq: last_seq,
+                    uploaded_chunks: uploaded,
+                    receipts_verified: 1,
+                    durability: evaluate_chunk_durability(1, true, 1),
+                });
+            }
+        }
+
         let mut certs = BTreeMap::new();
         certs.insert(decoded.node_id, decoded.node_cert);
         let mut rng = OsRng;
@@ -742,7 +967,7 @@ impl AlphaP2pNode {
             project_id,
             branch_ref_id,
             branch_class,
-            None,
+            old_target,
             new_snapshot_id,
             &mut remote_sm,
             0,
@@ -754,6 +979,90 @@ impl AlphaP2pNode {
             &[decoded.auth_pk],
             1,
         )
+    }
+
+    /// Returns true if an incoming peer push updated this node's authority since the last absorb.
+    #[must_use]
+    pub fn has_pending_incoming(&self) -> bool {
+        self.state
+            .lock()
+            .map(|g| g.pending_incoming.load(Ordering::Acquire))
+            .unwrap_or(false)
+    }
+
+    /// Absorbs any accepted incoming `ProposeRefUpdate` entries from this node's local
+    /// `p2p_authority` & `p2p_chunks` into `repo` (so Peer A's local `RefLog` reflects Peer B's push).
+    pub fn absorb_authority_into_repo(&self, repo: &mut LocalRepo) -> Result<usize, NetError> {
+        let project_id = *repo.project_id();
+        let ek = repo
+            .active_epoch_keys()
+            .map_err(|_| NetError::TransportFailed)?;
+        let mut local_sm = RefLogStateMachine::replay_signed_store(project_id, repo)?;
+        let mut guard = self.state.lock().map_err(|_| NetError::TransportFailed)?;
+        guard.pending_incoming.store(false, Ordering::Release);
+        let entries = guard
+            .authority
+            .get_reflog_entries(&project_id, local_sm.last_seq(), usize::MAX);
+        let mut applied = 0usize;
+        let mut req_id = 1u64;
+        for raw_seq in entries {
+            let sequenced = SequencedRefLogEntry::decode_and_verify(&raw_seq)?;
+            if sequenced.entry.body.seq <= local_sm.last_seq() {
+                continue;
+            }
+            local_sm.apply_sequenced_entry(&sequenced, WallClock.now_ms(), &[self.auth_pk], 1)?;
+            if !sequenced.entry.body.manifest_ptr_ct.is_empty() {
+                let manifest_refs =
+                    open_manifest_ptr(&ek, &sequenced.entry.body.manifest_ptr_ct)?;
+                let mut manifest_bytes = Vec::new();
+                for cr in &manifest_refs {
+                    req_id += 1;
+                    let get = SyncEnvelope::new(
+                        req_id,
+                        SyncMessage::GetChunks {
+                            chunk_ids: vec![cr.chunk_id],
+                        },
+                    )
+                    .encode_frame()?;
+                    let resp_bytes = guard.storage_node.handle_frame(&get);
+                    let resp = SyncEnvelope::decode_frame(&resp_bytes)?;
+                    let stored = match resp.message {
+                        SyncMessage::Chunk { stored, .. } => stored,
+                        _ => return Err(NetError::TransportFailed),
+                    };
+                    let pt = open_chunk(cr, &stored)?;
+                    manifest_bytes.extend_from_slice(pt.expose_plaintext());
+                }
+                let manifest = match Object::decode_canonical_body(&manifest_bytes)? {
+                    Object::Manifest(m) => m,
+                    _ => return Err(NetError::Format(FormatError::InvalidObjectKind(0))),
+                };
+                for (oid, obj_bytes) in manifest.objects {
+                    repo.put_object_bytes(oid, &obj_bytes)?;
+                }
+                for cid in manifest.chunk_ids {
+                    if !repo.has_chunk(&cid)? {
+                        req_id += 1;
+                        let get = SyncEnvelope::new(
+                            req_id,
+                            SyncMessage::GetChunks {
+                                chunk_ids: vec![cid],
+                            },
+                        )
+                        .encode_frame()?;
+                        let resp_bytes = guard.storage_node.handle_frame(&get);
+                        let resp = SyncEnvelope::decode_frame(&resp_bytes)?;
+                        if let SyncMessage::Chunk { stored, .. } = resp.message {
+                            repo.put_chunk(cid, &stored)?;
+                        }
+                    }
+                }
+                repo.pin_root(manifest.snapshot_id)?;
+            }
+            repo.append_reflog_bytes(sequenced.entry.body.seq, &raw_seq)?;
+            applied += 1;
+        }
+        Ok(applied)
     }
 
     pub fn pull_repo_from_ticket(
