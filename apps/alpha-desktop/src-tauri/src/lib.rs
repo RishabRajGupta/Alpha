@@ -616,7 +616,17 @@ fn materialize_snapshot(
             if !next_entries.contains_key(old_path) {
                 let target = root.join(old_path);
                 if target.exists() {
-                    let _ = fs::remove_file(target);
+                    let _ = fs::remove_file(&target);
+                    let mut dir = target.parent();
+                    while let Some(d) = dir {
+                        if d == root || d.file_name().is_some_and(|n| n == REPO_DIR_NAME) {
+                            break;
+                        }
+                        if fs::remove_dir(d).is_err() {
+                            break;
+                        }
+                        dir = d.parent();
+                    }
                 }
             }
         }
@@ -975,11 +985,20 @@ fn require_session(vault: &mut SessionVault) -> Result<&mut UnlockedSession, Api
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-STORE-006: vault is locked"))
 }
 
+fn current_head_oid(repo: &LocalRepo) -> Option<ObjectId> {
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo).ok()?;
+    match read_head(repo).ok()? {
+        HeadTarget::Ref(id) => sm.head(&id).map(|(_, oid)| oid),
+        HeadTarget::Detached(oid) => Some(oid),
+    }
+}
+
 fn absorb_pending_incoming(s: &mut UnlockedSession) -> Result<usize, ApiError> {
     let has_pending = s.p2p_node.as_ref().is_some_and(|n| n.has_pending_incoming());
     if !has_pending {
         return Ok(0);
     }
+    let prev_head = current_head_oid(&s.repo);
     let applied = if let Some(ref node) = s.p2p_node {
         node.absorb_authority_into_repo(&mut s.repo)
             .map_err(|e| ApiError::from_msg(e.to_string()))?
@@ -987,7 +1006,7 @@ fn absorb_pending_incoming(s: &mut UnlockedSession) -> Result<usize, ApiError> {
         0
     };
     if applied > 0 {
-        materialize_head_after_pull(&mut s.repo, &s.repo_path)?;
+        materialize_head_after_pull(&mut s.repo, &s.repo_path, prev_head)?;
     }
     Ok(applied)
 }
@@ -1783,6 +1802,7 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         .cloned()
     {
         let absorbed = absorb_pending_incoming(s)?;
+        let prev_head = current_head_oid(&s.repo);
         let node = s
             .p2p_node
             .as_ref()
@@ -1796,7 +1816,7 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
                 "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
             ));
         }
-        materialize_head_after_pull(&mut s.repo, &s.repo_path)?;
+        materialize_head_after_pull(&mut s.repo, &s.repo_path, prev_head)?;
         let dur = durability_dto(&s.repo);
         return Ok(SyncResultDto {
             action: "pull".to_string(),
@@ -2637,6 +2657,7 @@ pub fn pull_from_p2p_peer_inner(
     let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let s = require_session(vault)?;
     let absorbed = absorb_pending_incoming(s)?;
+    let prev_head = current_head_oid(&s.repo);
     let before_sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let node = s
@@ -2652,7 +2673,7 @@ pub fn pull_from_p2p_peer_inner(
             "ALPHA-E-NET-006: no matching snapshots found on peer (empty or repo ID mismatch)",
         ));
     }
-    materialize_head_after_pull(&mut s.repo, &s.repo_path)?;
+    materialize_head_after_pull(&mut s.repo, &s.repo_path, prev_head)?;
     Ok(SyncResultDto {
         action: "pull".to_string(),
         seq: report.last_seq,
@@ -2663,7 +2684,11 @@ pub fn pull_from_p2p_peer_inner(
     })
 }
 
-fn materialize_head_after_pull(repo: &mut LocalRepo, repo_path: &Path) -> Result<(), ApiError> {
+fn materialize_head_after_pull(
+    repo: &mut LocalRepo,
+    repo_path: &Path,
+    prev_head: Option<ObjectId>,
+) -> Result<(), ApiError> {
     let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let latest_pulled = sm
@@ -2690,7 +2715,14 @@ fn materialize_head_after_pull(repo: &mut LocalRepo, repo_path: &Path) -> Result
         Err(_) => adopt_pulled_head(repo, &sm)?,
     };
     if let Some(oid) = target_oid {
-        materialize_snapshot(repo, repo_path, None, oid)?;
+        let prev = prev_head
+            .filter(|p| *p != oid)
+            .or_else(|| {
+                load_verified_snapshot(repo, &oid)
+                    .ok()
+                    .and_then(|s| s.body.parents.first().copied())
+            });
+        materialize_snapshot(repo, repo_path, prev, oid)?;
     }
     Ok(())
 }
@@ -3384,5 +3416,29 @@ mod tests {
         assert_eq!(bob_pull.seq, 2);
         let bob_status_after = repo_status_inner(&mut bob_vault).expect("bob status after");
         assert_eq!(bob_status_after.head_hash, alice_status.head_hash);
+
+        // 7. Peer A edits hello.txt, adds docs/notes.md, deletes reply.txt, commits & pushes -> Peer B pulls & deletes reply.txt
+        fs::write(alice_dir.path().join("hello.txt"), b"updated from A\n").expect("update hello");
+        fs::create_dir_all(alice_dir.path().join("docs")).expect("mkdir docs");
+        fs::write(alice_dir.path().join("docs/notes.md"), b"# Notes\n").expect("write notes");
+        fs::remove_file(alice_dir.path().join("reply.txt")).expect("delete reply");
+        let _ = repo_snapshot_inner(&mut alice_vault, "edit + subfolder + delete").expect("snap3");
+        let alice_push = push_to_p2p_peer_inner(&mut alice_vault, &bob_ticket).expect("alice push");
+        assert_eq!(alice_push.seq, 3);
+
+        let bob_pull2 = pull_from_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob pull 2");
+        assert_eq!(bob_pull2.seq, 3);
+        assert_eq!(
+            fs::read(bob_dir.path().join("hello.txt")).expect("bob updated hello"),
+            b"updated from A\n"
+        );
+        assert_eq!(
+            fs::read(bob_dir.path().join("docs/notes.md")).expect("bob notes"),
+            b"# Notes\n"
+        );
+        assert!(
+            !bob_dir.path().join("reply.txt").exists(),
+            "stale deleted file reply.txt must be removed on pull"
+        );
     }
 }
