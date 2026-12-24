@@ -98,6 +98,7 @@ version = "0.0.0"
 dependencies = [
  "alpha-authority",
  "alpha-authority-node",
+ "alpha-chunker",
  "alpha-collab",
  "alpha-crypto",
  "alpha-format",
@@ -106,6 +107,8 @@ dependencies = [
  "alpha-node",
  "alpha-proto",
  "alpha-refs",
+ "alpha-replication",
+ "alpha-scheduler",
  "alpha-store",
  "alpha-vcs",
  "getrandom 0.4.4",
@@ -227,6 +230,9 @@ dependencies = [
  "alpha-node",
  "alpha-proto",
  "alpha-refs",
+ "alpha-replication",
+ "alpha-scheduler",
+ "alpha-sim",
  "alpha-store",
  "alpha-vcs",
  "getrandom 0.4.4",
@@ -278,6 +284,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-replication"
+version = "0.0.0"
+dependencies = [
+ "alpha-chunker",
+ "alpha-crypto",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "alpha-scheduler"
+version = "0.0.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "alpha-server"
 version = "0.0.0"
 dependencies = [
@@ -316,6 +339,8 @@ dependencies = [
  "alpha-crypto",
  "alpha-format",
  "alpha-refs",
+ "alpha-replication",
+ "alpha-scheduler",
  "alpha-vcs",
  "criterion",
  "keyring",

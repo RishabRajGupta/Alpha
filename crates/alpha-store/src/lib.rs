@@ -174,6 +174,16 @@ impl DurabilityState {
         }
     }
 
+    /// Concise F3-5 durability badge (`Protected`, `Single copy`, `At risk, Under-Replicated`).
+    #[must_use]
+    pub const fn f3_badge(&self) -> &'static str {
+        match self {
+            Self::Healthy => "Protected",
+            Self::SingleCopyAmber => "Single copy",
+            Self::UnderReplicatedRed => "At risk, Under-Replicated",
+        }
+    }
+
     /// CLI status exit code (`0` healthy, `9` single-copy amber warning per `ADR-0004`).
     #[must_use]
     pub const fn cli_exit_code(&self) -> i32 {

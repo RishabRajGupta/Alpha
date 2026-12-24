@@ -49,7 +49,9 @@ export function ReplicasSyncView({
 
   const pct = Math.min(100, Math.round((durability.eligibleReplicas / Math.max(1, durability.rMin)) * 100));
   const isHealthy = durability.state === "Healthy";
-  const barColor = isHealthy ? "var(--emerald-text)" : "var(--amber-text)";
+  const isRed = durability.state === "AtRisk";
+  const barColor = isHealthy ? "var(--emerald-text)" : isRed ? "#ef4444" : "var(--amber-text)";
+  const badgeLabel = isHealthy ? "Protected" : isRed ? "At risk, Under-Replicated" : "Single copy";
 
   const submitNode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,7 +170,25 @@ export function ReplicasSyncView({
       <section className="card">
         <div className="card-header">
           <div className="truncate">
-            <h2 className="card-title">Durability & Replication Health (ADR-0004)</h2>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <h2 className="card-title">Durability & Replication Health (ADR-0004)</h2>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: isHealthy
+                    ? "rgba(16,185,129,0.14)"
+                    : isRed
+                    ? "rgba(239,68,68,0.16)"
+                    : "rgba(245,158,11,0.14)",
+                  color: barColor,
+                }}
+              >
+                {badgeLabel}
+              </span>
+            </div>
             <p className="card-subtitle truncate">
               {durability.eligibleReplicas} of {durability.rMin} distinct failure-domain replicas verified
             </p>
@@ -202,6 +222,30 @@ export function ReplicasSyncView({
           </div>
         )}
       </section>
+
+      {!isHealthy && (
+        <div
+          role="alert"
+          style={{
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: `1px solid ${isRed ? "rgba(239,68,68,0.45)" : "rgba(245,158,11,0.45)"}`,
+            background: isRed ? "rgba(239,68,68,0.10)" : "rgba(245,158,11,0.08)",
+            color: barColor,
+            fontSize: 12,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <span>
+            {isRed
+              ? "At risk, Under-Replicated: Main branch updates are refused below r_min. Add a replica below to restore protection."
+              : "Single copy: no redundancy yet. Add a storage replica below to reach Protected durability."}
+          </span>
+        </div>
+      )}
 
       <div className="grid-2">
         <section className="card">

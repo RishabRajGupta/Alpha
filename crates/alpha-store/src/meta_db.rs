@@ -11,9 +11,10 @@ pub const META_DB_FILE: &str = "meta.db";
 const BACKUP_DIR_NAME: &str = "backup-pre-meta-db";
 
 /// Versioned immutable SQL migrations for `.alpha/meta.db` (v1.1 §4.2, ADR-0030).
-pub const MIGRATIONS: &[(u32, &str)] = &[(
-    1,
-    "CREATE TABLE IF NOT EXISTS schema_migrations (
+pub const MIGRATIONS: &[(u32, &str)] = &[
+    (
+        1,
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
        version INTEGER PRIMARY KEY,
        applied_at INTEGER NOT NULL DEFAULT (unixepoch())
      );
@@ -56,7 +57,17 @@ pub const MIGRATIONS: &[(u32, &str)] = &[(
        local_path TEXT NOT NULL,
        updated_at INTEGER NOT NULL DEFAULT 0
      );",
-)];
+    ),
+    (
+        2,
+        "CREATE TABLE IF NOT EXISTS transfer_journal (
+       job_id TEXT NOT NULL,
+       chunk_id BLOB NOT NULL,
+       size INTEGER NOT NULL DEFAULT 0,
+       PRIMARY KEY (job_id, chunk_id)
+     );",
+    ),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpgradeReport {
@@ -222,6 +233,60 @@ impl MetaDb {
             .optional()
             .map_err(|_| StoreError::Io)?;
         Ok(v.as_deref() == Some("1"))
+    }
+
+    /// Record a verified chunk in the resumable transfer journal (`F3-4`).
+    pub fn record_transfer_chunk(
+        &mut self,
+        job_id: &str,
+        chunk_id: &[u8; 32],
+        size: usize,
+    ) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO transfer_journal (job_id, chunk_id, size) VALUES (?1, ?2, ?3)",
+                params![job_id, chunk_id.as_slice(), size as i64],
+            )
+            .map_err(|_| StoreError::Io)?;
+        Ok(())
+    }
+
+    /// Load already-verified chunks for a resumable transfer job (`F3-4`).
+    pub fn verified_transfer_chunks(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<([u8; 32], usize)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT chunk_id, size FROM transfer_journal WHERE job_id = ?1")
+            .map_err(|_| StoreError::Io)?;
+        let rows = stmt
+            .query_map(params![job_id], |r| {
+                let bytes: Vec<u8> = r.get(0)?;
+                let sz: i64 = r.get(1)?;
+                Ok((bytes, sz))
+            })
+            .map_err(|_| StoreError::Io)?;
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            if row.0.len() == 32 {
+                let mut cid = [0u8; 32];
+                cid.copy_from_slice(&row.0);
+                out.push((cid, row.1.max(0) as usize));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Clear a completed transfer job from the journal (`F3-4`).
+    pub fn clear_transfer_job(&mut self, job_id: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "DELETE FROM transfer_journal WHERE job_id = ?1",
+                params![job_id],
+            )
+            .map_err(|_| StoreError::Io)?;
+        Ok(())
     }
 }
 

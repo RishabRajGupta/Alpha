@@ -8,6 +8,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod p2p;
+pub mod scheduled_transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 

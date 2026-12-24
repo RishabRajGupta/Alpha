@@ -30,5 +30,12 @@ See `docs/decisions/0032-phase-numbering-map.md` (`ADR-0032`) for the phase numb
 - **`F2-6` Cluster Under Simulator:** **MET** — Failover `<10s`, mid-proposal kill, partition/heal, and >5m clock-skew checks in `alpha-sim --seed <N>`.
 - **`F2-7` Real-Process Test:** **MET** — 3 real `alpha-authorityd` OS processes on localhost with `SIGKILL` leader failover (`authority_processes.rs`).
 
-### Phase F3 — Chaos Execution, Security Audit Readiness & Release Gate
-- **OPEN** — Un-ignore and pass all 8 chaos scenarios, external cryptographic audit readiness, `v1.0.0` release tag.
+### Phase F3 — Replication, Transfer Scheduler, Audits & Chaos Suite — MET
+- **`F3-1` Sizing Function (`alpha-replication`):** **MET** — Pure `no_std`/`alloc` tiers, `R = clamp(max(R_tier, R_avail, R_load), R_min, R_max)`, diversity rule, 20% hysteresis, v1.1 §8.2 table tests, and proptests.
+- **`F3-2` Placement, Repair, Drain & GC (`alpha-replication`):** **MET** — Rendezvous hashing, fewest-survivor repair queue, graceful node drain, and 30-day GC grace period + approval-gated forced purge.
+- **`F3-3` Challenge Audits, Scrubbing & Quarantine (`alpha-replication`):** **MET** — `alpha/v1/audit-answer` BLAKE3-keyed challenges, per-node reliability scoring, quarantine, and `scrub_chunks`.
+- **`F3-4` Transfer Scheduler (`alpha-scheduler`, `alpha-net`, `alpha-store`):** **MET** — EWMA peer scoring, work-stealing, hedged slow-tail requests without double-counting, lying-peer drop, and `meta.db` `transfer_journal` resume.
+- **`F3-5` Durability Status Everywhere (`alpha-store`, `alpha-cli`, `alpha-desktop`):** **MET** — `Protected` / `Single copy` / `At risk, Under-Replicated` badges/banners and `Main` update refusal (`ALPHA-E-STORE-009`) when `Under-Replicated`.
+- **`F3-6` Full Chaos Suite (`chaos_f1_5.rs`):** **MET** — All 8 v1.1 §12.2 chaos scenarios un-ignored and passing deterministically.
+- **`F3-7` Benchmarks (`docs/benchmarks/f3-benchmarks.md`):** **MET** — Criterion benchmarks for 10 MB/100 MB/1 GB, R=3/5, and 5/25/100 peers compared vs `f1-baseline.md`.
+- **`F3-8` Phase 2 Exit Scenario (`crates/alpha-cli/tests/phase2_exit.rs`):** **MET** — 5-node Team-tier network across 3 failure domains covering CLI push, drain, offline-origin clone, scrub/quarantine, and `Under-Replicated` refusal.

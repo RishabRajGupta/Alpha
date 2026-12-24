@@ -129,9 +129,69 @@ fn bench_snapshot_and_sync_throughput(c: &mut Criterion) {
     sync_group.finish();
 }
 
+fn bench_f3_replication_and_peers(c: &mut Criterion) {
+    use alpha_replication::{select_replicas, NodeCandidate, NodeClass};
+    use alpha_scheduler::{SchedulerConfig, TransferScheduler};
+
+    let mut group = c.benchmark_group("f3_7_replication_and_peers");
+    group.sample_size(10);
+    group.measurement_time(Duration::from_secs(2));
+
+    for &peers in &[5usize, 25, 100] {
+        let candidates: Vec<NodeCandidate> = (0..peers)
+            .map(|i| NodeCandidate {
+                node_id: [i as u8; 32],
+                class: NodeClass::Storage,
+                failure_domain: format!("dom-{}", i % 5),
+                free_bytes: 1_000_000_000,
+                reliability_score: 0.99,
+                quarantined: false,
+                draining: false,
+            })
+            .collect();
+
+        for &r in &[3u8, 5] {
+            group.bench_with_input(
+                BenchmarkId::new(format!("rendezvous_r{r}"), peers),
+                &peers,
+                |b, _| {
+                    let cid = [0x42u8; 32];
+                    b.iter(|| {
+                        let res = select_replicas(&cid, 1024, r, &candidates);
+                        assert!(res.selected.len() <= usize::from(r));
+                    });
+                },
+            );
+        }
+
+        group.bench_with_input(
+            BenchmarkId::new("scheduler_dispatch", peers),
+            &peers,
+            |b, &n| {
+                b.iter(|| {
+                    let mut sched = TransferScheduler::new(SchedulerConfig::default());
+                    let mut holders = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let pid = format!("peer-{i}");
+                        sched.add_peer(pid.clone(), i % 3 == 0);
+                        holders.push(pid);
+                    }
+                    for c_idx in 0..16u8 {
+                        sched.enqueue_chunk([c_idx; 32], holders.clone());
+                    }
+                    let d = sched.next_dispatches(0);
+                    assert!(!d.is_empty());
+                });
+            },
+        );
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_status_10k_files,
-    bench_snapshot_and_sync_throughput
+    bench_snapshot_and_sync_throughput,
+    bench_f3_replication_and_peers
 );
 criterion_main!(benches);

@@ -1771,8 +1771,21 @@ fn cmd_storage(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             ));
             Ok(EXIT_OK)
         }
+        "status" if args.len() == 1 => {
+            let nodes = load_storage_nodes(&repo)?;
+            let dur = repo.durability();
+            let state = dur.state();
+            env.out_line(&format!(
+                "Durability: {} (replicas={}/{}, nodes={})",
+                state.f3_badge(),
+                dur.eligible_durable_replicas,
+                dur.r_min,
+                nodes.len()
+            ));
+            Ok(state.cli_exit_code())
+        }
         _ => Err(CliFailure::Usage(
-            "usage: alpha storage <add <node_dir> [--operator <op>] | list | verify>",
+            "usage: alpha storage <add <node_dir> [--operator <op>] | list | status | verify>",
         )),
     }
 }
@@ -1916,6 +1929,13 @@ fn cmd_push(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         &branch_ref_id,
         &repo.get_ref_meta_ciphertext(&branch_ref_id)?,
     )?;
+    if repo.durability().state() == DurabilityState::UnderReplicatedRed
+        && meta.ref_class == RefClass::Main
+    {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-STORE-009: At risk, Under-Replicated: cannot advance Main below r_min".into(),
+        ));
+    }
     let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
     let local_snap = sm.head(&branch_ref_id).map(|(_, oid)| oid).ok_or_else(|| {
         CliFailure::Msg("ALPHA-E-REPO-001: branch has no snapshots to push".into())
@@ -2111,6 +2131,13 @@ fn cmd_sync(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         &branch_ref_id,
         &repo.get_ref_meta_ciphertext(&branch_ref_id)?,
     )?;
+    if repo.durability().state() == DurabilityState::UnderReplicatedRed
+        && meta.ref_class == RefClass::Main
+    {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-STORE-009: At risk, Under-Replicated: cannot advance Main below r_min".into(),
+        ));
+    }
 
     let mut cluster = {
         let mut rng = DynRng(&mut *env.rng);
@@ -3047,8 +3074,8 @@ fn decode_audit_record(m: &[(CborValue, CborValue)]) -> Result<AuditRecord, CliF
 }
 
 fn cmd_audit(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
-    if args.len() != 1 || args[0] != "verify" {
-        return Err(CliFailure::Usage("usage: alpha audit verify"));
+    if !(args.is_empty() || (args.len() == 1 && args[0] == "verify")) {
+        return Err(CliFailure::Usage("usage: alpha audit [verify]"));
     }
     let repo = open_repo(env)?;
     let _ = load_audit_chain(&repo)?;

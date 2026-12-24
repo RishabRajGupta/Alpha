@@ -12,6 +12,8 @@ members = [
   "crates/alpha-node",
   "crates/alpha-authority",
   "crates/alpha-authority-node",
+  "crates/alpha-replication",
+  "crates/alpha-scheduler",
   "crates/alpha-net",
   "crates/alpha-cli",
   "crates/alpha-mls",

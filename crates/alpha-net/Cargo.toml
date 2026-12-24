@@ -19,6 +19,7 @@ alpha-mls = { version = "0.0.0", path = "../alpha-mls" }
 alpha-node = { version = "0.0.0", path = "../alpha-node" }
 alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
 alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+alpha-scheduler = { version = "0.0.0", path = "../alpha-scheduler" }
 alpha-store = { version = "0.0.0", path = "../alpha-store" }
 alpha-vcs = { version = "0.0.0", path = "../alpha-vcs" }
 thiserror = "2"
@@ -33,4 +34,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "io-util", "sync", "time
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+alpha-replication = { version = "0.0.0", path = "../alpha-replication" }
+alpha-sim = { version = "0.0.0", path = "../alpha-sim" }
 tempfile = "3"

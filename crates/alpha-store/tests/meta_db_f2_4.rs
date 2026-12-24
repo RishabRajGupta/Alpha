@@ -91,7 +91,7 @@ fn f2_4_crash_injection_resumable_idempotent_and_reads_identically() {
 
     // SQLite counters match legacy counters
     let db = MetaDb::open(&dir.path().join(".alpha")).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 1);
+    assert_eq!(db.schema_version().unwrap(), 2);
     let (sql_obj, sql_chk) = repo.counters();
     assert_eq!(sql_obj, legacy_obj);
     assert_eq!(sql_chk, legacy_chk);
