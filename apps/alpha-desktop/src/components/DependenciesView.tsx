@@ -27,6 +27,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
   const [graph, setGraph] = useState<DependencyGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -333,12 +334,25 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                 {filteredNodes.map((node) => {
                   const pos = positions.get(node.id);
                   if (!pos) return null;
-                  const isSelected = node.id === selectedId;
+                  const activeId = hoveredId ?? selectedId;
+                  const isSelected = node.id === selectedId || node.id === hoveredId;
                   const isNeighbor =
+                    (activeId !== null &&
+                      graph.edges.some(
+                        (e) =>
+                          (e.from === activeId && e.to === node.id) ||
+                          (e.to === activeId && e.from === node.id)
+                      )) ||
                     directImports.has(node.id) ||
                     directDependents.has(node.id) ||
                     blastSet.has(node.id);
-                  const dimmed = selectedId !== null && !isSelected && !isNeighbor;
+                  const dimmed = activeId !== null && !isSelected && !isNeighbor;
+                  const showLabel =
+                    filteredNodes.length <= 14 ||
+                    zoom >= 1.35 ||
+                    isSelected ||
+                    isNeighbor ||
+                    node.dependentsCount >= 3;
                   const fill = node.inCycle
                     ? "#f43f5e"
                     : groupColor(node.group, groups);
@@ -349,7 +363,13 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                       key={node.id}
                       data-node-id={node.id}
                       transform={`translate(${pos.x}, ${pos.y})`}
-                      style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
+                      style={{
+                        cursor: "pointer",
+                        opacity: dimmed ? 0.15 : 1,
+                        transition: "opacity 150ms cubic-bezier(0.16, 1, 0.3, 1)",
+                      }}
+                      onMouseEnter={() => setHoveredId(node.id)}
+                      onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedId((prev) => (prev === node.id ? null : node.id));
@@ -370,15 +390,17 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                         stroke={node.inCycle ? "#fda4af" : "rgba(9,9,11,0.9)"}
                         strokeWidth={1.5}
                       />
-                      <text
-                        y={radius + 11}
-                        textAnchor="middle"
-                        fill={isSelected ? "#f4f4f5" : "rgba(255,255,255,0.68)"}
-                        fontSize={10}
-                        fontFamily="var(--font-mono)"
-                      >
-                        {node.name}
-                      </text>
+                      {showLabel && (
+                        <text
+                          y={radius + 11}
+                          textAnchor="middle"
+                          fill={isSelected ? "#f4f4f5" : "rgba(255,255,255,0.72)"}
+                          fontSize={10}
+                          fontFamily="var(--font-mono)"
+                        >
+                          {node.name}
+                        </text>
+                      )}
                     </g>
                   );
                 })}

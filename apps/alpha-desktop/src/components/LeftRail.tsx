@@ -119,18 +119,9 @@ export function LeftRail({
           </button>
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-            <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              {status.projectIdHex.slice(0, 12)}
-            </span>
-            <span
-              className="pill pill-emerald"
-              style={{ fontSize: 10, padding: "1px 6px", lineHeight: 1.3 }}
-              title={`Your role in ${status.repoName}: ${status.myRole}`}
-            >
-              {status.myRole}
-            </span>
-          </div>
+          <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+            {status.projectIdHex.slice(0, 12)}
+          </span>
           <button
             type="button"
             className="lock-btn shrink-0"
@@ -216,39 +207,50 @@ export function LeftRail({
           borderTop: "1px solid var(--border-hairline)",
           padding: "10px 6px 2px",
           display: "flex",
-          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "space-between",
           gap: 8,
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span className="field-label">Integrity</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
           <span
-            className={`pill ${
+            title={
               status.lastVerifiedOk === true
-                ? "pill-emerald"
+                ? "Integrity verified"
                 : status.lastVerifiedOk === false
-                  ? "pill-rose"
-                  : "pill-amber"
-            }`}
-          >
-            {status.lastVerifiedOk === true
-              ? "Verified"
-              : status.lastVerifiedOk === false
-                ? "Alert"
-                : "Pending"}
+                  ? "Integrity alert"
+                  : "Verification pending"
+            }
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              flexShrink: 0,
+              background:
+                status.lastVerifiedOk === true
+                  ? "var(--emerald-text)"
+                  : status.lastVerifiedOk === false
+                    ? "var(--rose-text)"
+                    : "var(--amber-text)",
+              boxShadow:
+                status.lastVerifiedOk === true
+                  ? "0 0 6px rgba(16,185,129,0.5)"
+                  : status.lastVerifiedOk === false
+                    ? "0 0 6px rgba(244,63,94,0.5)"
+                    : "0 0 6px rgba(245,158,11,0.5)",
+            }}
+          />
+          <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+            {status.objectCount} obj · {status.chunkCount} chk
           </span>
-        </div>
-        <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-          {status.objectCount} obj · {status.chunkCount} chk
         </div>
         <button
           type="button"
-          className="btn btn-secondary"
+          className="btn btn-secondary btn-sm"
           disabled={verifying}
           onClick={onRunVerify}
-          style={{ width: "100%", padding: "6px 10px" }}
         >
-          {verifying ? "Auditing…" : "Run Audit"}
+          {verifying ? "…" : "Audit"}
         </button>
       </div>
     </aside>

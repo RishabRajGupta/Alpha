@@ -166,7 +166,22 @@ export function WorkspaceView({
                 padding: 20,
               }}
             >
-              <span className="pill pill-emerald">Clean Tree</span>
+              <svg
+                width="26"
+                height="26"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="rgba(16, 185, 129, 0.7)"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ marginBottom: 2 }}
+              >
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
+              <span style={{ color: "var(--text-secondary)", fontWeight: 500 }}>
+                Working tree is clean
+              </span>
               <span>
                 Edit files in <span className="mono">{status.repoName}</span> and click Refresh.
               </span>
@@ -368,10 +383,10 @@ export function WorkspaceView({
                         >
                           <div
                             style={{
-                              display: "flex",
+                              display: "grid",
+                              gridTemplateColumns: "1fr auto auto",
                               alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: 8,
+                              gap: 12,
                               cursor: f.diffPreview ? "pointer" : "default",
                             }}
                             onClick={() => {
@@ -380,15 +395,13 @@ export function WorkspaceView({
                               }
                             }}
                           >
-                            <span className="mono truncate" style={{ fontSize: 11 }} title={f.path}>
+                            <span className="mono truncate" style={{ fontSize: 11, minWidth: 0 }} title={f.path}>
                               {f.path}
                             </span>
-                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                              <span className="mono muted" style={{ fontSize: 10 }}>
-                                {formatBytes(f.oldSize)} → {formatBytes(f.newSize)}
-                              </span>
-                              <span className={`badge-status badge-${f.status}`}>{f.status}</span>
-                            </div>
+                            <span className="mono muted" style={{ fontSize: 10, whiteSpace: "nowrap" }}>
+                              {formatBytes(f.oldSize)} → {formatBytes(f.newSize)}
+                            </span>
+                            <span className={`badge-status badge-${f.status}`}>{f.status}</span>
                           </div>
                           {open && f.diffPreview && (
                             <pre

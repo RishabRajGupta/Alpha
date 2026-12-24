@@ -236,6 +236,12 @@ export function GovernanceAuditView({
           </button>
         </div>
 
+        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 12 }}>
+          <div className="field-label" style={{ marginBottom: 8 }}>
+            Branch Protection & CR Quorums
+          </div>
+        </div>
+
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -302,8 +308,26 @@ export function GovernanceAuditView({
 
         <div className="list-stack" style={{ maxHeight: 280, overflowY: "auto" }}>
           {(policy?.members ?? []).map((m) => (
-            <div key={m.nodeId} className="list-row" style={{ alignItems: "center", gap: 8 }}>
-              <div style={{ minWidth: 0 }}>
+            <div key={m.nodeId} className="list-row" style={{ alignItems: "center", gap: 10 }}>
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: "50%",
+                  background: "rgba(99, 102, 241, 0.16)",
+                  border: "1px solid rgba(99, 102, 241, 0.35)",
+                  color: "#a5b4fc",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  flexShrink: 0,
+                }}
+              >
+                {(m.displayName || "M").slice(0, 1).toUpperCase()}
+              </div>
+              <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <span style={{ fontWeight: 600, fontSize: 12 }}>{m.displayName || "Member"}</span>
                   <span className="pill pill-emerald" style={{ fontSize: 10 }}>{m.role}</span>
@@ -354,6 +378,12 @@ export function GovernanceAuditView({
         <div>
           <h2 className="card-title">Teams & Branch Protection</h2>
           <p className="card-subtitle">Team branch scopes & CR quorum enforcement</p>
+        </div>
+
+        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 12 }}>
+          <div className="field-label" style={{ marginBottom: 8 }}>
+            Branch Protection & CR Quorums
+          </div>
         </div>
 
         <form
@@ -419,6 +449,12 @@ export function GovernanceAuditView({
               </div>
             ))
           )}
+        </div>
+
+        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 12 }}>
+          <div className="field-label" style={{ marginBottom: 8 }}>
+            Branch Protection & CR Quorums
+          </div>
         </div>
 
         <form

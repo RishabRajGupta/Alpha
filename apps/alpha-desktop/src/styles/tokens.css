@@ -1,13 +1,14 @@
 :root {
-  /* Surface Hierarchy (Linear / Zed / GitHub Desktop) */
-  --bg-chrome: #09090b;
-  --bg-canvas: #0f1014;
-  --bg-elevated: #0f1014;
-  --bg-hover: #16171d;
-  --bg-input: #16171d;
-  --border-hairline: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --ring-active: rgba(99, 102, 241, 0.45);
+  /* Surface Hierarchy (Linear / Raycast / Arc / Zed) */
+  --bg-chrome: rgba(9, 9, 11, 0.88);
+  --bg-canvas: #09090b;
+  --bg-elevated: rgba(255, 255, 255, 0.025);
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-input: rgba(255, 255, 255, 0.035);
+  --border-hairline: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --ring-active: rgba(99, 102, 241, 0.4);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
   /* Text Hierarchy */
   --text-primary: #f4f4f5;
@@ -38,7 +39,7 @@
 
   /* Motion & Radius */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --transition: 140ms var(--ease-out);
+  --transition: 150ms var(--ease-out);
   --radius-sm: 5px;
   --radius-md: 7px;
   --radius-lg: 8px;
@@ -124,14 +125,16 @@ button:focus-visible {
 
 /* Left Rail */
 .left-rail {
-  width: 224px;
+  width: 228px;
   flex-shrink: 0;
   background: var(--bg-chrome);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
   border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
-  padding: 12px 10px;
-  gap: 12px;
+  padding: 14px 10px;
+  gap: 14px;
 }
 
 .vault-card {
@@ -180,11 +183,27 @@ button:focus-visible {
 
 .branch-select {
   flex: 1;
+  height: 32px;
   background: var(--bg-input);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
-  padding: 6px 8px;
+  padding: 0 26px 0 9px;
   font-size: 12px;
+  color: var(--text-primary);
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23a1a1aa' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  transition: border-color var(--transition), background var(--transition);
+}
+
+.branch-select:hover {
+  border-color: var(--border-strong);
+}
+
+.branch-select option {
+  background: #14151b;
   color: var(--text-primary);
 }
 
@@ -230,8 +249,9 @@ button:focus-visible {
 
 .nav-item.active {
   position: relative;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .nav-item.active::before {
@@ -301,8 +321,9 @@ button:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  background: rgba(15, 16, 20, 0.85);
-  backdrop-filter: blur(12px);
+  background: rgba(12, 12, 15, 0.78);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
 }
 
 .breadcrumb {
@@ -340,6 +361,7 @@ button:focus-visible {
 .card {
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
+  box-shadow: var(--inner-highlight);
   border-radius: var(--radius-lg);
   padding: 20px;
   display: flex;
@@ -358,7 +380,7 @@ button:focus-visible {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .card-subtitle {
@@ -766,42 +788,97 @@ button:focus-visible {
   background: var(--bg-input);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  padding: 0 10px;
+  height: 32px;
   color: var(--text-primary);
+  transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
 }
 
 .textarea {
+  height: auto;
   min-height: 76px;
+  padding: 8px 10px;
   resize: vertical;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  transition: transform var(--transition);
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
 }
 
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 8px 14px;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px;
   border-radius: var(--radius-sm);
   font-weight: 500;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.btn-lg {
+  height: 36px;
+  padding: 0 16px;
 }
 
 .btn-primary {
   background: var(--accent);
   color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 
+.btn-primary:disabled {
+  background: #27272a;
+  color: #71717a;
+  opacity: 1;
+  border: 1px solid var(--border-hairline);
+  box-shadow: none;
+}
+
 .btn-secondary {
-  background: var(--bg-hover);
+  background: var(--bg-input);
   border: 1px solid var(--border-hairline);
   color: var(--text-primary);
 }
 
 .btn-secondary:hover:not(:disabled) {
+  background: var(--bg-hover);
   border-color: var(--border-strong);
 }
 
@@ -919,11 +996,12 @@ button:focus-visible {
 }
 
 .segmented button {
-  padding: 7px 10px;
+  padding: 6px 10px;
   border-radius: 7px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .segmented button.active {
@@ -948,11 +1026,13 @@ button:focus-visible {
 .palette-card {
   width: 100%;
   max-width: 540px;
-  background: var(--bg-elevated);
+  background: rgba(16, 17, 22, 0.92);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
 
 /* Toasts */
