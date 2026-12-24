@@ -33,6 +33,39 @@ export interface RepoStatus {
   chunkCount: number;
   lastVerifiedOk: boolean | null;
   lastVerifiedMs: number | null;
+  myRole: string;
+}
+
+export interface MemberItem {
+  nodeId: string;
+  displayName: string;
+  role: string;
+  teams: string[];
+  branchScopes: string[];
+}
+
+export interface TeamItem {
+  name: string;
+  leadNodeId: string;
+  memberNodeIds: string[];
+  allowedBranchPatterns: string[];
+}
+
+export interface BranchRuleItem {
+  pattern: string;
+  requiredRoleToPush: string;
+  minApprovals: number;
+  requiredApproverRoles: string[];
+  allowedTeams: string[];
+}
+
+export interface PolicyInfo {
+  version: number;
+  myNodeId: string;
+  myRole: string;
+  members: MemberItem[];
+  teams: TeamItem[];
+  branchRules: BranchRuleItem[];
 }
 
 export interface SnapshotItem {

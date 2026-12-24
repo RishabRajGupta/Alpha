@@ -21,6 +21,7 @@ import type {
   IdentityShow,
   IdentityStatus,
   P2pTicketInfo,
+  PolicyInfo,
   ProjectIndexItem,
   RepoStatus,
   SnapshotItem,
@@ -66,6 +67,7 @@ export function App() {
   const [grants, setGrants] = useState<GrantItem[]>([]);
   const [crs, setCrs] = useState<CrItem[]>([]);
   const [audit, setAudit] = useState<AuditReport | null>(null);
+  const [policy, setPolicy] = useState<PolicyInfo | null>(null);
   const [p2pTicket, setP2pTicket] = useState<P2pTicketInfo | null>(null);
   const [identity, setIdentity] = useState<IdentityStatus>({ hasIdentity: false, nodeId: null });
   const [identityShow, setIdentityShow] = useState<IdentityShow>({ nodeId: null, exists: false });
@@ -763,7 +765,69 @@ export function App() {
                 crs={crs}
                 branches={branches}
                 audit={audit}
+                policy={policy}
                 busy={busy}
+                onRefreshPolicy={async () => {
+                  try {
+                    const p = await alphaApi.policyGet();
+                    setPolicy(p);
+                  } catch (err) {
+                    handleError("Failed to load policy", err);
+                  }
+                }}
+                onAddMember={async (nodeId, displayName, role, teams, branchScopes) => {
+                  setBusy(true);
+                  try {
+                    const p = await alphaApi.policyAddMember(nodeId, displayName, role, teams, branchScopes);
+                    setPolicy(p);
+                    pushToast({ kind: "success", title: "Member updated", detail: `Role set to ${role}` });
+                  } catch (err) {
+                    handleError("Failed to update member", err);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onRemoveMember={async (nodeId) => {
+                  setBusy(true);
+                  try {
+                    const p = await alphaApi.policyRemoveMember(nodeId);
+                    setPolicy(p);
+                    pushToast({ kind: "success", title: "Member removed" });
+                  } catch (err) {
+                    handleError("Failed to remove member", err);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onCreateTeam={async (name, leadNodeId, allowedBranchPatterns) => {
+                  setBusy(true);
+                  try {
+                    const p = await alphaApi.policyCreateTeam(name, leadNodeId, allowedBranchPatterns);
+                    setPolicy(p);
+                    pushToast({ kind: "success", title: `Created team ${name}` });
+                  } catch (err) {
+                    handleError("Failed to create team", err);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onProtectBranch={async (pattern, requiredRoleToPush, minApprovals, allowedTeams) => {
+                  setBusy(true);
+                  try {
+                    const p = await alphaApi.policyProtectBranch(
+                      pattern,
+                      requiredRoleToPush,
+                      minApprovals,
+                      allowedTeams
+                    );
+                    setPolicy(p);
+                    pushToast({ kind: "success", title: `Protected ${pattern}` });
+                  } catch (err) {
+                    handleError("Failed to protect branch", err);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
                 onCreateCr={async (title, branch) => {
                   setBusy(true);
                   try {

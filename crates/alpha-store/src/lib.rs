@@ -15,6 +15,8 @@ pub mod identity_store;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_db;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod policy;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod project_index;
 #[cfg(not(target_arch = "wasm32"))]
 pub use identity_store::{
@@ -23,6 +25,11 @@ pub use identity_store::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use meta_db::{upgrade_repo_to_meta_db, MetaDb, UpgradeReport};
+#[cfg(not(target_arch = "wasm32"))]
+pub use policy::{
+    glob_match, load_or_init_policy, load_policy, policy_path, save_policy, BranchRule,
+    MemberRecord, PolicyManifest, Role, TeamRecord, POLICY_FILE_NAME,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use project_index::{ProjectIndexEntry, ProjectIndexStore};
 
@@ -124,6 +131,9 @@ pub enum StoreError {
     /// Cryptographic primitive error.
     #[error("ALPHA-E-STORE-013: {0}")]
     Crypto(#[from] CryptoError),
+    /// RBAC policy manifest error.
+    #[error("ALPHA-E-STORE-014: {0}")]
+    InvalidPolicy(String),
     /// Unbuilt feature stub (`CLAUDE.md` exit code 6).
     #[error("ALPHA-E-STORE-099: not implemented")]
     NotImplemented,
@@ -147,6 +157,7 @@ impl StoreError {
             Self::Format(_) => 11,
             Self::Chunk(_) => 12,
             Self::Crypto(_) => 13,
+            Self::InvalidPolicy(_) => 14,
             Self::NotImplemented => 99,
         }
     }

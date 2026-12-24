@@ -19,6 +19,7 @@ import type {
   IdentityStatus,
   OpenFileResult,
   P2pTicketInfo,
+  PolicyInfo,
   ProjectIndexItem,
   RepoStatus,
   SnapshotInspect,
@@ -122,4 +123,29 @@ export const alphaApi = {
   repoOpenFile: (relPath: string) => call<OpenFileResult>("repo_open_file", { relPath }),
   repoRevealFile: (relPath: string) => call<OpenFileResult>("repo_reveal_file", { relPath }),
   repoDependencyGraph: () => call<DependencyGraph>("repo_dependency_graph"),
+  policyGet: () => call<PolicyInfo>("policy_get"),
+  policyAddMember: (
+    nodeId: string,
+    displayName: string,
+    role: string,
+    teams: string[],
+    branchScopes: string[]
+  ) => call<PolicyInfo>("policy_add_member", { nodeId, displayName, role, teams, branchScopes }),
+  policyRemoveMember: (nodeId: string) => call<PolicyInfo>("policy_remove_member", { nodeId }),
+  policyCreateTeam: (name: string, leadNodeId: string, allowedBranchPatterns: string[]) =>
+    call<PolicyInfo>("policy_create_team", { name, leadNodeId, allowedBranchPatterns }),
+  policyAddTeamMember: (teamName: string, nodeId: string) =>
+    call<PolicyInfo>("policy_add_team_member", { teamName, nodeId }),
+  policyProtectBranch: (
+    pattern: string,
+    requiredRoleToPush: string,
+    minApprovals: number,
+    allowedTeams: string[]
+  ) =>
+    call<PolicyInfo>("policy_protect_branch", {
+      pattern,
+      requiredRoleToPush,
+      minApprovals,
+      allowedTeams,
+    }),
 };

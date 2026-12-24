@@ -106,6 +106,47 @@ pub struct RepoStatusDto {
     pub chunk_count: usize,
     pub last_verified_ok: Option<bool>,
     pub last_verified_ms: Option<u64>,
+    pub my_role: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberDto {
+    pub node_id: String,
+    pub display_name: String,
+    pub role: String,
+    pub teams: Vec<String>,
+    pub branch_scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamDto {
+    pub name: String,
+    pub lead_node_id: String,
+    pub member_node_ids: Vec<String>,
+    pub allowed_branch_patterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchRuleDto {
+    pub pattern: String,
+    pub required_role_to_push: String,
+    pub min_approvals: u32,
+    pub required_approver_roles: Vec<String>,
+    pub allowed_teams: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyDto {
+    pub version: u64,
+    pub my_node_id: String,
+    pub my_role: String,
+    pub members: Vec<MemberDto>,
+    pub teams: Vec<TeamDto>,
+    pub branch_rules: Vec<BranchRuleDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -698,6 +739,18 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
         .unwrap_or_else(|| "unborn".to_string());
 
     let (object_count, chunk_count) = s.repo.counters();
+    let my_role = s
+        .repo
+        .keystore()
+        .get_identity_keys()
+        .ok()
+        .and_then(|id| {
+            let nid = hex_encode(&id.signing_public);
+            alpha_store::load_or_init_policy(&s.repo.alpha_dir(), &nid, &id.signing_secret, unix_now_ms())
+                .ok()
+                .and_then(|p| p.role_of(&nid).map(|r| r.as_str().to_string()))
+        })
+        .unwrap_or_else(|| "Owner".to_string());
 
     Ok(RepoStatusDto {
         unlocked: true,
@@ -713,6 +766,7 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
         chunk_count,
         last_verified_ok: s.last_verified_ok,
         last_verified_ms: s.last_verified_ms,
+        my_role,
     })
 }
 
@@ -2330,10 +2384,24 @@ pub fn cr_merge_check_inner(
     let cr_id_bytes: [u8; 16] = blake3_hash(cr.id.as_bytes())[..16]
         .try_into()
         .unwrap_or([0u8; 16]);
+    let mut required_approvals = 1u32;
+    let mut min_rank = Rank::Maintainer;
+    if let Ok(Some(pm)) = alpha_store::load_policy(&s.repo.alpha_dir()) {
+        for rule in &pm.branch_rules {
+            if alpha_store::glob_match(&rule.pattern, &cr.branch) {
+                required_approvals = required_approvals.max(rule.min_approvals);
+                if rule.required_approver_roles.contains(&alpha_store::Role::Owner)
+                    && !rule.required_approver_roles.contains(&alpha_store::Role::Lead)
+                {
+                    min_rank = Rank::Founder;
+                }
+            }
+        }
+    }
     let policy = BranchPolicy {
         target_ref_id: meta.ref_id,
-        required_approvals: 1,
-        min_rank: Rank::Maintainer,
+        required_approvals: required_approvals as usize,
+        min_rank,
         required_checks: Vec::new(),
         trusted_reporters: Vec::new(),
         trusted_deployers: Vec::new(),
@@ -4639,6 +4707,258 @@ fn identity_import_labeled(
     identity_import_labeled_inner(&vault, &input, label.as_deref())
 }
 
+fn policy_to_dto(pm: &alpha_store::PolicyManifest, my_node_id: &str) -> PolicyDto {
+    let my_role = pm
+        .role_of(my_node_id)
+        .map(|r| r.as_str().to_string())
+        .unwrap_or_else(|| "Reader".to_string());
+    PolicyDto {
+        version: pm.version,
+        my_node_id: my_node_id.to_string(),
+        my_role,
+        members: pm
+            .members
+            .iter()
+            .map(|m| MemberDto {
+                node_id: m.node_id.clone(),
+                display_name: m.display_name.clone(),
+                role: m.role.as_str().to_string(),
+                teams: m.teams.clone(),
+                branch_scopes: m.branch_scopes.clone(),
+            })
+            .collect(),
+        teams: pm
+            .teams
+            .iter()
+            .map(|t| TeamDto {
+                name: t.name.clone(),
+                lead_node_id: t.lead_node_id.clone(),
+                member_node_ids: t.member_node_ids.clone(),
+                allowed_branch_patterns: t.allowed_branch_patterns.clone(),
+            })
+            .collect(),
+        branch_rules: pm
+            .branch_rules
+            .iter()
+            .map(|r| BranchRuleDto {
+                pattern: r.pattern.clone(),
+                required_role_to_push: r.required_role_to_push.as_str().to_string(),
+                min_approvals: r.min_approvals,
+                required_approver_roles: r
+                    .required_approver_roles
+                    .iter()
+                    .map(|role| role.as_str().to_string())
+                    .collect(),
+                allowed_teams: r.allowed_teams.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn extract_policy_ctx(
+    state: &tauri::State<'_, Mutex<SessionVault>>,
+) -> Result<(PathBuf, String, SecretKey), ApiError> {
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    let s = require_session(&mut vault)?;
+    let alpha_dir = s.repo.alpha_dir();
+    let id = s
+        .repo
+        .keystore()
+        .get_identity_keys()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let nid = hex_encode(&id.signing_public);
+    let sk = SecretKey::from_bytes(*id.signing_secret.expose_secret());
+    Ok((alpha_dir, nid, sk))
+}
+
+#[tauri::command]
+async fn policy_get(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<PolicyDto, ApiError> {
+    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        Ok(policy_to_dto(&pm, &nid))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(e.to_string()))?
+}
+
+#[tauri::command]
+async fn policy_add_member(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    node_id: String,
+    display_name: String,
+    role: String,
+    teams: Vec<String>,
+    branch_scopes: Vec<String>,
+) -> Result<PolicyDto, ApiError> {
+    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let parsed_role =
+            alpha_store::Role::parse(&role).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let clean_id = node_id.trim().to_string();
+        if let Some(existing) = pm.members.iter_mut().find(|m| m.node_id == clean_id) {
+            existing.role = parsed_role;
+            if !display_name.trim().is_empty() {
+                existing.display_name = display_name.trim().to_string();
+            }
+            existing.teams = teams;
+            existing.branch_scopes = branch_scopes;
+        } else {
+            pm.members.push(alpha_store::MemberRecord {
+                node_id: clean_id.clone(),
+                display_name: if display_name.trim().is_empty() {
+                    clean_id.chars().take(12).collect()
+                } else {
+                    display_name.trim().to_string()
+                },
+                role: parsed_role,
+                teams,
+                branch_scopes,
+                added_by: nid.clone(),
+                added_at_ms: unix_now_ms(),
+            });
+        }
+        pm.version += 1;
+        alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        Ok(policy_to_dto(&pm, &nid))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(e.to_string()))?
+}
+
+#[tauri::command]
+async fn policy_remove_member(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    node_id: String,
+) -> Result<PolicyDto, ApiError> {
+    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        pm.members.retain(|m| m.node_id != node_id);
+        pm.version += 1;
+        alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        Ok(policy_to_dto(&pm, &nid))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(e.to_string()))?
+}
+
+#[tauri::command]
+async fn policy_create_team(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    name: String,
+    lead_node_id: String,
+    allowed_branch_patterns: Vec<String>,
+) -> Result<PolicyDto, ApiError> {
+    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let clean_name = name.trim().to_string();
+        if pm.teams.iter().any(|t| t.name == clean_name) {
+            return Err(ApiError::from_msg(format!(
+                "ALPHA-E-STORE-014: team `{clean_name}` already exists"
+            )));
+        }
+        pm.teams.push(alpha_store::TeamRecord {
+            name: clean_name,
+            lead_node_id: lead_node_id.clone(),
+            member_node_ids: vec![lead_node_id],
+            allowed_branch_patterns,
+        });
+        pm.version += 1;
+        alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        Ok(policy_to_dto(&pm, &nid))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(e.to_string()))?
+}
+
+#[tauri::command]
+async fn policy_add_team_member(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    team_name: String,
+    node_id: String,
+) -> Result<PolicyDto, ApiError> {
+    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let team = pm
+            .teams
+            .iter_mut()
+            .find(|t| t.name == team_name)
+            .ok_or_else(|| {
+                ApiError::from_msg(format!("ALPHA-E-STORE-014: team not found: {team_name}"))
+            })?;
+        if !team.member_node_ids.iter().any(|id| id == &node_id) {
+            team.member_node_ids.push(node_id.clone());
+        }
+        if let Some(m) = pm.members.iter_mut().find(|m| m.node_id == node_id) {
+            if !m.teams.iter().any(|t| t == &team_name) {
+                m.teams.push(team_name);
+            }
+        }
+        pm.version += 1;
+        alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        Ok(policy_to_dto(&pm, &nid))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(e.to_string()))?
+}
+
+#[tauri::command]
+async fn policy_protect_branch(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    pattern: String,
+    required_role_to_push: String,
+    min_approvals: u32,
+    allowed_teams: Vec<String>,
+) -> Result<PolicyDto, ApiError> {
+    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let role = alpha_store::Role::parse(&required_role_to_push)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let rule = alpha_store::BranchRule {
+            pattern: pattern.trim().to_string(),
+            required_role_to_push: role,
+            min_approvals,
+            required_approver_roles: vec![role, alpha_store::Role::Owner],
+            allowed_teams,
+        };
+        if let Some(existing) = pm.branch_rules.iter_mut().find(|r| r.pattern == rule.pattern) {
+            *existing = rule;
+        } else {
+            pm.branch_rules.push(rule);
+        }
+        pm.version += 1;
+        alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        Ok(policy_to_dto(&pm, &nid))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(e.to_string()))?
+}
+
 static SYNC_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -4765,6 +5085,12 @@ pub fn run() {
             repo_open_file,
             repo_reveal_file,
             repo_dependency_graph,
+            policy_get,
+            policy_add_member,
+            policy_remove_member,
+            policy_create_team,
+            policy_add_team_member,
+            policy_protect_branch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alpha desktop application");

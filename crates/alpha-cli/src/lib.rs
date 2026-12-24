@@ -32,8 +32,9 @@ use alpha_refs::{
     RefLogStateMachine, RefMeta, RefStore,
 };
 use alpha_store::{
-    DurabilityState, KeychainIdentityStore, LocalRepo, ProjectIndexEntry, ProjectIndexStore,
-    StoreError, EXIT_CODE_SINGLE_COPY_AMBER, REPO_DIR_NAME, SINGLE_COPY_AMBER_LABEL,
+    load_or_init_policy, save_policy, BranchRule, DurabilityState, KeychainIdentityStore,
+    LocalRepo, MemberRecord, PolicyManifest, ProjectIndexEntry, ProjectIndexStore, Role,
+    StoreError, TeamRecord, EXIT_CODE_SINGLE_COPY_AMBER, REPO_DIR_NAME, SINGLE_COPY_AMBER_LABEL,
 };
 use alpha_vcs::{
     build_tree_from_workspace, checkout_snapshot, collect_reachable_set, create_snapshot,
@@ -222,7 +223,10 @@ where
                cr         Create, approve, check, or merge-check change requests\n  \
                audit      Verify hash-chained Ed25519 audit log\n  \
                identity   Manage persistent Ed25519 identity & 24-word BIP-39 phrase\n  \
-               projects   List or verify signed local project index entries",
+               projects   List or verify signed local project index entries\n  \
+               member     Add, list, or remove RBAC members\n  \
+               team       Create teams, add members, or list teams\n  \
+               policy     Manage branch protection rules and inspect RBAC policy",
         );
         return EXIT_OK;
     }
@@ -252,6 +256,9 @@ where
         "projects" => cmd_projects(rest, env),
         "repo" => cmd_repo(rest, env),
         "authority" => cmd_authority(rest, env),
+        "member" => cmd_member(rest, env),
+        "team" => cmd_team(rest, env),
+        "policy" => cmd_policy(rest, env),
         _ => Err(CliFailure::Usage("usage: unknown alpha command")),
     };
 
@@ -551,6 +558,16 @@ fn cmd_init(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         )?
     };
     write_head(&repo, HeadTarget::Ref(meta.ref_id))?;
+
+    if let Ok(id_keys) = repo.keystore().get_identity_keys() {
+        let owner_id = hex_encode(&id_keys.signing_public);
+        let _ = load_or_init_policy(
+            &repo.alpha_dir(),
+            &owner_id,
+            &id_keys.signing_secret,
+            now_ms,
+        );
+    }
 
     if let Ok(Some(seed)) = env.identity_store().load_seed() {
         let id = identity_from_seed(seed.expose_secret());
@@ -3517,5 +3534,332 @@ fn cmd_authority(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         _ => Err(CliFailure::Usage(
             "usage: alpha authority <backup|verify|restore>",
         )),
+    }
+}
+
+fn load_repo_policy(
+    repo: &LocalRepo,
+    now_ms: u64,
+) -> Result<(PolicyManifest, String, SecretKey), CliFailure> {
+    let id_keys = repo.keystore().get_identity_keys()?;
+    let owner_id = hex_encode(&id_keys.signing_public);
+    let policy = load_or_init_policy(
+        &repo.alpha_dir(),
+        &owner_id,
+        &id_keys.signing_secret,
+        now_ms,
+    )?;
+    let sk = SecretKey::from_bytes(*id_keys.signing_secret.expose_secret());
+    Ok((policy, owner_id, sk))
+}
+
+fn cmd_member(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha member <add <node_id> --role <owner|lead|writer|reader> [--name <name>] [--team <team>] [--branches <glob,...>] | list | remove <node_id>>",
+        ));
+    }
+    let now_ms = env.clock.now_ms();
+    let repo = open_repo(env)?;
+    let (mut policy, signer_id, signer_sk) = load_repo_policy(&repo, now_ms)?;
+
+    match args[0].as_str() {
+        "add" if args.len() >= 2 => {
+            let node_id = args[1].clone();
+            let mut role: Option<Role> = None;
+            let mut display_name = node_id.chars().take(12).collect::<String>();
+            let mut teams = Vec::new();
+            let mut branch_scopes = Vec::new();
+            let mut idx = 2;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--role" if idx + 1 < args.len() => {
+                        role = Some(Role::parse(&args[idx + 1])?);
+                        idx += 2;
+                    }
+                    "--name" if idx + 1 < args.len() => {
+                        display_name = args[idx + 1].clone();
+                        idx += 2;
+                    }
+                    "--team" if idx + 1 < args.len() => {
+                        teams.push(args[idx + 1].clone());
+                        idx += 2;
+                    }
+                    "--branches" if idx + 1 < args.len() => {
+                        branch_scopes = args[idx + 1]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        idx += 2;
+                    }
+                    _ => {
+                        return Err(CliFailure::Usage(
+                            "usage: alpha member add <node_id> --role <owner|lead|writer|reader> [--name <name>] [--team <team>] [--branches <glob,...>]",
+                        ));
+                    }
+                }
+            }
+            let role = role.ok_or(CliFailure::Usage(
+                "usage: alpha member add <node_id> --role <owner|lead|writer|reader>",
+            ))?;
+            if let Some(existing) = policy.members.iter_mut().find(|m| m.node_id == node_id) {
+                existing.role = role;
+                existing.display_name = display_name;
+                if !teams.is_empty() {
+                    existing.teams = teams;
+                }
+                if !branch_scopes.is_empty() {
+                    existing.branch_scopes = branch_scopes;
+                }
+            } else {
+                policy.members.push(MemberRecord {
+                    node_id: node_id.clone(),
+                    display_name,
+                    role,
+                    teams,
+                    branch_scopes,
+                    added_by: signer_id.clone(),
+                    added_at_ms: now_ms,
+                });
+            }
+            policy.version += 1;
+            save_policy(&repo.alpha_dir(), &mut policy, &signer_id, &signer_sk)?;
+            env.out_line(&format!(
+                "Updated member {node_id} role={role} (policy v{}).",
+                policy.version
+            ));
+            Ok(EXIT_OK)
+        }
+        "list" if args.len() == 1 => {
+            for m in &policy.members {
+                env.out_line(&format!(
+                    "{} role={} name={} teams=[{}] branches=[{}]",
+                    m.node_id,
+                    m.role,
+                    m.display_name,
+                    m.teams.join(","),
+                    m.branch_scopes.join(",")
+                ));
+            }
+            Ok(EXIT_OK)
+        }
+        "remove" if args.len() == 2 => {
+            let target = &args[1];
+            let before = policy.members.len();
+            policy.members.retain(|m| &m.node_id != target);
+            if policy.members.len() == before {
+                return Err(CliFailure::Msg(format!(
+                    "ALPHA-E-STORE-014: member not found: {target}"
+                )));
+            }
+            policy.version += 1;
+            save_policy(&repo.alpha_dir(), &mut policy, &signer_id, &signer_sk)?;
+            env.out_line(&format!(
+                "Removed member {target} (policy v{}).",
+                policy.version
+            ));
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage("usage: alpha member <add|list|remove>")),
+    }
+}
+
+fn cmd_team(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha team <create <name> --lead <node_id> [--branches <glob,...>] | add-member <team> <node_id> | list>",
+        ));
+    }
+    let now_ms = env.clock.now_ms();
+    let repo = open_repo(env)?;
+    let (mut policy, signer_id, signer_sk) = load_repo_policy(&repo, now_ms)?;
+
+    match args[0].as_str() {
+        "create" if args.len() >= 2 => {
+            let name = args[1].clone();
+            let mut lead: Option<String> = None;
+            let mut branches = Vec::new();
+            let mut idx = 2;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--lead" if idx + 1 < args.len() => {
+                        lead = Some(args[idx + 1].clone());
+                        idx += 2;
+                    }
+                    "--branches" if idx + 1 < args.len() => {
+                        branches = args[idx + 1]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        idx += 2;
+                    }
+                    _ => {
+                        return Err(CliFailure::Usage(
+                            "usage: alpha team create <name> --lead <node_id> [--branches <glob,...>]",
+                        ));
+                    }
+                }
+            }
+            let lead_node_id = lead.ok_or(CliFailure::Usage(
+                "usage: alpha team create <name> --lead <node_id>",
+            ))?;
+            if policy.teams.iter().any(|t| t.name == name) {
+                return Err(CliFailure::Msg(format!(
+                    "ALPHA-E-STORE-014: team already exists: {name}"
+                )));
+            }
+            policy.teams.push(TeamRecord {
+                name: name.clone(),
+                lead_node_id: lead_node_id.clone(),
+                member_node_ids: vec![lead_node_id],
+                allowed_branch_patterns: branches,
+            });
+            policy.version += 1;
+            save_policy(&repo.alpha_dir(), &mut policy, &signer_id, &signer_sk)?;
+            env.out_line(&format!(
+                "Created team {name} (policy v{}).",
+                policy.version
+            ));
+            Ok(EXIT_OK)
+        }
+        "add-member" if args.len() == 3 => {
+            let team_name = &args[1];
+            let node_id = args[2].clone();
+            let team = policy
+                .teams
+                .iter_mut()
+                .find(|t| &t.name == team_name)
+                .ok_or_else(|| {
+                    CliFailure::Msg(format!("ALPHA-E-STORE-014: team not found: {team_name}"))
+                })?;
+            if !team.member_node_ids.iter().any(|id| id == &node_id) {
+                team.member_node_ids.push(node_id.clone());
+            }
+            if let Some(m) = policy.members.iter_mut().find(|m| m.node_id == node_id) {
+                if !m.teams.iter().any(|t| t == team_name) {
+                    m.teams.push(team_name.clone());
+                }
+            }
+            policy.version += 1;
+            save_policy(&repo.alpha_dir(), &mut policy, &signer_id, &signer_sk)?;
+            env.out_line(&format!(
+                "Added {node_id} to team {team_name} (policy v{}).",
+                policy.version
+            ));
+            Ok(EXIT_OK)
+        }
+        "list" if args.len() == 1 => {
+            if policy.teams.is_empty() {
+                env.out_line("No teams configured.");
+            } else {
+                for t in &policy.teams {
+                    env.out_line(&format!(
+                        "{} lead={} members={} branches=[{}]",
+                        t.name,
+                        t.lead_node_id,
+                        t.member_node_ids.len(),
+                        t.allowed_branch_patterns.join(",")
+                    ));
+                }
+            }
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha team <create|add-member|list>",
+        )),
+    }
+}
+
+fn cmd_policy(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha policy <protect <branch_pattern> --min-approvals <N> --role <role> [--teams <t1,t2>] | show>",
+        ));
+    }
+    let now_ms = env.clock.now_ms();
+    let repo = open_repo(env)?;
+    let (mut policy, signer_id, signer_sk) = load_repo_policy(&repo, now_ms)?;
+
+    match args[0].as_str() {
+        "protect" if args.len() >= 2 => {
+            let pattern = args[1].clone();
+            let mut min_approvals = 1u32;
+            let mut role = Role::Lead;
+            let mut allowed_teams = Vec::new();
+            let mut idx = 2;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--min-approvals" if idx + 1 < args.len() => {
+                        min_approvals = args[idx + 1].parse().map_err(|_| {
+                            CliFailure::Usage("usage: --min-approvals must be an integer")
+                        })?;
+                        idx += 2;
+                    }
+                    "--role" if idx + 1 < args.len() => {
+                        role = Role::parse(&args[idx + 1])?;
+                        idx += 2;
+                    }
+                    "--teams" if idx + 1 < args.len() => {
+                        allowed_teams = args[idx + 1]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        idx += 2;
+                    }
+                    _ => {
+                        return Err(CliFailure::Usage(
+                            "usage: alpha policy protect <branch_pattern> --min-approvals <N> --role <role> [--teams <t1,t2>]",
+                        ));
+                    }
+                }
+            }
+            let rule = BranchRule {
+                pattern: pattern.clone(),
+                required_role_to_push: role,
+                min_approvals,
+                required_approver_roles: vec![role, Role::Owner],
+                allowed_teams,
+            };
+            if let Some(existing) = policy
+                .branch_rules
+                .iter_mut()
+                .find(|r| r.pattern == pattern)
+            {
+                *existing = rule;
+            } else {
+                policy.branch_rules.push(rule);
+            }
+            policy.version += 1;
+            save_policy(&repo.alpha_dir(), &mut policy, &signer_id, &signer_sk)?;
+            env.out_line(&format!(
+                "Protected branch pattern {pattern} (min_approvals={min_approvals}, role={role}, policy v{}).",
+                policy.version
+            ));
+            Ok(EXIT_OK)
+        }
+        "show" if args.len() == 1 => {
+            env.out_line(&format!(
+                "Policy v{} (signer={}, members={}, teams={}, rules={})",
+                policy.version,
+                policy.signer_node_id,
+                policy.members.len(),
+                policy.teams.len(),
+                policy.branch_rules.len()
+            ));
+            for r in &policy.branch_rules {
+                env.out_line(&format!(
+                    "  rule {} push_role={} min_approvals={} teams=[{}]",
+                    r.pattern,
+                    r.required_role_to_push,
+                    r.min_approvals,
+                    r.allowed_teams.join(",")
+                ));
+            }
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage("usage: alpha policy <protect|show>")),
     }
 }

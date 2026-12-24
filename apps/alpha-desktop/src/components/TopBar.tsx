@@ -46,6 +46,13 @@ export function TopBar({ status, syncStatus, onAddReplica, onOpenPalette }: Prop
         <span className="mono shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>
           @{status.headShort}
         </span>
+        <span
+          className="pill pill-emerald shrink-0"
+          style={{ fontSize: 10, padding: "1px 7px", marginLeft: 4 }}
+          title={`Your RBAC role: ${status.myRole}`}
+        >
+          {status.myRole}
+        </span>
       </div>
 
       <div className="top-actions shrink-0">

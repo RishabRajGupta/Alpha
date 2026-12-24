@@ -119,9 +119,18 @@ export function LeftRail({
           </button>
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-          <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            {status.projectIdHex.slice(0, 12)}
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              {status.projectIdHex.slice(0, 12)}
+            </span>
+            <span
+              className="pill pill-emerald"
+              style={{ fontSize: 10, padding: "1px 6px", lineHeight: 1.3 }}
+              title={`Your role in ${status.repoName}: ${status.myRole}`}
+            >
+              {status.myRole}
+            </span>
+          </div>
           <button
             type="button"
             className="lock-btn shrink-0"

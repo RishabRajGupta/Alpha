@@ -392,6 +392,7 @@ const fn store_code_str(err: &StoreError) -> &'static str {
         StoreError::Format(_) => "ALPHA-E-STORE-011",
         StoreError::Chunk(_) => "ALPHA-E-STORE-012",
         StoreError::Crypto(_) => "ALPHA-E-STORE-013",
+        StoreError::InvalidPolicy(_) => "ALPHA-E-STORE-014",
         StoreError::NotImplemented => "ALPHA-E-STORE-099",
     }
 }
@@ -412,6 +413,7 @@ const fn store_code_cstr(err: &StoreError) -> &'static CStr {
         StoreError::Format(_) => c"ALPHA-E-STORE-011",
         StoreError::Chunk(_) => c"ALPHA-E-STORE-012",
         StoreError::Crypto(_) => c"ALPHA-E-STORE-013",
+        StoreError::InvalidPolicy(_) => c"ALPHA-E-STORE-014",
         StoreError::NotImplemented => c"ALPHA-E-STORE-099",
     }
 }
