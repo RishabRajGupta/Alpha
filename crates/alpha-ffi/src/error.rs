@@ -345,6 +345,9 @@ const fn refs_code_str(err: &RefsError) -> &'static str {
         RefsError::Storage(_) => "ALPHA-E-REFS-013",
         RefsError::Format(_) => "ALPHA-E-REFS-014",
         RefsError::Crypto(_) => "ALPHA-E-REFS-015",
+        RefsError::RollbackDetected => "ALPHA-E-REFS-016",
+        RefsError::MemberGapDetected => "ALPHA-E-REFS-017",
+        RefsError::AuthorityDisagreement => "ALPHA-E-REFS-018",
         RefsError::NotImplemented => "ALPHA-E-REFS-099",
     }
 }
@@ -366,6 +369,9 @@ const fn refs_code_cstr(err: &RefsError) -> &'static CStr {
         RefsError::Storage(_) => c"ALPHA-E-REFS-013",
         RefsError::Format(_) => c"ALPHA-E-REFS-014",
         RefsError::Crypto(_) => c"ALPHA-E-REFS-015",
+        RefsError::RollbackDetected => c"ALPHA-E-REFS-016",
+        RefsError::MemberGapDetected => c"ALPHA-E-REFS-017",
+        RefsError::AuthorityDisagreement => c"ALPHA-E-REFS-018",
         RefsError::NotImplemented => c"ALPHA-E-REFS-099",
     }
 }

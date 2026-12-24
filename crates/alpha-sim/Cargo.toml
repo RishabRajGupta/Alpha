@@ -1,0 +1,27 @@
+[package]
+name = "alpha-sim"
+description = "Deterministic single-threaded simulator for Alpha (virtual clock, seeded RNG, network/disk faults, crash/restart)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[[test]]
+name = "sim"
+harness = false
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+thiserror = "2"
+
+[dev-dependencies]
+alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }

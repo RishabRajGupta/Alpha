@@ -1,0 +1,11 @@
+{
+  "command": "snapshot",
+  "steps": [
+    {
+      "args": ["alpha", "snapshot", "-m", "initial"],
+      "exit_code": 0,
+      "stdout": "[main <HEX12>]\n",
+      "stderr": ""
+    }
+  ]
+}

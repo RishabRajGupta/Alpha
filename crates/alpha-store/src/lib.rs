@@ -13,12 +13,16 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod identity_store;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod meta_db;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod project_index;
 #[cfg(not(target_arch = "wasm32"))]
 pub use identity_store::{
     os_keychain_backend_label, IdentityRecord, KeychainIdentityStore, ENV_IDENTITY_PASSPHRASE,
     ENV_IDENTITY_SEED_HEX, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use meta_db::{upgrade_repo_to_meta_db, MetaDb, UpgradeReport};
 #[cfg(not(target_arch = "wasm32"))]
 pub use project_index::{ProjectIndexEntry, ProjectIndexStore};
 
@@ -613,7 +617,9 @@ impl UnlockedKeyStore {
         } else {
             None
         };
-        let ep_val = map.req_value(5).map_err(|_| StoreError::CorruptStoreEntry)?;
+        let ep_val = map
+            .req_value(5)
+            .map_err(|_| StoreError::CorruptStoreEntry)?;
         let CborValue::Array(ep_arr) = ep_val else {
             return Err(StoreError::CorruptStoreEntry);
         };
@@ -853,9 +859,10 @@ impl LocalRepo {
             write_seq: 0,
         };
         let sealed_ks = match salt_override {
-            Some(salt) => repo
-                .keystore
-                .seal_to_bytes_with_salt(rng, passphrase, argon_params, salt)?,
+            Some(salt) => {
+                repo.keystore
+                    .seal_to_bytes_with_salt(rng, passphrase, argon_params, salt)?
+            }
             None => repo.keystore.seal_to_bytes(rng, passphrase, argon_params)?,
         };
         atomic_write(
@@ -978,9 +985,7 @@ impl LocalRepo {
         rng: &mut R,
         store: &KeychainIdentityStore,
     ) -> Result<Self, StoreError> {
-        let seed = store
-            .load_seed()?
-            .ok_or(StoreError::KeyStoreAuthFailed)?;
+        let seed = store.load_seed()?.ok_or(StoreError::KeyStoreAuthFailed)?;
         let id = identity_from_seed(seed.expose_secret());
         Self::open_with_identity(worktree_root, rng, &id)
     }
@@ -1061,6 +1066,23 @@ impl LocalRepo {
         &self.keystore
     }
 
+    /// Returns `(object_count, chunk_count)` from `.alpha/meta.db` counters if upgraded,
+    /// falling back to directory counts for legacy pre-F2-4 repositories (`ADR-0030`).
+    #[must_use]
+    pub fn counters(&self) -> (usize, usize) {
+        let alpha_dir = self.alpha_dir();
+        if let Ok(Some(db)) = MetaDb::open_if_exists(&alpha_dir) {
+            if let Ok(counts) = db.counters() {
+                return counts;
+            }
+        }
+        let objects_dir = alpha_dir.join("objects");
+        let chunks_dir = alpha_dir.join("chunks");
+        let obj = fs::read_dir(&objects_dir).map(|d| d.count()).unwrap_or(0);
+        let chk = fs::read_dir(&chunks_dir).map(|d| d.count()).unwrap_or(0);
+        (obj, chk)
+    }
+
     /// Derives [`EpochKeys`] for the keystore's current active epoch.
     pub fn active_epoch_keys(&self) -> Result<EpochKeys, StoreError> {
         let ep = self.keystore.current_epoch()?;
@@ -1135,7 +1157,8 @@ impl LocalRepo {
             return Ok(Vec::new());
         }
         let raw = fs::read(&path).map_err(|_| StoreError::Io)?;
-        let CborValue::Array(items) = decode_canonical(&raw).map_err(|_| StoreError::CorruptStoreEntry)?
+        let CborValue::Array(items) =
+            decode_canonical(&raw).map_err(|_| StoreError::CorruptStoreEntry)?
         else {
             return Err(StoreError::CorruptStoreEntry);
         };
@@ -1618,7 +1641,12 @@ impl ChunkSource for LocalRepo {
         }
         let alpha_dir = self.alpha_dir();
         atomic_write(&alpha_dir, &path, &mut self.write_seq, stored)
-            .map_err(|_| VcsError::Storage("ALPHA-E-STORE-001"))
+            .map_err(|_| VcsError::Storage("ALPHA-E-STORE-001"))?;
+        if let Ok(Some(mut db)) = MetaDb::open_if_exists(&alpha_dir) {
+            db.record_chunk(&chunk_id, stored.len())
+                .map_err(|_| VcsError::Storage("ALPHA-E-STORE-001"))?;
+        }
+        Ok(())
     }
 
     fn get_chunk(&self, chunk_id: &[u8; 32]) -> Result<Vec<u8>, VcsError> {

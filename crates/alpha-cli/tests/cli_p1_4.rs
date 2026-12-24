@@ -9,7 +9,7 @@ use std::path::Path;
 
 use alpha_cli::{run_cli, CliEnv, EXIT_ERROR, EXIT_OK, EXIT_SINGLE_COPY_AMBER, EXIT_USAGE};
 use alpha_crypto::{Argon2idParams, Clock, Rng};
-use alpha_store::SINGLE_COPY_AMBER_LABEL;
+use alpha_store::{KeychainIdentityStore, ProjectIndexStore, SINGLE_COPY_AMBER_LABEL};
 
 struct StepClock(u64);
 impl Clock for StepClock {
@@ -42,6 +42,11 @@ fn make_env(cwd: &Path, passphrase: &'static [u8]) -> CliEnv {
         t_cost: 1,
         p_cost: 1,
     };
+    let id_dir = cwd.join(".test-alpha-home");
+    env.identity_store = Some(KeychainIdentityStore::with_fallback_dir(id_dir.clone()));
+    env.project_index_store = Some(ProjectIndexStore::with_path(
+        id_dir.join("project_index.cbor"),
+    ));
     env
 }
 
@@ -78,12 +83,18 @@ fn cli_init_durability_exit_codes_0_and_9() {
     // 1. `r_min = 2` without `--accept-single-copy` -> exit 1 (`ALPHA-E-STORE-008`)
     let dir1 = tempfile::tempdir().expect("dir1");
     let mut env1 = make_env(dir1.path(), b"pw1");
-    assert_eq!(run(&mut env1, &["alpha", "init", "--r-min", "2"]), EXIT_ERROR);
+    assert_eq!(
+        run(&mut env1, &["alpha", "init", "--r-min", "2"]),
+        EXIT_ERROR
+    );
     assert!(env1.stderr_str().contains("ALPHA-E-STORE-008"));
 
     // 2. `--r-min 2 --accept-single-copy` -> exit 9 (`Single copy: no redundancy`, advises `alpha storage add`)
     assert_eq!(
-        run(&mut env1, &["alpha", "init", "--r-min", "2", "--accept-single-copy"]),
+        run(
+            &mut env1,
+            &["alpha", "init", "--r-min", "2", "--accept-single-copy"]
+        ),
         EXIT_SINGLE_COPY_AMBER
     );
     assert!(env1.stderr_str().contains(SINGLE_COPY_AMBER_LABEL));

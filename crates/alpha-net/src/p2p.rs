@@ -1,4 +1,4 @@
-//! Embedded `iroh` P2P QUIC transport (`IrohSyncTransport`, `AlphaP2pNode`) over `b"alpha/alp1/1"`.
+//! Embedded `iroh` P2P QUIC transport (`IrohSyncTransport`, `AlphaP2pNode`) over `b"alpha/sync/1"` (`ADR-0029`).
 //!
 //! Native-only (`#![cfg(not(target_arch = "wasm32"))]`), `#![forbid(unsafe_code)]`, zero plaintext
 //! leaves `.alpha/`, and all payloads are E2EE (`QUIC TLS 1.3` + Alpha `ALP1` AEAD).
@@ -24,17 +24,23 @@ use alpha_node::{
 use alpha_proto::{SyncEnvelope, SyncMessage, WireErrorCode};
 use alpha_refs::{open_ref_meta, KeyStore, RefId, RefLogStateMachine, RefStore};
 use alpha_store::LocalRepo;
-use alpha_vcs::{build_manifest, collect_reachable_set, ChunkSource, InMemoryVcsStore, ObjectStore};
+use alpha_vcs::{
+    build_manifest, collect_reachable_set, ChunkSource, InMemoryVcsStore, ObjectStore,
+};
 use iroh::endpoint::Connection;
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey as IrohSecretKey, TransportAddr};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey as IrohSecretKey,
+    TransportAddr,
+};
 use tokio::runtime::Runtime;
 
 use crate::{
     open_manifest_ptr, pull_from_network, push_snapshot_to_network, seal_manifest_ptr, NetError,
-    PullReport, PushReport, SyncTransport,
+    PullReport, PushReport, SyncTransport, Transport,
 };
 
-pub const ALPHA_ALP1_ALPN: &[u8] = b"alpha/alp1/1";
+pub const ALPHA_SYNC_ALPN: &[u8] = b"alpha/sync/1";
+const RELAYS_FILE_NAME: &str = "relays.cbor";
 const TICKET_PREFIX: &str = "alpha-iroh-v1:";
 const ALPHA_ID_PREFIX: &str = "alpha-id:";
 const MAX_QUIC_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -174,10 +180,7 @@ fn encode_ticket(
         ),
         (CborValue::Unsigned(1), CborValue::Array(relays)),
         (CborValue::Unsigned(2), CborValue::Array(ip_addrs)),
-        (
-            CborValue::Unsigned(3),
-            CborValue::Bytes(auth_pk.to_vec()),
-        ),
+        (CborValue::Unsigned(3), CborValue::Bytes(auth_pk.to_vec())),
         (CborValue::Unsigned(4), CborValue::Bytes(cert_bytes)),
     ]);
     let cbor = encode_canonical(&val)?;
@@ -320,14 +323,75 @@ struct PeerServerState {
     alpha_dir: Option<PathBuf>,
     storage_node: StorageNode<DiskChunkStore, WallClock>,
     authority: AuthorityGroup<WallClock>,
+    local_cert: SignedObject<NodeCert>,
+    revoked_nodes: BTreeSet<[u8; 32]>,
     join_epoch0_envelope: Option<Vec<u8>>,
     pending_incoming: AtomicBool,
 }
 
+/// Validates a peer's [`SignedObject<NodeCert>`] signature, validity window, node-id binding, and revocation status.
+pub fn validate_node_cert(
+    cert: &SignedObject<NodeCert>,
+    expected_node_id: Option<&[u8; 32]>,
+    now_ms: u64,
+    revoked: &BTreeSet<[u8; 32]>,
+) -> Result<(), NetError> {
+    let raw = encode_canonical(&cert.to_cbor())?;
+    if SignedObject::<NodeCert>::decode_and_verify(&raw).is_err() {
+        return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+    }
+    if now_ms < cert.body.not_before || now_ms > cert.body.not_after {
+        return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+    }
+    if revoked.contains(&cert.body.node_id) {
+        return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+    }
+    if let Some(expected) = expected_node_id {
+        if &cert.body.node_id != expected {
+            return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+        }
+    }
+    Ok(())
+}
+
+/// Loads explicitly configured relay URLs from `.alpha/relays.cbor` (empty by default per `ADR-0029`).
+pub fn load_relays(repo_path: &Path) -> Result<Vec<String>, NetError> {
+    let path = repo_path.join(".alpha").join(RELAYS_FILE_NAME);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read(&path).map_err(|_| NetError::TransportFailed)?;
+    let CborValue::Array(items) = decode_canonical(&raw)? else {
+        return Err(NetError::TransportFailed);
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if let CborValue::Text(s) = item {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// Persists explicitly configured relay URLs to `.alpha/relays.cbor` (`ADR-0029`).
+pub fn save_relays(repo_path: &Path, relays: &[String]) -> Result<(), NetError> {
+    let alpha_dir = repo_path.join(".alpha");
+    fs::create_dir_all(&alpha_dir).map_err(|_| NetError::TransportFailed)?;
+    let arr = CborValue::Array(relays.iter().cloned().map(CborValue::Text).collect());
+    let encoded = encode_canonical(&arr)?;
+    fs::write(alpha_dir.join(RELAYS_FILE_NAME), encoded).map_err(|_| NetError::TransportFailed)
+}
+
+type PeerStateInit = (
+    Arc<Mutex<PeerServerState>>,
+    [u8; 32],
+    SignedObject<NodeCert>,
+);
+
 fn build_peer_state(
     node_secret: &SecretKey,
     repo_path: Option<&Path>,
-) -> Result<(Arc<Mutex<PeerServerState>>, [u8; 32], SignedObject<NodeCert>), NetError> {
+) -> Result<PeerStateInit, NetError> {
     let alpha_dir = match repo_path {
         Some(p) => p.join(".alpha"),
         None => std::env::temp_dir().join("alpha-p2p-ephemeral"),
@@ -339,9 +403,8 @@ fn build_peer_state(
     let auth_secret = SecretKey::from_bytes(blake3_hash(b"alpha-p2p-auth-key-v1"));
     let auth_pk = ed25519_public_key(&auth_secret);
     let now_ms = WallClock.now_ms();
-    let mut authority =
-        AuthorityGroup::new(WallClock, auth_pk, vec![auth_secret.duplicate()], 1)
-            .map_err(|_| NetError::TransportFailed)?;
+    let mut authority = AuthorityGroup::new(WallClock, auth_pk, vec![auth_secret.duplicate()], 1)
+        .map_err(|_| NetError::TransportFailed)?;
     let cert = SignedObject::sign(
         SUITE_ID_V1,
         &auth_secret,
@@ -379,6 +442,8 @@ fn build_peer_state(
             alpha_dir: Some(alpha_dir),
             storage_node,
             authority,
+            local_cert: cert.clone(),
+            revoked_nodes: BTreeSet::new(),
             join_epoch0_envelope: None,
             pending_incoming: AtomicBool::new(false),
         })),
@@ -445,6 +510,49 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
             let Ok(conn) = incoming.await else {
                 return;
             };
+            // ADR-0029: Enforce valid, unrevoked NodeCert handshake before any application frame.
+            let remote_id = *conn.remote_id().as_bytes();
+            let Ok((mut hs_send, mut hs_recv)) = conn.accept_bi().await else {
+                conn.close(1u32.into(), b"ALPHA-E-NET-102: missing handshake");
+                return;
+            };
+            let Ok(peer_cert_bytes) = read_framed_stream(&mut hs_recv).await else {
+                conn.close(1u32.into(), b"ALPHA-E-NET-102: invalid handshake");
+                return;
+            };
+            let local_cert_bytes = {
+                let Ok(guard) = st.lock() else {
+                    conn.close(1u32.into(), b"ALPHA-E-NET-102: state lock");
+                    return;
+                };
+                let Ok(peer_cert) = SignedObject::<NodeCert>::decode_and_verify(&peer_cert_bytes)
+                else {
+                    conn.close(1u32.into(), b"ALPHA-E-NET-102: bad NodeCert signature");
+                    return;
+                };
+                if validate_node_cert(
+                    &peer_cert,
+                    Some(&remote_id),
+                    WallClock.now_ms(),
+                    &guard.revoked_nodes,
+                )
+                .is_err()
+                {
+                    conn.close(1u32.into(), b"ALPHA-E-NET-102: unauthorized NodeCert");
+                    return;
+                }
+                match encode_canonical(&guard.local_cert.to_cbor()) {
+                    Ok(b) => b,
+                    Err(_) => return,
+                }
+            };
+            if write_framed_stream(&mut hs_send, &local_cert_bytes)
+                .await
+                .is_err()
+            {
+                return;
+            }
+
             while let Ok((mut send, mut recv)) = conn.accept_bi().await {
                 let Ok(frame) = read_framed_stream(&mut recv).await else {
                     break;
@@ -470,9 +578,10 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                 }
                                 reply
                             }
-                            SyncMessage::DirectoryQuery { project_id, chunk_ids }
-                                if *project_id == [0u8; 16] && chunk_ids == &[[0xFFu8; 32]] =>
-                            {
+                            SyncMessage::DirectoryQuery {
+                                project_id,
+                                chunk_ids,
+                            } if *project_id == [0u8; 16] && chunk_ids == &[[0xFFu8; 32]] => {
                                 let msg = match guard
                                     .alpha_dir
                                     .as_deref()
@@ -501,9 +610,10 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                     .encode_frame()
                                     .unwrap_or_default()
                             }
-                            SyncMessage::DirectoryQuery { project_id: _, chunk_ids }
-                                if chunk_ids == &[[0xFEu8; 32]] =>
-                            {
+                            SyncMessage::DirectoryQuery {
+                                project_id: _,
+                                chunk_ids,
+                            } if chunk_ids == &[[0xFEu8; 32]] => {
                                 guard.pending_incoming.store(true, Ordering::Release);
                                 SyncEnvelope::new(
                                     env.request_id,
@@ -516,9 +626,10 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                 .encode_frame()
                                 .unwrap_or_default()
                             }
-                            SyncMessage::DirectoryQuery { project_id, chunk_ids }
-                                if *project_id == [0u8; 16] && chunk_ids.is_empty() =>
-                            {
+                            SyncMessage::DirectoryQuery {
+                                project_id,
+                                chunk_ids,
+                            } if *project_id == [0u8; 16] && chunk_ids.is_empty() => {
                                 let msg = match guard
                                     .alpha_dir
                                     .as_deref()
@@ -566,22 +677,37 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
     }
 }
 
-/// Embedded serverless `iroh` P2P node servicing incoming & outgoing `b"alpha/alp1/1"` sync.
+/// Embedded serverless `iroh` P2P node servicing incoming & outgoing `b"alpha/sync/1"` sync (`ADR-0029`).
 pub struct AlphaP2pNode {
     runtime: Arc<Runtime>,
     endpoint: Endpoint,
     node_id: [u8; 32],
     auth_pk: [u8; 32],
     node_cert: SignedObject<NodeCert>,
+    relay_urls: Vec<String>,
     state: Arc<Mutex<PeerServerState>>,
     accept_task: tokio::task::JoinHandle<()>,
 }
 
 impl AlphaP2pNode {
-    /// Starts an embedded `iroh::Endpoint` with discovery and spawns `handle_incoming_sync`.
+    /// Starts an embedded `iroh::Endpoint` with no default relays/discovery (`ADR-0029`),
+    /// loading any network-configured relays from `repo_path/.alpha/relays.cbor`.
     pub fn start_blocking(
         secret_key_bytes: Option<[u8; 32]>,
         repo_path: Option<PathBuf>,
+    ) -> Result<Self, NetError> {
+        let relays = repo_path
+            .as_deref()
+            .and_then(|p| load_relays(p).ok())
+            .unwrap_or_default();
+        Self::start_with_relays(secret_key_bytes, repo_path, &relays)
+    }
+
+    /// Starts an embedded `iroh::Endpoint` with explicit `relay_urls` (`RelayMode::Disabled` when empty).
+    pub fn start_with_relays(
+        secret_key_bytes: Option<[u8; 32]>,
+        repo_path: Option<PathBuf>,
+        relay_urls: &[String],
     ) -> Result<Self, NetError> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -605,13 +731,26 @@ impl AlphaP2pNode {
             });
         let iroh_sk = IrohSecretKey::from_bytes(&sk_bytes);
         let alpha_sk = SecretKey::from_bytes(sk_bytes);
-        let (state, auth_pk, node_cert) =
-            build_peer_state(&alpha_sk, repo_path.as_deref())?;
+        let (state, auth_pk, node_cert) = build_peer_state(&alpha_sk, repo_path.as_deref())?;
+
+        let relay_mode = if relay_urls.is_empty() {
+            RelayMode::Disabled
+        } else {
+            let mut parsed = Vec::with_capacity(relay_urls.len());
+            for u in relay_urls {
+                let url = u
+                    .parse::<RelayUrl>()
+                    .map_err(|_| NetError::TransportFailed)?;
+                parsed.push(url);
+            }
+            RelayMode::Custom(RelayMap::from_iter(parsed))
+        };
 
         let endpoint = runtime.block_on(async {
-            Endpoint::builder(iroh::endpoint::presets::N0)
+            Endpoint::builder(iroh::endpoint::presets::Minimal)
                 .secret_key(iroh_sk)
-                .alpns(vec![ALPHA_ALP1_ALPN.to_vec()])
+                .relay_mode(relay_mode)
+                .alpns(vec![ALPHA_SYNC_ALPN.to_vec()])
                 .bind()
                 .await
                 .map_err(|_| NetError::TransportFailed)
@@ -629,9 +768,60 @@ impl AlphaP2pNode {
             node_id,
             auth_pk,
             node_cert,
+            relay_urls: relay_urls.to_vec(),
             state,
             accept_task,
         })
+    }
+
+    #[must_use]
+    pub fn relay_urls(&self) -> &[String] {
+        &self.relay_urls
+    }
+
+    /// Marks `node_id` as revoked so any existing or future handshake from it is rejected.
+    pub fn revoke_peer(&self, node_id: [u8; 32]) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.revoked_nodes.insert(node_id);
+        }
+    }
+
+    fn connect_and_handshake(&self, decoded: &DecodedTicket) -> Result<Connection, NetError> {
+        let now_ms = WallClock.now_ms();
+        let revoked = self
+            .state
+            .lock()
+            .map(|g| g.revoked_nodes.clone())
+            .unwrap_or_default();
+        validate_node_cert(&decoded.node_cert, Some(&decoded.node_id), now_ms, &revoked)?;
+        let local_cert_bytes = encode_canonical(&self.node_cert.to_cbor())?;
+        let peer_id = decoded.node_id;
+        let conn = self.runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                let conn = self
+                    .endpoint
+                    .connect(decoded.endpoint_addr.clone(), ALPHA_SYNC_ALPN)
+                    .await
+                    .map_err(|_| NetError::TransportFailed)?;
+                let (mut hs_send, mut hs_recv) = conn
+                    .open_bi()
+                    .await
+                    .map_err(|_| NetError::TransportFailed)?;
+                write_framed_stream(&mut hs_send, &local_cert_bytes).await?;
+                let peer_cert_bytes = read_framed_stream(&mut hs_recv).await?;
+                let peer_cert = SignedObject::<NodeCert>::decode_and_verify(&peer_cert_bytes)?;
+                if validate_node_cert(&peer_cert, Some(&peer_id), WallClock.now_ms(), &revoked)
+                    .is_err()
+                {
+                    conn.close(1u32.into(), b"ALPHA-E-NET-102: unauthorized NodeCert");
+                    return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+                }
+                Ok(conn)
+            })
+            .await
+            .map_err(|_| NetError::TransportFailed)?
+        })?;
+        Ok(conn)
     }
 
     #[must_use]
@@ -688,12 +878,12 @@ impl AlphaP2pNode {
 
         let mut req_id = 1u64;
         for (idx, raw) in local_entries.iter().skip(existing_count).enumerate() {
-            let original_signed = if let Ok(seq_entry) = SequencedRefLogEntry::decode_and_verify(raw)
-            {
-                seq_entry.entry
-            } else {
-                SignedObject::<RefLogEntry>::decode_and_verify(raw)?
-            };
+            let original_signed =
+                if let Ok(seq_entry) = SequencedRefLogEntry::decode_and_verify(raw) {
+                    seq_entry.entry
+                } else {
+                    SignedObject::<RefLogEntry>::decode_and_verify(raw)?
+                };
             let expected_seq = (existing_count + idx + 1) as u64;
             let mut entry = original_signed.body.clone();
             let already_manifested = !entry.manifest_ptr_ct.is_empty();
@@ -822,17 +1012,14 @@ impl AlphaP2pNode {
         new_snapshot_id: alpha_format::ObjectId,
     ) -> Result<PushReport, NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.runtime.block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                self.endpoint
-                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
-            )
-            .await
-            .map_err(|_| NetError::TransportFailed)?
-            .map_err(|_| NetError::TransportFailed)
-        })?;
-        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let conn = self.connect_and_handshake(&decoded)?;
+        let mut transport = IrohSyncTransport::new(
+            self.runtime.clone(),
+            conn,
+            self.node_id,
+            decoded.node_id,
+            self.relay_urls.clone(),
+        );
         let ek = repo
             .active_epoch_keys()
             .map_err(|_| NetError::TransportFailed)?;
@@ -876,10 +1063,11 @@ impl AlphaP2pNode {
         let start_idx = remote_sm.last_seq() as usize;
         if local_entries.len() > start_idx {
             let mut expected_prev = *remote_sm.last_body_hash();
-            let mut expected_seq = remote_sm.last_seq() + 1;
             let mut chain_ok = true;
             let mut to_push: Vec<SignedObject<RefLogEntry>> = Vec::new();
-            for raw in &local_entries[start_idx..] {
+            for (expected_seq, raw) in
+                (remote_sm.last_seq() + 1..).zip(local_entries[start_idx..].iter())
+            {
                 let signed = if let Ok(seq_e) = SequencedRefLogEntry::decode_and_verify(raw) {
                     seq_e.entry
                 } else {
@@ -894,7 +1082,6 @@ impl AlphaP2pNode {
                 }
                 let canonical_body = encode_canonical(&signed.body.to_cbor_body()?)?;
                 expected_prev = blake3_hash(&canonical_body);
-                expected_seq += 1;
                 to_push.push(signed);
             }
             if chain_ok && !to_push.is_empty() {
@@ -1027,9 +1214,10 @@ impl AlphaP2pNode {
         let mut local_sm = RefLogStateMachine::replay_signed_store(project_id, repo)?;
         let mut guard = self.state.lock().map_err(|_| NetError::TransportFailed)?;
         guard.pending_incoming.store(false, Ordering::Release);
-        let entries = guard
-            .authority
-            .get_reflog_entries(&project_id, local_sm.last_seq(), usize::MAX);
+        let entries =
+            guard
+                .authority
+                .get_reflog_entries(&project_id, local_sm.last_seq(), usize::MAX);
         let mut applied = 0usize;
         let mut req_id = 1u64;
         for raw_seq in entries {
@@ -1039,8 +1227,7 @@ impl AlphaP2pNode {
             }
             local_sm.apply_sequenced_entry(&sequenced, WallClock.now_ms(), &[self.auth_pk], 1)?;
             if !sequenced.entry.body.manifest_ptr_ct.is_empty() {
-                let manifest_refs =
-                    open_manifest_ptr(&ek, &sequenced.entry.body.manifest_ptr_ct)?;
+                let manifest_refs = open_manifest_ptr(&ek, &sequenced.entry.body.manifest_ptr_ct)?;
                 let mut manifest_bytes = Vec::new();
                 for cr in &manifest_refs {
                     req_id += 1;
@@ -1093,19 +1280,20 @@ impl AlphaP2pNode {
     }
 
     /// Sends a lightweight `RefUpdated` notification to a peer so online collaborators pull immediately.
-    pub fn notify_peer_ref_updated(&self, ticket: &str, project_id: [u8; 16]) -> Result<(), NetError> {
+    pub fn notify_peer_ref_updated(
+        &self,
+        ticket: &str,
+        project_id: [u8; 16],
+    ) -> Result<(), NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.runtime.block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                self.endpoint
-                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
-            )
-            .await
-            .map_err(|_| NetError::TransportFailed)?
-            .map_err(|_| NetError::TransportFailed)
-        })?;
-        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let conn = self.connect_and_handshake(&decoded)?;
+        let mut transport = IrohSyncTransport::new(
+            self.runtime.clone(),
+            conn,
+            self.node_id,
+            decoded.node_id,
+            self.relay_urls.clone(),
+        );
         let req = SyncEnvelope::new(
             1,
             SyncMessage::DirectoryQuery {
@@ -1124,17 +1312,14 @@ impl AlphaP2pNode {
         ticket: &str,
     ) -> Result<PullReport, NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.runtime.block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                self.endpoint
-                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
-            )
-            .await
-            .map_err(|_| NetError::TransportFailed)?
-            .map_err(|_| NetError::TransportFailed)
-        })?;
-        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let conn = self.connect_and_handshake(&decoded)?;
+        let mut transport = IrohSyncTransport::new(
+            self.runtime.clone(),
+            conn,
+            self.node_id,
+            decoded.node_id,
+            self.relay_urls.clone(),
+        );
         let ek = repo
             .active_epoch_keys()
             .map_err(|_| NetError::TransportFailed)?;
@@ -1161,19 +1346,19 @@ impl AlphaP2pNode {
     }
 
     /// Queries a remote peer's `project_id` and optional passphrase-sealed epoch 0 envelope.
-    pub fn query_peer_join_info(&self, ticket: &str) -> Result<([u8; 16], Option<Vec<u8>>), NetError> {
+    pub fn query_peer_join_info(
+        &self,
+        ticket: &str,
+    ) -> Result<([u8; 16], Option<Vec<u8>>), NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.runtime.block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                self.endpoint
-                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
-            )
-            .await
-            .map_err(|_| NetError::TransportFailed)?
-            .map_err(|_| NetError::TransportFailed)
-        })?;
-        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let conn = self.connect_and_handshake(&decoded)?;
+        let mut transport = IrohSyncTransport::new(
+            self.runtime.clone(),
+            conn,
+            self.node_id,
+            decoded.node_id,
+            self.relay_urls.clone(),
+        );
         let req = SyncEnvelope::new(
             1,
             SyncMessage::DirectoryQuery {
@@ -1212,17 +1397,14 @@ impl AlphaP2pNode {
     /// Queries a remote peer's `project_id` over `iroh` before initializing a local clone.
     pub fn query_peer_project_id(&self, ticket: &str) -> Result<[u8; 16], NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.runtime.block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                self.endpoint
-                    .connect(decoded.endpoint_addr.clone(), ALPHA_ALP1_ALPN),
-            )
-            .await
-            .map_err(|_| NetError::TransportFailed)?
-            .map_err(|_| NetError::TransportFailed)
-        })?;
-        let mut transport = IrohSyncTransport::new(self.runtime.clone(), conn, decoded.node_id);
+        let conn = self.connect_and_handshake(&decoded)?;
+        let mut transport = IrohSyncTransport::new(
+            self.runtime.clone(),
+            conn,
+            self.node_id,
+            decoded.node_id,
+            self.relay_urls.clone(),
+        );
         let req = SyncEnvelope::new(
             1,
             SyncMessage::DirectoryQuery {
@@ -1288,7 +1470,11 @@ pub fn sync_auto_pull<F>(
     mut materialize: F,
 ) -> Result<AutoPullOutcome, NetError>
 where
-    F: FnMut(&mut LocalRepo, Option<alpha_format::ObjectId>, alpha_format::ObjectId) -> Result<(), NetError>,
+    F: FnMut(
+        &mut LocalRepo,
+        Option<alpha_format::ObjectId>,
+        alpha_format::ObjectId,
+    ) -> Result<(), NetError>,
 {
     let mut total_applied = node.absorb_authority_into_repo(repo)?;
     let p2p_targets: Vec<&String> = replicas
@@ -1345,16 +1531,26 @@ where
 pub struct IrohSyncTransport {
     runtime: Arc<Runtime>,
     conn: Connection,
+    local_id: [u8; 32],
     peer_id: [u8; 32],
+    relay_urls: Vec<String>,
 }
 
 impl IrohSyncTransport {
     #[must_use]
-    pub fn new(runtime: Arc<Runtime>, conn: Connection, peer_id: [u8; 32]) -> Self {
+    pub fn new(
+        runtime: Arc<Runtime>,
+        conn: Connection,
+        local_id: [u8; 32],
+        peer_id: [u8; 32],
+        relay_urls: Vec<String>,
+    ) -> Self {
         Self {
             runtime,
             conn,
+            local_id,
             peer_id,
+            relay_urls,
         }
     }
 
@@ -1392,6 +1588,27 @@ impl SyncTransport for IrohSyncTransport {
     }
 }
 
+impl Transport for IrohSyncTransport {
+    fn alpn(&self) -> &[u8] {
+        ALPHA_SYNC_ALPN
+    }
+
+    fn local_node_id(&self) -> [u8; 32] {
+        self.local_id
+    }
+
+    fn relay_urls(&self) -> Vec<String> {
+        self.relay_urls.clone()
+    }
+
+    fn send_frame(&mut self, peer_id: &[u8; 32], frame: &[u8]) -> Result<Vec<u8>, NetError> {
+        if peer_id != &self.peer_id {
+            return Err(NetError::TransportFailed);
+        }
+        self.exchange_frame(frame)
+    }
+}
+
 /// Connects to `ticket` using an ephemeral `AlphaP2pNode` and pushes `branch_name` head.
 pub fn sync_push_to_ticket(
     repo_path: &Path,
@@ -1400,12 +1617,13 @@ pub fn sync_push_to_ticket(
     ticket: &str,
 ) -> Result<PushReport, NetError> {
     let mut rng = OsRng;
-    let repo = LocalRepo::open(repo_path, &mut rng, passphrase)
-        .map_err(|_| NetError::TransportFailed)?;
+    let repo =
+        LocalRepo::open(repo_path, &mut rng, passphrase).map_err(|_| NetError::TransportFailed)?;
     let ek = repo
         .active_epoch_keys()
         .map_err(|_| NetError::TransportFailed)?;
-    let meta = alpha_refs::resolve_ref_by_name(&repo, &ek.metadata_key, repo.project_id(), branch_name)?;
+    let meta =
+        alpha_refs::resolve_ref_by_name(&repo, &ek.metadata_key, repo.project_id(), branch_name)?;
     let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
     let snap_id = sm
         .head(&meta.ref_id)
@@ -1424,8 +1642,8 @@ pub fn sync_pull_from_ticket(
     ticket: &str,
 ) -> Result<PullReport, NetError> {
     let mut rng = OsRng;
-    let mut repo = LocalRepo::open(repo_path, &mut rng, passphrase)
-        .map_err(|_| NetError::TransportFailed)?;
+    let mut repo =
+        LocalRepo::open(repo_path, &mut rng, passphrase).map_err(|_| NetError::TransportFailed)?;
     let node = AlphaP2pNode::start_blocking(None, Some(repo_path.to_path_buf()))?;
     let res = node.pull_repo_from_ticket(&mut repo, ticket);
     node.shutdown();

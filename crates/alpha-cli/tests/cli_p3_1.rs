@@ -8,6 +8,7 @@ use std::path::Path;
 
 use alpha_cli::{run_cli, CliEnv, EXIT_OK, EXIT_SINGLE_COPY_AMBER};
 use alpha_crypto::{Argon2idParams, Clock, Rng};
+use alpha_store::{KeychainIdentityStore, ProjectIndexStore};
 
 struct StepClock(u64);
 impl Clock for StepClock {
@@ -40,6 +41,11 @@ fn make_env(cwd: &Path, passphrase: &'static [u8], seed: u64) -> CliEnv {
         t_cost: 1,
         p_cost: 1,
     };
+    let id_dir = cwd.join(".test-alpha-home");
+    env.identity_store = Some(KeychainIdentityStore::with_fallback_dir(id_dir.clone()));
+    env.project_index_store = Some(ProjectIndexStore::with_path(
+        id_dir.join("project_index.cbor"),
+    ));
     env
 }
 

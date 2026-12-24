@@ -31,22 +31,22 @@ pub fn identity_from_seed(seed: &[u8; 32]) -> IdentityKeys {
 
 /// Generates a fresh 32-byte Ed25519 identity seed, its [`IdentityKeys`], and a 24-word
 /// English BIP-39 recovery phrase.
-pub fn generate_identity<R: Rng + ?Sized>(rng: &mut R) -> (IdentityKeys, String) {
+pub fn generate_identity<R: Rng + ?Sized>(
+    rng: &mut R,
+) -> Result<(IdentityKeys, String), CryptoError> {
     let mut seed = [0u8; 32];
     rng.fill(&mut seed);
-    let mnemonic = identity_to_mnemonic(&seed);
+    let mnemonic = identity_to_mnemonic(&seed)?;
     let keys = identity_from_seed(&seed);
     seed.zeroize();
-    (keys, mnemonic)
+    Ok((keys, mnemonic))
 }
 
 /// Encodes a 32-byte identity seed as a checksummed 24-word English BIP-39 mnemonic.
-#[must_use]
-pub fn identity_to_mnemonic(seed: &[u8; 32]) -> String {
-    // 32 bytes (256 bits) is always a valid BIP-39 entropy length (24 words).
+pub fn identity_to_mnemonic(seed: &[u8; 32]) -> Result<String, CryptoError> {
     let m = Mnemonic::from_entropy_in(Language::English, seed)
-        .expect("32-byte entropy is always valid for 24-word BIP-39");
-    m.to_string()
+        .map_err(|_| CryptoError::InvalidMnemonic)?;
+    Ok(m.to_string())
 }
 
 /// Verifies a 24-word English BIP-39 recovery phrase and returns the 32-byte seed.
@@ -103,11 +103,11 @@ mod tests {
     #[test]
     fn identity_bip39_roundtrip_yields_same_node_id() {
         let mut rng = TestRng(0xCAFE_BABE_1234_5678);
-        let (keys, mnemonic) = generate_identity(&mut rng);
+        let (keys, mnemonic) = generate_identity(&mut rng).expect("generate");
         let words: Vec<&str> = mnemonic.split_whitespace().collect();
         assert_eq!(words.len(), 24);
 
-        let exported = identity_to_mnemonic(keys.signing_secret.expose_secret());
+        let exported = identity_to_mnemonic(keys.signing_secret.expose_secret()).expect("export");
         assert_eq!(exported, mnemonic);
 
         let restored = identity_from_mnemonic(&mnemonic).expect("valid 24-word mnemonic");
@@ -122,12 +122,16 @@ mod tests {
     #[test]
     fn identity_bip39_rejects_swapped_or_typoed_word() {
         let mut rng = TestRng(0xDEAD_BEEF_9988_7766);
-        let (_keys, mnemonic) = generate_identity(&mut rng);
+        let (_keys, mnemonic) = generate_identity(&mut rng).expect("generate");
         let mut words: Vec<&str> = mnemonic.split_whitespace().collect();
         assert_eq!(words.len(), 24);
 
         // Replace last word (checksum word) with a different valid BIP-39 word.
-        words[23] = if words[23] == "abandon" { "ability" } else { "abandon" };
+        words[23] = if words[23] == "abandon" {
+            "ability"
+        } else {
+            "abandon"
+        };
         let bad = words.join(" ");
         let err = identity_from_mnemonic(&bad).expect_err("checksum mismatch must fail");
         assert_eq!(err, CryptoError::InvalidMnemonic);

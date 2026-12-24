@@ -1,0 +1,11 @@
+{
+  "command": "init",
+  "steps": [
+    {
+      "args": ["alpha", "init", "--r-min", "2", "--accept-single-copy"],
+      "exit_code": 9,
+      "stdout": "Initialized empty Alpha repository.\n",
+      "stderr": "warning: Single copy: no redundancy. Run 'alpha storage add' to add replicas.\n"
+    }
+  ]
+}

@@ -38,14 +38,22 @@ case "${1:-all}" in
   test)      cargo test --workspace ;;
   deny)      cargo deny check ;;
   audit)     cargo audit ;;
+  sbom)      bash scripts/generate-sbom.sh ;;
   wasm)      wasm_build ;;
   wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-vcs -p alpha-refs -p alpha-proto -p alpha-mls -p alpha-authority -p alpha-collab -p alpha-gov -p alpha-ffi ;;
+  parity)    bash scripts/check-core-parity.sh ;;
+  fuzz)      bash scripts/check-fuzz-targets.sh ;;
+  no-panics) bash scripts/check-no-panics.sh ;;
   all)
+    "$0" parity
+    "$0" fuzz
+    "$0" no-panics
     "$0" fmt
     "$0" clippy
     "$0" test
     "$0" deny
     "$0" audit
+    "$0" sbom
     "$0" wasm
     "$0" wasm-test
     ;;

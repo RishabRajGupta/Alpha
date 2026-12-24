@@ -14,7 +14,8 @@ Naming (ADR-0022): product `Alpha`, workspace `alpha`, CLI binary `alpha` (was `
   or keys. Never log secrets, filenames, branch names, commit messages, or content.
 - **Independent VCS:** Never use, link, or shell out to `git` or `libgit2`.
 - **Rust core:** Core crates (`alpha-crypto`, `alpha-format`, `alpha-chunker`,
-  `alpha-vcs`, `alpha-refs`, `alpha-proto`, `alpha-mls`) are `alloc`-only,
+  `alpha-vcs`, `alpha-refs`, `alpha-proto`, `alpha-mls`, `alpha-collab`,
+  `alpha-gov`) are `alloc`-only,
   compile to `wasm32-unknown-unknown`, and take `Clock`, `Rng`, `ObjectStore`,
   `ChunkSource`, `KeyStore`, and `RefStore` as injected traits.
 - **Crypto:** Approved primitives and crates only. No custom crypto. Enforce
@@ -35,7 +36,7 @@ Naming (ADR-0022): product `Alpha`, workspace `alpha`, CLI binary `alpha` (was `
 ```
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --workspace
 cargo deny check && cargo audit
-cargo build --target wasm32-unknown-unknown -p alpha-crypto -p alpha-format -p alpha-chunker -p alpha-vcs -p alpha-refs -p alpha-proto -p alpha-mls
+cargo build --target wasm32-unknown-unknown -p alpha-crypto -p alpha-format -p alpha-chunker -p alpha-vcs -p alpha-refs -p alpha-proto -p alpha-mls -p alpha-collab -p alpha-gov
 cargo test -p alpha-sim -- --seed <N>
 ```
 (During Phase 0, only the crates created so far are built; remaining core crates are added strictly in task order per v1.0 Section 4.)

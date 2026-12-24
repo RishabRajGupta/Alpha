@@ -133,7 +133,8 @@ impl KeychainIdentityStore {
                 if let Ok(pw) = entry.get_password() {
                     let pw = Zeroizing::new(pw);
                     if let Ok(bytes) = decode_hex_32(pw.trim()) {
-                        legacy_seed = Some((SecretKey::from_bytes(bytes), os_keychain_backend_label()));
+                        legacy_seed =
+                            Some((SecretKey::from_bytes(bytes), os_keychain_backend_label()));
                     }
                 }
             }
@@ -201,7 +202,8 @@ impl KeychainIdentityStore {
         created_at: u64,
         passphrase: Option<&[u8]>,
     ) -> Result<(IdentityRecord, IdentityKeys, String), StoreError> {
-        let (keys, mnemonic) = generate_identity(rng);
+        let (keys, mnemonic) =
+            generate_identity(rng).map_err(|_| StoreError::KeyStoreAuthFailed)?;
         let rec = self.store_identity_record(
             keys.signing_secret.expose_secret(),
             &keys.signing_public,
@@ -221,13 +223,8 @@ impl KeychainIdentityStore {
         passphrase: Option<&[u8]>,
     ) -> Result<(IdentityRecord, IdentityKeys), StoreError> {
         let keys = identity_from_seed(seed);
-        let rec = self.store_identity_record(
-            seed,
-            &keys.signing_public,
-            label,
-            created_at,
-            passphrase,
-        )?;
+        let rec =
+            self.store_identity_record(seed, &keys.signing_public, label, created_at, passphrase)?;
         Ok((rec, keys))
     }
 
@@ -521,7 +518,7 @@ fn decode_hex_32(s: &str) -> Result<[u8; 32], StoreError> {
         return Err(StoreError::CorruptStoreEntry);
     }
     let mut out = [0u8; 32];
-    for (i, chunk) in s.as_bytes().chunks_exact(2).enumerate() {
+    for (i, chunk) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let hi = hex_nibble(chunk[0]).ok_or(StoreError::CorruptStoreEntry)?;
         let lo = hex_nibble(chunk[1]).ok_or(StoreError::CorruptStoreEntry)?;
         out[i] = (hi << 4) | lo;

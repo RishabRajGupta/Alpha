@@ -1,0 +1,11 @@
+{
+  "command": "merge",
+  "steps": [
+    {
+      "args": ["alpha", "merge", "feat"],
+      "exit_code": 0,
+      "stdout": "Merged feat -> main (<HEX12>).\n",
+      "stderr": ""
+    }
+  ]
+}

@@ -341,6 +341,13 @@ fn phase2_end_to_end_canary_log_scrub_gate() {
             t_cost: 1,
             p_cost: 1,
         };
+        let id_dir = cwd.join(".test-alpha-home");
+        e.identity_store = Some(alpha_store::KeychainIdentityStore::with_fallback_dir(
+            id_dir.clone(),
+        ));
+        e.project_index_store = Some(alpha_store::ProjectIndexStore::with_path(
+            id_dir.join("project_index.cbor"),
+        ));
         e
     };
 

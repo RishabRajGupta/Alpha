@@ -1,0 +1,17 @@
+{
+  "command": "inbox",
+  "steps": [
+    {
+      "args": ["alpha", "inbox", "pubkey"],
+      "exit_code": 0,
+      "stdout": "<HEX64>\n",
+      "stderr": ""
+    },
+    {
+      "args": ["alpha", "inbox", "open", "<TMP_2>/msg.inbox"],
+      "exit_code": 0,
+      "stdout": "From: <HEX64>\nBranch: main\nMessage: ext fix\nSnapshot: <HEX64>\n",
+      "stderr": ""
+    }
+  ]
+}

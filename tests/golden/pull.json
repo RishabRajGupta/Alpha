@@ -1,0 +1,11 @@
+{
+  "command": "pull",
+  "steps": [
+    {
+      "args": ["alpha", "pull"],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "ALPHA-E-STORE-002: directory is not an initialized .alpha repository\n"
+    }
+  ]
+}

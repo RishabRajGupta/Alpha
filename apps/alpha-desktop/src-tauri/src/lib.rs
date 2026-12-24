@@ -697,10 +697,7 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
         .map(|h| h[..12].to_string())
         .unwrap_or_else(|| "unborn".to_string());
 
-    let objects_dir = s.repo.alpha_dir().join("objects");
-    let chunks_dir = s.repo.alpha_dir().join("chunks");
-    let object_count = fs::read_dir(&objects_dir).map(|d| d.count()).unwrap_or(0);
-    let chunk_count = fs::read_dir(&chunks_dir).map(|d| d.count()).unwrap_or(0);
+    let (object_count, chunk_count) = s.repo.counters();
 
     Ok(RepoStatusDto {
         unlocked: true,

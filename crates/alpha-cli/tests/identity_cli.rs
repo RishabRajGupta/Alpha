@@ -37,14 +37,21 @@ fn cli_identity_init_show_export_and_import_roundtrip() {
     let id_dir2 = dir.path().join("id2");
 
     // 1. init
-    let mut env1 = make_env(dir.path().to_path_buf(), id_dir1.clone(), 0x1122_3344_5566_7788);
+    let mut env1 = make_env(
+        dir.path().to_path_buf(),
+        id_dir1.clone(),
+        0x1122_3344_5566_7788,
+    );
     assert_eq!(run_cli(["alpha", "identity", "init"], &mut env1), 0);
     let out1 = env1.stdout_str();
     let node_id_line = out1
         .lines()
         .find(|l| l.starts_with("NodeId: "))
         .expect("NodeId line");
-    let node_id = node_id_line.trim_start_matches("NodeId: ").trim().to_string();
+    let node_id = node_id_line
+        .trim_start_matches("NodeId: ")
+        .trim()
+        .to_string();
     assert!(node_id.starts_with("alpha-id:"));
     let phrase = out1
         .lines()
@@ -68,7 +75,10 @@ fn cli_identity_init_show_export_and_import_roundtrip() {
     // 4. export --confirm-show-secret prints 24 words
     let mut env_exp = make_env(dir.path().to_path_buf(), id_dir1, 1);
     assert_eq!(
-        run_cli(["alpha", "identity", "export", "--confirm-show-secret"], &mut env_exp),
+        run_cli(
+            ["alpha", "identity", "export", "--confirm-show-secret"],
+            &mut env_exp
+        ),
         0
     );
     assert_eq!(env_exp.stdout_str().trim(), phrase);
@@ -186,7 +196,10 @@ fn cli_multi_identity_list_switch_export_hex_and_import_hex() {
 
     let mut e2 = make_env(dir.path().to_path_buf(), id_dir.clone(), 0x2222);
     assert_eq!(
-        run_cli(["alpha", "identity", "init", "--label", "personal"], &mut e2),
+        run_cli(
+            ["alpha", "identity", "init", "--label", "personal"],
+            &mut e2
+        ),
         0
     );
 
@@ -225,12 +238,22 @@ fn cli_multi_identity_list_switch_export_hex_and_import_hex() {
     let mut e_imp = make_env(dir.path().to_path_buf(), id_dir2, 1);
     assert_eq!(
         run_cli(
-            ["alpha", "identity", "import", "--label", "work-copy", &hex_seed],
+            [
+                "alpha",
+                "identity",
+                "import",
+                "--label",
+                "work-copy",
+                &hex_seed
+            ],
             &mut e_imp,
         ),
         0
     );
-    assert_eq!(e_imp.stdout_str().trim(), format!("Restored NodeId: {work_node}"));
+    assert_eq!(
+        e_imp.stdout_str().trim(),
+        format!("Restored NodeId: {work_node}")
+    );
 }
 
 #[test]

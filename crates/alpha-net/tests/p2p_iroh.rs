@@ -71,9 +71,16 @@ fn iroh_p2p_push_pull_and_ticket_sanitization() {
     let ek = alice.active_epoch_keys().expect("ek");
     let alice_id = alice.keystore().get_identity_keys().expect("id");
     let pid = *alice.project_id();
-    let main_ref =
-        create_named_ref(&mut rng_a, &mut alice, &ek.metadata_key, &pid, "main", RefClass::Main, 0)
-            .expect("ref");
+    let main_ref = create_named_ref(
+        &mut rng_a,
+        &mut alice,
+        &ek.metadata_key,
+        &pid,
+        "main",
+        RefClass::Main,
+        0,
+    )
+    .expect("ref");
     let bundle = alice.export_bundle(&mut rng_a).expect("bundle");
     let e0 = alice.keystore().get_epoch_secret(0).expect("e0");
     let mut bob = LocalRepo::import_bundle_into(
@@ -96,7 +103,8 @@ fn iroh_p2p_push_pull_and_ticket_sanitization() {
             media_hint: None,
         },
     );
-    let tree = build_tree_from_workspace(&mut alice, &ek, &AlphaIgnore::default(), &ws).expect("tree");
+    let tree =
+        build_tree_from_workspace(&mut alice, &ek, &AlphaIgnore::default(), &ws).expect("tree");
     let p = PrincipalKeys {
         identity_pubkey: alice_id.signing_public,
         device_pubkey: alice_id.agreement_public,
@@ -168,9 +176,16 @@ fn iroh_p2p_large_multi_mb_100_plus_chunks_regression() {
     let ek = alice.active_epoch_keys().expect("ek");
     let alice_id = alice.keystore().get_identity_keys().expect("id");
     let pid = *alice.project_id();
-    let main_ref =
-        create_named_ref(&mut rng_a, &mut alice, &ek.metadata_key, &pid, "main", RefClass::Main, 0)
-            .expect("ref");
+    let main_ref = create_named_ref(
+        &mut rng_a,
+        &mut alice,
+        &ek.metadata_key,
+        &pid,
+        "main",
+        RefClass::Main,
+        0,
+    )
+    .expect("ref");
     let bundle = alice.export_bundle(&mut rng_a).expect("bundle");
     let e0 = alice.keystore().get_epoch_secret(0).expect("e0");
     let mut bob = LocalRepo::import_bundle_into(
@@ -191,7 +206,10 @@ fn iroh_p2p_large_multi_mb_100_plus_chunks_regression() {
     for i in 0..110usize {
         let mut buf = vec![0u8; 40 * 1024];
         data_rng.fill(&mut buf);
-        expected_hashes.insert(format!("bulk/file_{i:03}.bin"), alpha_crypto::blake3_hash(&buf));
+        expected_hashes.insert(
+            format!("bulk/file_{i:03}.bin"),
+            alpha_crypto::blake3_hash(&buf),
+        );
         ws.insert(
             format!("bulk/file_{i:03}.bin"),
             WorkspaceEntry::File {
@@ -201,7 +219,8 @@ fn iroh_p2p_large_multi_mb_100_plus_chunks_regression() {
             },
         );
     }
-    let tree = build_tree_from_workspace(&mut alice, &ek, &AlphaIgnore::default(), &ws).expect("tree");
+    let tree =
+        build_tree_from_workspace(&mut alice, &ek, &AlphaIgnore::default(), &ws).expect("tree");
     let p = PrincipalKeys {
         identity_pubkey: alice_id.signing_public,
         device_pubkey: alice_id.agreement_public,
@@ -239,7 +258,10 @@ fn iroh_p2p_large_multi_mb_100_plus_chunks_regression() {
     for (path, exp_hash) in &expected_hashes {
         match &files[path] {
             CheckedOutEntry::File { data, .. } => {
-                assert_eq!(&alpha_crypto::blake3_hash(data.expose_plaintext()), exp_hash);
+                assert_eq!(
+                    &alpha_crypto::blake3_hash(data.expose_plaintext()),
+                    exp_hash
+                );
             }
             CheckedOutEntry::Symlink { .. } => panic!("expected file"),
         }
@@ -277,9 +299,16 @@ fn auto_pull_clean_fast_forwards_and_dirty_returns_update_available() {
     let ek = alice.active_epoch_keys().expect("ek");
     let alice_id = alice.keystore().get_identity_keys().expect("id");
     let pid = *alice.project_id();
-    let main_ref =
-        create_named_ref(&mut rng_a, &mut alice, &ek.metadata_key, &pid, "main", RefClass::Main, 0)
-            .expect("ref");
+    let main_ref = create_named_ref(
+        &mut rng_a,
+        &mut alice,
+        &ek.metadata_key,
+        &pid,
+        "main",
+        RefClass::Main,
+        0,
+    )
+    .expect("ref");
     let bundle = alice.export_bundle(&mut rng_a).expect("bundle");
     let e0 = alice.keystore().get_epoch_secret(0).expect("e0");
     let mut bob = LocalRepo::import_bundle_into(
@@ -356,7 +385,10 @@ fn auto_pull_clean_fast_forwards_and_dirty_returns_update_available() {
             snapshots_applied: 1,
         }
     );
-    assert_eq!(std::fs::read(bob_dir.path().join("doc.txt")).unwrap(), b"v1\n");
+    assert_eq!(
+        std::fs::read(bob_dir.path().join("doc.txt")).unwrap(),
+        b"v1\n"
+    );
 
     // v2 commit & push from Alice
     let mut ws2 = BTreeMap::new();
@@ -411,4 +443,92 @@ fn auto_pull_clean_fast_forwards_and_dirty_returns_update_available() {
     bob_node.shutdown();
     alice_node.shutdown();
     peer_node.shutdown();
+}
+
+#[test]
+fn f1_2_no_number0_relay_by_default_and_alpn_alpha_sync_1() {
+    assert_eq!(alpha_net::p2p::ALPHA_SYNC_ALPN, b"alpha/sync/1");
+    let dir = tempfile::tempdir().unwrap();
+    let node = AlphaP2pNode::start_blocking(Some([0x11u8; 32]), Some(dir.path().to_path_buf()))
+        .expect("start node");
+    assert!(
+        node.relay_urls().is_empty(),
+        "default P2P node must have zero relay URLs (ADR-0029)"
+    );
+    let ticket = node.ticket().expect("ticket");
+    assert!(!ticket.contains("number0"));
+    assert!(!ticket.contains("iroh.network"));
+    let decoded = alpha_net::p2p::decode_ticket(&ticket).expect("decode");
+    let has_relay_addr = decoded
+        .endpoint_addr
+        .addrs
+        .iter()
+        .any(|a| matches!(a, iroh::TransportAddr::Relay(_)));
+    assert!(!has_relay_addr, "default ticket must contain no relay addr");
+    node.shutdown();
+}
+
+#[test]
+fn f1_2_unauthorized_expired_and_revoked_peers_dropped_before_first_frame() {
+    use alpha_crypto::{ed25519_public_key, SecretKey, SUITE_ID_V1};
+    use alpha_format::{NodeCert, SignedObject};
+    use alpha_net::p2p::validate_node_cert;
+    use alpha_node::NODE_CLASS_STORAGE;
+    use std::collections::BTreeSet;
+
+    let sk = SecretKey::from_bytes([0x22u8; 32]);
+    let pk = ed25519_public_key(&sk);
+    let now = 1_766_000_000_000u64;
+
+    // Expired cert
+    let expired = SignedObject::sign(
+        SUITE_ID_V1,
+        &sk,
+        NodeCert {
+            node_id: pk,
+            class_bits: NODE_CLASS_STORAGE,
+            operator_identity: pk,
+            failure_domain: "fd".into(),
+            not_before: now - 10_000,
+            not_after: now - 1,
+            capabilities: vec!["p2p".into()],
+            network_id: [1u8; 16],
+        },
+    )
+    .unwrap();
+    assert!(validate_node_cert(&expired, Some(&pk), now, &BTreeSet::new()).is_err());
+
+    // Wrong node_id binding
+    let valid = SignedObject::sign(
+        SUITE_ID_V1,
+        &sk,
+        NodeCert {
+            node_id: pk,
+            class_bits: NODE_CLASS_STORAGE,
+            operator_identity: pk,
+            failure_domain: "fd".into(),
+            not_before: now - 10_000,
+            not_after: now + 10_000,
+            capabilities: vec!["p2p".into()],
+            network_id: [1u8; 16],
+        },
+    )
+    .unwrap();
+    assert!(validate_node_cert(&valid, Some(&[0x99u8; 32]), now, &BTreeSet::new()).is_err());
+
+    // Revoked peer dropped over live QUIC before any application frame
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let node_a = AlphaP2pNode::start_blocking(Some([0x33u8; 32]), Some(dir_a.path().to_path_buf()))
+        .expect("node_a");
+    let node_b = AlphaP2pNode::start_blocking(Some([0x44u8; 32]), Some(dir_b.path().to_path_buf()))
+        .expect("node_b");
+    node_a.revoke_peer(node_b.node_id());
+    let ticket_a = node_a.ticket().expect("ticket_a");
+    let err = node_b
+        .query_peer_project_id(&ticket_a)
+        .expect_err("revoked peer must be dropped before first frame");
+    assert_eq!(err.code(), 101);
+    node_b.shutdown();
+    node_a.shutdown();
 }

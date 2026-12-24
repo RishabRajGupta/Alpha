@@ -1,19 +1,34 @@
 # Alpha Build Progress
 
-## Phase 0 — COMPLETE (`v0.1.0-phase0`)
-- `P0-1`..`P0-9`: **DONE** — Workspace/CI guardrails, secret hygiene, `SUITE_ID_V1` crypto, canonical CBOR, 22 Format v1 schemas & golden vectors, FastCDC + `ALP1`, OpenMLS `wasm32` spike (`ADR-0007`), `alpha-ffi` C ABI/WASM boundary (`cbindgen`), and end-to-end canary harness.
+See `docs/decisions/0032-phase-numbering-map.md` (`ADR-0032`) for the phase numbering map between `P0`–`P3` and Foundation `F1`–`F3`.
 
-## Phase 1 — Local-Only Encrypted VCS — COMPLETE (`v0.2.0-phase1`)
-- `P1-1`..`P1-5`: **DONE** — `alpha-vcs`, `alpha-refs`, `alpha-store`, `alpha-cli` (`alpha`), and Phase 1 `alpha-ffi` / `wasm32` bindings, `proptest`, and log-scrub canary gate.
+## Historical MVP Milestones (`P0`–`P3`)
+- **`P0-1`..`P0-9` (`v0.1.0-phase0`):** **MET** — Workspace guardrails, `SUITE_ID_V1` crypto, canonical CBOR, 22 Format v1 schemas & golden vectors, FastCDC + `ALP1`, OpenMLS `wasm32` spike (`ADR-0007`), `alpha-ffi` C ABI/WASM (`cbindgen`), and Phase 0 canary.
+- **`P1-1`..`P1-5` (`v0.2.0-phase1`):** **MET** — `alpha-vcs`, `alpha-refs`, `alpha-store`, `alpha-cli` (`alpha`), and Phase 1 `alpha-ffi`/`wasm32` + `proptest` + canary gate.
+- **`P2-1`..`P2-5` (`v0.3.0-phase2`):** **MET** — `alpha-proto` (`/alpha/sync/1`), `alpha-mls` Delivery Service (`ADR-0021`), `alpha-node`, `alpha-authority`, `alpha-net`, Phase 2 CLI (`network`, `storage`, `push`, `pull`, `sync`), and `alpha-ffi` sync bindings.
+- **`P3-1`..`P3-3` + `alpha-server` + `alpha-desktop`:** **MET (MVP)** — `alpha-collab` (`contribute`, `inbox`, `grant`), `alpha-gov` (`cr`, `audit`), `alpha-server` HTTP/2 relay, and `apps/alpha-desktop` (Tauri v2 + React).
 
-## Phase 2 — Networked Sync, Authority, Storage Nodes & MLS — COMPLETE
-- `P2-1`: **DONE** — Wire protocol framing & canonical CBOR messages (`/alpha/sync/1` in `crates/alpha-proto`, `#![no_std]` + `alloc`, `wasm32` compatible).
-- `P2-2`: **DONE** — Production `alpha-mls` Delivery Service (`MlsDeliveryService` CAS `StaleEpoch`, single-use `KeyPackage`s, `ADR-0021`), `MlsDevice` roster verification, 100-epoch catch-up, and `KeyLogEntry` chain (`ADR-0014`).
-- `P2-3`: **DONE** — Storage & relay node (`crates/alpha-node`: `/alpha/sync/1` handlers, `ALP1` blinded chunk storage, `alpha/v1/audit-answer`, `ReplicaReceipt` diversity per `ADR-0008`, `ADR-0004` durability, MLS/ref-log relay).
-- `P2-4`: **DONE** — Authority group (`crates/alpha-authority`: `#![no_std]` + `alloc`, `wasm32` compatible; Raft `RaftLogPos` sequencing, `SequencedRefLogEntry` quorum signing, multi-ref CAS, `NodeCert` registry/revocation, soft-state chunk directory per `ADR-0005`, and `MlsDeliveryService` `StaleEpoch` enforcement per `ADR-0021`).
-- `P2-5`: **DONE** — Sync engine & reconciler (`crates/alpha-net`), Phase 2 `alpha-cli` subcommands (`network`, `storage`, `push`, `pull`, `sync`, `cr`), `alpha-ffi` / `wasm32` Phase 2 bindings (`alpha_sync_session_*`, `WasmSyncSessionId`, `cbindgen` header), chaos/partition tests, and `CanaryGuard` log-scrub exit gate.
+## Foundation Completion — Honest Status (Met vs. Open)
 
-## Phase 3 — Collaboration, Governance & Release Hardening — COMPLETE (All Phases `P0`–`P3` 100% Complete)
-- `P3-1`: **DONE** — Encrypted inbox (`alpha-collab`, X25519+HKDF+XChaCha20-Poly1305+Ed25519), `GuestGrant` expiry/download-quota enforcement, and `alpha contribute` / `alpha inbox` / `alpha grant` CLI commands (replacing remaining Phase 3 `NotImplemented` exit `6` stubs).
-- `P3-2`: **DONE** — Policy enforcement (`alpha-gov`), multi-approver CR quorum, `CheckResult` / `DeploymentRecord` verification, tamper-evident hash-chained `AuditChain`, and `alpha cr approve/check/merge-check` + `alpha audit verify` CLI commands.
-- `P3-3`: **DONE** — Phase 3 `alpha-ffi` C ABI (`alpha_inbox_*`, `alpha_grant_*`, `alpha_cr_evaluate_quorum`, `alpha_audit_verify`) and `wasm32` bindings (`wasm_inbox_*`, `wasm_grant_*`, `wasm_cr_*`, `wasm_audit_*`), regenerated `include/alpha_ffi.h`, full-stack Phase 0 → Phase 3 `CanaryGuard` log-scrub gate, and `scripts/ci.sh all` + `verify-ci-guardrails.sh` pass. Ready for `v1.0.0` release tagging.
+### Phase F1 — Verification Foundation and Cleanup — MET
+- **`F1-0` Characterization Tests:** **MET** — Golden CLI transcripts (`tests/golden/*.json`, `crates/alpha-cli/tests/golden.rs`) and desktop `*_inner` smoke tests (`f1_0_desktop_inner_smoke`).
+- **`F1-1` Records & ADRs:** **MET** — `ADR-0029` (transport/relays), `ADR-0030` (SQLite `meta.db`), `ADR-0031` (pinned pre-release deps), `ADR-0032` (phase numbering map), honest `PROGRESS.md`, and `CLAUDE.md` ↔ `scripts/ci.sh` core-crate parity check.
+- **`F1-2` Transport Hardening (`alpha-net`):** **MET** — `Transport` trait, removal of `n0`/default relay, ALPN `alpha/sync/1`, `NodeCert` handshake enforcement, `alpha network relay add|list|remove`.
+- **`F1-3` Deterministic Simulator (`alpha-sim`):** **MET** — Virtual `Clock`/`Rng`, single-threaded event queue, network & disk fault injection, seed replay (`--seed <N>`).
+- **`F1-4` Fuzzing (`fuzz/`):** **MET** — 11 fuzz targets for untrusted decoders + `scripts/check-fuzz-targets.sh` CI gate.
+- **`F1-5` Chaos Scaffolding:** **MET** — 8 v1.1 §12.2 chaos scenario skeletons (`#[ignore]` until F3).
+- **`F1-6` Panic/Unwrap Cleanup:** **MET** — Removed `expect`/`panic!` in `alpha-crypto/src/identity.rs` and `alpha-cli/src/main.rs` + `scripts/check-no-panics.sh` CI gate.
+- **`F1-7` Dependency Governance:** **MET** — `deny.toml` pins + ADR links, duplicate-version/license/`cargo audit` + CycloneDX SBOM (`scripts/generate-sbom.sh`).
+- **`F1-8` Benchmark Baseline:** **MET** — Criterion baselines in `docs/benchmarks/f1-baseline.md`.
+
+### Phase F2 — Real Authority Cluster and SQLite Storage — MET
+- **`F2-1` Authority Split (`alpha-authority`, `alpha-authority-node`):** **MET** — Pure deterministic `no_std`/`wasm32` state machine + `openraft`/SQLite WAL `AuthorityNode` with `NodeCert` handshake, membership lifecycle, solo standby takeover, and 3-node cluster tests.
+- **`F2-2` Independent Signers:** **MET** — `AuthoritySigner` / `LocalAuthoritySigner` per-node signing and distinct-roster quorum enforcement.
+- **`F2-3` Anti-Rollback & Cross-Check:** **MET** — `AntiRollbackState` + `cross_check_authority_heads` detecting rollback, withholding gaps, and head disagreements.
+- **`F2-4` SQLite Migration (`meta.db`):** **MET** — `.alpha/meta.db` WAL (`ADR-0030`), `alpha repo upgrade`, `LocalRepo::counters()`, crash-injection & idempotency tests.
+- **`F2-5` Authority Backup & Restore:** **MET** — Encrypted `ALPB1` Raft+certs backup, `alpha authority backup|verify|restore`, and fresh-cluster restore drill.
+- **`F2-6` Cluster Under Simulator:** **MET** — Failover `<10s`, mid-proposal kill, partition/heal, and >5m clock-skew checks in `alpha-sim --seed <N>`.
+- **`F2-7` Real-Process Test:** **MET** — 3 real `alpha-authorityd` OS processes on localhost with `SIGKILL` leader failover (`authority_processes.rs`).
+
+### Phase F3 — Chaos Execution, Security Audit Readiness & Release Gate
+- **OPEN** — Un-ignore and pass all 8 chaos scenarios, external cryptographic audit readiness, `v1.0.0` release tag.

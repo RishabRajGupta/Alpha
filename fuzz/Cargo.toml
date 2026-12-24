@@ -1,0 +1,86 @@
+[package]
+name = "alpha-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3"
+alpha-chunker = { path = "../crates/alpha-chunker" }
+alpha-collab = { path = "../crates/alpha-collab" }
+alpha-crypto = { path = "../crates/alpha-crypto" }
+alpha-format = { path = "../crates/alpha-format" }
+alpha-net = { path = "../crates/alpha-net" }
+alpha-proto = { path = "../crates/alpha-proto" }
+alpha-store = { path = "../crates/alpha-store" }
+alpha-vcs = { path = "../crates/alpha-vcs" }
+
+[[bin]]
+name = "canonical_cbor"
+path = "fuzz_targets/canonical_cbor.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "chunk_header"
+path = "fuzz_targets/chunk_header.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "object_kind"
+path = "fuzz_targets/object_kind.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "signed_object"
+path = "fuzz_targets/signed_object.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "sync_frame"
+path = "fuzz_targets/sync_frame.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tree_entry"
+path = "fuzz_targets/tree_entry.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "bundle_import"
+path = "fuzz_targets/bundle_import.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "alphaignore"
+path = "fuzz_targets/alphaignore.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "invite_ticket"
+path = "fuzz_targets/invite_ticket.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "inbox_payload"
+path = "fuzz_targets/inbox_payload.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "grant_payload"
+path = "fuzz_targets/grant_payload.rs"
+test = false
+doc = false

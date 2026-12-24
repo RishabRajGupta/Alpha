@@ -1,0 +1,11 @@
+{
+  "command": "push",
+  "steps": [
+    {
+      "args": ["alpha", "push"],
+      "exit_code": 0,
+      "stdout": "Pushed main seq=2 chunks=2 replicas=2.\n",
+      "stderr": ""
+    }
+  ]
+}

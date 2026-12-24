@@ -1,0 +1,23 @@
+{
+  "command": "cr",
+  "steps": [
+    {
+      "args": ["alpha", "cr", "create", "--title", "Golden CR", "--branch", "main"],
+      "exit_code": 0,
+      "stdout": "Created CR cr-1: Golden CR (main).\n",
+      "stderr": ""
+    },
+    {
+      "args": ["alpha", "cr", "approve", "--id", "cr-1", "--stage", "1"],
+      "exit_code": 0,
+      "stdout": "Approved cr-1 (stage=1).\n",
+      "stderr": ""
+    },
+    {
+      "args": ["alpha", "cr", "merge-check", "--id", "cr-1"],
+      "exit_code": 0,
+      "stdout": "CR cr-1 satisfies branch policy & checks.\n",
+      "stderr": ""
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+{
+  "format_major": 1,
+  "format_minor": 0,
+  "valid": [
+    {
+      "name": "uint_0",
+      "kind": "unsigned",
+      "value": "0",
+      "canonical_cbor_hex": "00"
+    },
+    {
+      "name": "uint_23",
+      "kind": "unsigned",
+      "value": "23",
+      "canonical_cbor_hex": "17"
+    },
+    {
+      "name": "uint_24",
+      "kind": "unsigned",
+      "value": "24",
+      "canonical_cbor_hex": "1818"
+    },
+    {
+      "name": "uint_255",
+      "kind": "unsigned",
+      "value": "255",
+      "canonical_cbor_hex": "18ff"
+    },
+    {
+      "name": "uint_256",
+      "kind": "unsigned",
+      "value": "256",
+      "canonical_cbor_hex": "190100"
+    },
+    {
+      "name": "uint_65535",
+      "kind": "unsigned",
+      "value": "65535",
+      "canonical_cbor_hex": "19ffff"
+    },
+    {
+      "name": "uint_65536",
+      "kind": "unsigned",
+      "value": "65536",
+      "canonical_cbor_hex": "1a00010000"
+    },
+    {
+      "name": "uint_u32_max",
+      "kind": "unsigned",
+      "value": "4294967295",
+      "canonical_cbor_hex": "1affffffff"
+    },
+    {
+      "name": "uint_u32_max_plus_1",
+      "kind": "unsigned",
+      "value": "4294967296",
+      "canonical_cbor_hex": "1b0000000100000000"
+    },
+    {
+      "name": "uint_u64_max",
+      "kind": "unsigned",
+      "value": "18446744073709551615",
+      "canonical_cbor_hex": "1bffffffffffffffff"
+    },
+    {
+      "name": "neg_minus_1",
+      "kind": "negative",
+      "value": "-1",
+      "canonical_cbor_hex": "20"
+    },
+    {
+      "name": "neg_minus_24",
+      "kind": "negative",
+      "value": "-24",
+      "canonical_cbor_hex": "37"
+    },
+    {
+      "name": "neg_minus_25",
+      "kind": "negative",
+      "value": "-25",
+      "canonical_cbor_hex": "3818"
+    },
+    {
+      "name": "neg_minus_256",
+      "kind": "negative",
+      "value": "-256",
+      "canonical_cbor_hex": "38ff"
+    },
+    {
+      "name": "neg_minus_257",
+      "kind": "negative",
+      "value": "-257",
+      "canonical_cbor_hex": "390100"
+    },
+    {
+      "name": "neg_minus_65536",
+      "kind": "negative",
+      "value": "-65536",
+      "canonical_cbor_hex": "39ffff"
+    },
+    {
+      "name": "neg_minus_65537",
+      "kind": "negative",
+      "value": "-65537",
+      "canonical_cbor_hex": "3a00010000"
+    },
+    {
+      "name": "neg_minus_2pow32",
+      "kind": "negative",
+      "value": "-4294967296",
+      "canonical_cbor_hex": "3affffffff"
+    },
+    {
+      "name": "neg_minus_2pow64",
+      "kind": "negative",
+      "value": "-18446744073709551616",
+      "canonical_cbor_hex": "3bffffffffffffffff"
+    },
+    {
+      "name": "nfc_unicode_text",
+      "kind": "text",
+      "value": "alpha/café",
+      "canonical_cbor_hex": "6b616c7068612f636166c3a9"
+    },
+    {
+      "name": "bytes_sample",
+      "kind": "bytes",
+      "value": "414c503100ff",
+      "canonical_cbor_hex": "46414c503100ff"
+    },
+    {
+      "name": "rfc8949_4_2_1_bytewise_map_order",
+      "kind": "map_int_bool",
+      "value": [
+        [
+          "100",
+          true
+        ],
+        [
+          "-1",
+          false
+        ]
+      ],
+      "canonical_cbor_hex": "a21864f520f4"
+    },
+    {
+      "name": "max_depth_32_nested_array",
+      "kind": "depth32_null",
+      "value": 32,
+      "canonical_cbor_hex": "8181818181818181818181818181818181818181818181818181818181818181f6"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "non_shortest_uint_0",
+      "invalid_cbor_hex": "1800",
+      "reason": "non_shortest_integer"
+    },
+    {
+      "name": "non_shortest_uint_255_as_u16",
+      "invalid_cbor_hex": "1900ff",
+      "reason": "non_shortest_integer"
+    },
+    {
+      "name": "non_shortest_bstr_len",
+      "invalid_cbor_hex": "5801aa",
+      "reason": "non_shortest_integer"
+    },
+    {
+      "name": "unsorted_uint_map_keys",
+      "invalid_cbor_hex": "a201000000",
+      "reason": "unsorted_map_keys"
+    },
+    {
+      "name": "rfc7049_length_first_instead_of_rfc8949_4_2_1",
+      "invalid_cbor_hex": "a220f41864f5",
+      "reason": "unsorted_map_keys"
+    },
+    {
+      "name": "duplicate_map_keys",
+      "invalid_cbor_hex": "a200010002",
+      "reason": "duplicate_map_key"
+    },
+    {
+      "name": "float16_zero",
+      "invalid_cbor_hex": "f90000",
+      "reason": "float_forbidden"
+    },
+    {
+      "name": "float64_one",
+      "invalid_cbor_hex": "fb3ff0000000000000",
+      "reason": "float_forbidden"
+    },
+    {
+      "name": "cbor_tag_1",
+      "invalid_cbor_hex": "c100",
+      "reason": "tag_forbidden"
+    },
+    {
+      "name": "indefinite_length_array",
+      "invalid_cbor_hex": "9f0102ff",
+      "reason": "indefinite_length"
+    },
+    {
+      "name": "non_nfc_nfd_e_acute",
+      "invalid_cbor_hex": "6365cc81",
+      "reason": "non_nfc_text"
+    },
+    {
+      "name": "exceeds_max_depth_33",
+      "invalid_cbor_hex": "818181818181818181818181818181818181818181818181818181818181818181f6",
+      "reason": "depth_limit_exceeded"
+    },
+    {
+      "name": "exceeds_max_array_len",
+      "invalid_cbor_hex": "9a000f4241",
+      "reason": "array_too_large"
+    },
+    {
+      "name": "exceeds_max_bstr_8mib",
+      "invalid_cbor_hex": "5a00800001",
+      "reason": "byte_string_too_large"
+    },
+    {
+      "name": "trailing_bytes",
+      "invalid_cbor_hex": "0100",
+      "reason": "trailing_bytes"
+    }
+  ]
+}

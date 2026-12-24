@@ -1,0 +1,17 @@
+{
+  "command": "grant",
+  "steps": [
+    {
+      "args": ["alpha", "grant", "issue", "--subject", "guest-1", "--ttl-secs", "3600", "--max-downloads", "2", "--out", "<TMP_2>/guest.grant"],
+      "exit_code": 2,
+      "stdout": "",
+      "stderr": "usage: alpha grant issue ...\n"
+    },
+    {
+      "args": ["alpha", "grant", "verify", "<TMP_2>/guest.grant"],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "ALPHA-E-STORE-001: local repository filesystem I/O failed\n"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "command": "audit",
+  "steps": [
+    {
+      "args": ["alpha", "audit", "verify"],
+      "exit_code": 0,
+      "stdout": "Verified 2 audit record(s).\n",
+      "stderr": ""
+    }
+  ]
+}

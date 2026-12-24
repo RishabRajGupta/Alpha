@@ -26,7 +26,9 @@ use alpha_node::{
     ReplicaReceipt, StorageNode,
 };
 use alpha_proto::{ProtoError, SyncEnvelope, SyncMessage, WireErrorCode};
-use alpha_refs::{RefId, RefLogStateMachine, RefStore, RefsError};
+pub use alpha_refs::{
+    cross_check_authority_heads, AntiRollbackState, RefId, RefLogStateMachine, RefStore, RefsError,
+};
 use alpha_store::DurabilityStatus;
 use alpha_vcs::{
     build_manifest, load_verified_snapshot, merge_trees_three_way, traverse_snapshot_ancestors,
@@ -87,6 +89,14 @@ pub trait SyncTransport {
     fn send_to_authority(&mut self, frame: &[u8]) -> Result<Vec<u8>, NetError>;
     fn send_to_storage(&mut self, node_id: &[u8; 32], frame: &[u8]) -> Result<Vec<u8>, NetError>;
     fn storage_node_ids(&self) -> Vec<[u8; 32]>;
+}
+
+/// Low-level peer-to-peer transport abstraction (`ADR-0029`).
+pub trait Transport {
+    fn alpn(&self) -> &[u8];
+    fn local_node_id(&self) -> [u8; 32];
+    fn relay_urls(&self) -> Vec<String>;
+    fn send_frame(&mut self, peer_id: &[u8; 32], frame: &[u8]) -> Result<Vec<u8>, NetError>;
 }
 
 /// Deterministic in-process [`SyncTransport`] over [`AuthorityGroup`] and [`StorageNode`]s,
@@ -165,7 +175,10 @@ pub(crate) fn seal_manifest_ptr<R: Rng>(
     Ok(out)
 }
 
-pub(crate) fn open_manifest_ptr(epoch_keys: &EpochKeys, bytes: &[u8]) -> Result<Vec<ChunkRef>, NetError> {
+pub(crate) fn open_manifest_ptr(
+    epoch_keys: &EpochKeys,
+    bytes: &[u8],
+) -> Result<Vec<ChunkRef>, NetError> {
     if bytes.len() < XCHACHA_NONCE_LEN {
         return Err(NetError::Format(FormatError::InvalidFieldValue));
     }

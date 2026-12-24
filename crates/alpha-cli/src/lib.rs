@@ -250,6 +250,8 @@ where
         "audit" => cmd_audit(rest, env),
         "identity" => cmd_identity(rest, env),
         "projects" => cmd_projects(rest, env),
+        "repo" => cmd_repo(rest, env),
+        "authority" => cmd_authority(rest, env),
         _ => Err(CliFailure::Usage("usage: unknown alpha command")),
     };
 
@@ -1596,7 +1598,7 @@ fn authority_head(
 fn cmd_network(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     if args.is_empty() {
         return Err(CliFailure::Usage(
-            "usage: alpha network <create <name> --dir <path> | join <name> --dir <path> | status>",
+            "usage: alpha network <create <name> --dir <path> | join <name> --dir <path> | status | relay <add|list|remove>>",
         ));
     }
     let repo = open_repo(env)?;
@@ -1629,8 +1631,58 @@ fn cmd_network(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             ));
             Ok(EXIT_OK)
         }
+        "relay" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("");
+            let mut relays = alpha_net::p2p::load_relays(&env.cwd)
+                .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            match sub {
+                "list" if args.len() == 2 => {
+                    if relays.is_empty() {
+                        env.out_line("Relays: none (default-disabled per ADR-0029)");
+                    } else {
+                        for r in &relays {
+                            env.out_line(r);
+                        }
+                    }
+                    Ok(EXIT_OK)
+                }
+                "add" if args.len() == 3 => {
+                    let url = args[2].trim().to_string();
+                    if !(url.starts_with("https://") || url.starts_with("http://")) {
+                        return Err(CliFailure::Msg(
+                            "ALPHA-E-NET-101: relay URL must start with http:// or https://"
+                                .into(),
+                        ));
+                    }
+                    if !relays.contains(&url) {
+                        relays.push(url.clone());
+                        alpha_net::p2p::save_relays(&env.cwd, &relays)
+                            .map_err(|e| CliFailure::Msg(e.to_string()))?;
+                    }
+                    env.out_line(&format!("Added relay {url}"));
+                    Ok(EXIT_OK)
+                }
+                "remove" if args.len() == 3 => {
+                    let url = args[2].trim();
+                    let before = relays.len();
+                    relays.retain(|r| r != url);
+                    if relays.len() == before {
+                        return Err(CliFailure::Msg(format!(
+                            "ALPHA-E-NET-101: relay not configured: {url}"
+                        )));
+                    }
+                    alpha_net::p2p::save_relays(&env.cwd, &relays)
+                        .map_err(|e| CliFailure::Msg(e.to_string()))?;
+                    env.out_line(&format!("Removed relay {url}"));
+                    Ok(EXIT_OK)
+                }
+                _ => Err(CliFailure::Usage(
+                    "usage: alpha network relay <add <url> | list | remove <url>>",
+                )),
+            }
+        }
         _ => Err(CliFailure::Usage(
-            "usage: alpha network <create <name> --dir <path> | join <name> --dir <path> | status>",
+            "usage: alpha network <create <name> --dir <path> | join <name> --dir <path> | status | relay <add|list|remove>>",
         )),
     }
 }
@@ -3095,7 +3147,8 @@ fn cmd_identity(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             }
             if label.is_none() && store.has_seed() && !force {
                 return Err(CliFailure::Msg(
-                    "ALPHA-E-CRYPTO-002: identity already exists; pass --label <name> or --force".into(),
+                    "ALPHA-E-CRYPTO-002: identity already exists; pass --label <name> or --force"
+                        .into(),
                 ));
             }
             let lbl = label.unwrap_or_else(|| "default".to_string());
@@ -3213,7 +3266,8 @@ fn cmd_identity(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             if format == "hex" {
                 env.out_line(&hex_encode(seed.expose_secret()));
             } else {
-                let mnemonic = identity_to_mnemonic(seed.expose_secret());
+                let mnemonic = identity_to_mnemonic(seed.expose_secret())
+                    .map_err(|e| CliFailure::Msg(e.to_string()))?;
                 env.out_line(&mnemonic);
             }
             Ok(EXIT_OK)
@@ -3247,8 +3301,7 @@ fn cmd_identity(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
                 })?;
                 SecretKey::from_bytes(bytes)
             } else {
-                identity_seed_from_mnemonic(trimmed)
-                    .map_err(|e| CliFailure::Msg(e.to_string()))?
+                identity_seed_from_mnemonic(trimmed).map_err(|e| CliFailure::Msg(e.to_string()))?
             };
             let lbl = label.unwrap_or_else(|| "imported".to_string());
             let (_rec, keys) = store
@@ -3310,7 +3363,10 @@ fn cmd_projects(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             let entries = idx_store
                 .load_verified(None)
                 .map_err(|e| CliFailure::Msg(e.to_string()))?;
-            env.out_line(&format!("Verified {} project index entries.", entries.len()));
+            env.out_line(&format!(
+                "Verified {} project index entries.",
+                entries.len()
+            ));
             Ok(EXIT_OK)
         }
         "prune" => {
@@ -3341,6 +3397,98 @@ fn cmd_projects(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
         }
         _ => Err(CliFailure::Usage(
             "usage: alpha projects <list|verify|prune|remove>",
+        )),
+    }
+}
+
+fn cmd_repo(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.len() == 1 && args[0] == "upgrade" {
+        let rep = alpha_store::upgrade_repo_to_meta_db(&env.cwd, None)
+            .map_err(|e| CliFailure::Msg(e.to_string()))?;
+        if rep.already_upgraded {
+            env.out_line("Repository already upgraded to SQLite meta.db (no-op).");
+        } else {
+            env.out_line(&format!(
+                "Upgraded repository to SQLite meta.db (objects={}, chunks={}, refs={}, reflog={}).",
+                rep.objects_indexed, rep.chunks_indexed, rep.refs_indexed, rep.reflog_indexed
+            ));
+        }
+        return Ok(EXIT_OK);
+    }
+    Err(CliFailure::Usage("usage: alpha repo upgrade"))
+}
+
+fn cmd_authority(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
+    if args.is_empty() {
+        return Err(CliFailure::Usage(
+            "usage: alpha authority <backup <data_dir> <out_file> --key-hex <hex> | verify <file> --key-hex <hex> | restore <file> <target_dir> --key-hex <hex>>",
+        ));
+    }
+    let key_hex = args
+        .windows(2)
+        .find_map(|w| {
+            if w[0] == "--key-hex" {
+                Some(w[1].as_str())
+            } else {
+                None
+            }
+        })
+        .ok_or(CliFailure::Usage("missing --key-hex <64-hex>"))?;
+    let key_arr: [u8; 32] = hex_decode_fixed::<32>(key_hex).ok_or_else(|| {
+        CliFailure::Msg("ALPHA-E-GOV-206: invalid recovery --key-hex".to_string())
+    })?;
+    let recovery_sk = alpha_crypto::SecretKey::from_bytes(key_arr);
+    let root_pk = alpha_crypto::ed25519_public_key(&recovery_sk);
+
+    match args[0].as_str() {
+        "backup" if args.len() >= 3 => {
+            let data_dir = Path::new(&args[1]);
+            let out_file = Path::new(&args[2]);
+            let bytes = alpha_authority_node::export_backup_from_dir(
+                data_dir,
+                &recovery_sk,
+                root_pk,
+                vec![root_pk],
+                1,
+                &[],
+            )
+            .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            fs::write(out_file, &bytes).map_err(|_| StoreError::Io)?;
+            env.out_line(&format!(
+                "Exported encrypted authority backup ({} bytes) to {}.",
+                bytes.len(),
+                out_file.display()
+            ));
+            Ok(EXIT_OK)
+        }
+        "verify" if args.len() >= 2 => {
+            let bytes = fs::read(&args[1]).map_err(|_| StoreError::Io)?;
+            let (_cert, group_b) = alpha_authority_node::AuthorityNode::verify_and_decrypt_backup(
+                &recovery_sk,
+                &bytes,
+            )
+            .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            env.out_line(&format!(
+                "Verified encrypted authority backup (snapshot={} bytes).",
+                group_b.len()
+            ));
+            Ok(EXIT_OK)
+        }
+        "restore" if args.len() >= 3 => {
+            let bytes = fs::read(&args[1]).map_err(|_| StoreError::Io)?;
+            let target_dir = Path::new(&args[2]);
+            let (_cert, group_b) =
+                alpha_authority_node::restore_backup_to_dir(target_dir, &bytes, &recovery_sk)
+                    .map_err(|e| CliFailure::Msg(e.to_string()))?;
+            env.out_line(&format!(
+                "Restored authority state ({} bytes) into {}.",
+                group_b.len(),
+                target_dir.display()
+            ));
+            Ok(EXIT_OK)
+        }
+        _ => Err(CliFailure::Usage(
+            "usage: alpha authority <backup|verify|restore>",
         )),
     }
 }

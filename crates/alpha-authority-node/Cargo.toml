@@ -1,0 +1,28 @@
+[package]
+name = "alpha-authority-node"
+description = "Alpha Raft authority cluster node (std, tokio, openraft, SQLite-backed Raft log & state machine, NodeCert transport, independent AuthoritySigner)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alpha-authority = { version = "0.0.0", path = "../alpha-authority" }
+alpha-crypto = { version = "0.0.0", path = "../alpha-crypto" }
+alpha-format = { version = "0.0.0", path = "../alpha-format" }
+alpha-net = { version = "0.0.0", path = "../alpha-net" }
+alpha-proto = { version = "0.0.0", path = "../alpha-proto" }
+alpha-refs = { version = "0.0.0", path = "../alpha-refs" }
+openraft = { version = "0.9", features = ["serde"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+
+[dev-dependencies]
+tempfile = "3"

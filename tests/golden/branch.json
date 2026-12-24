@@ -1,0 +1,23 @@
+{
+  "command": "branch",
+  "steps": [
+    {
+      "args": ["alpha", "branch", "create", "feat"],
+      "exit_code": 0,
+      "stdout": "Created branch feat.\n",
+      "stderr": ""
+    },
+    {
+      "args": ["alpha", "branch", "list"],
+      "exit_code": 0,
+      "stdout": "  feat\n* main\n",
+      "stderr": ""
+    },
+    {
+      "args": ["alpha", "checkout", "feat"],
+      "exit_code": 0,
+      "stdout": "Checked out feat.\n",
+      "stderr": ""
+    }
+  ]
+}

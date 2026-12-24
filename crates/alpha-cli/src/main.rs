@@ -23,7 +23,8 @@ struct OsRng;
 impl Rng for OsRng {
     fn fill(&mut self, dest: &mut [u8]) {
         if let Err(err) = getrandom::fill(dest) {
-            panic!("ALPHA-E-CRYPTO-000: OS CSPRNG failed: {err}");
+            eprintln!("ALPHA-E-CRYPTO-000: OS CSPRNG failed: {err}");
+            std::process::exit(1);
         }
     }
 }

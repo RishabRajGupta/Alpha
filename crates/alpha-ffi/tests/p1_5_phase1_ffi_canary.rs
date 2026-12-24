@@ -369,6 +369,13 @@ mod native {
             t_cost: 1,
             p_cost: 1,
         };
+        let id_dir = src_dir.path().join(".test-alpha-home");
+        env.identity_store = Some(alpha_store::KeychainIdentityStore::with_fallback_dir(
+            id_dir.clone(),
+        ));
+        env.project_index_store = Some(alpha_store::ProjectIndexStore::with_path(
+            id_dir.join("project_index.cbor"),
+        ));
 
         assert_eq!(
             run_cli(["alpha", "init", "--accept-single-copy"], &mut env),

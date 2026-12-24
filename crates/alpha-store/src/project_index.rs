@@ -8,9 +8,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use alpha_crypto::{
-    ed25519_sign_domain, ed25519_verify_domain_strict, IdentityKeys, SUITE_ID_V1,
-};
+use alpha_crypto::{ed25519_sign_domain, ed25519_verify_domain_strict, IdentityKeys, SUITE_ID_V1};
 use alpha_format::{decode_canonical, encode_canonical, CborValue};
 
 use crate::StoreError;
@@ -62,8 +60,12 @@ impl ProjectIndexEntry {
     pub fn sign(&mut self, identity: &IdentityKeys) -> Result<(), StoreError> {
         self.signer_node_id = identity.signing_public;
         let body = self.canonical_body()?;
-        self.signature =
-            ed25519_sign_domain(SUITE_ID_V1, AAD_PROJECT_INDEX, &identity.signing_secret, &body)?;
+        self.signature = ed25519_sign_domain(
+            SUITE_ID_V1,
+            AAD_PROJECT_INDEX,
+            &identity.signing_secret,
+            &body,
+        )?;
         Ok(())
     }
 
@@ -332,7 +334,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = ProjectIndexStore::with_path(dir.path().join("project_index.cbor"));
         let mut rng = TestRng(0x1234_5678_9ABC_DEF0);
-        let (id, _) = generate_identity(&mut rng);
+        let (id, _) = generate_identity(&mut rng).expect("generate");
 
         let entry = ProjectIndexEntry {
             project_id: [0xA1u8; 16],

@@ -4,8 +4,13 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use alpha_authority::{AuthorityError, AuthorityGroup, NODE_CLASS_AUTHORITY, NODE_CLASS_STORAGE};
-use alpha_crypto::{blake3_hash, ed25519_generate, Clock, Rng, SUITE_ID_V1};
+use alpha_authority::{
+    AuthorityCommand, AuthorityError, AuthorityGroup, AuthoritySigner, LocalAuthoritySigner,
+    NODE_CLASS_AUTHORITY, NODE_CLASS_STORAGE,
+};
+use alpha_crypto::{
+    blake3_hash, ed25519_generate, ed25519_public_key, Clock, Rng, SecretKey, SUITE_ID_V1,
+};
 use alpha_format::{
     NodeCert, ObjectId, RefClass, RefLogEntry, RefUpdate, SequencedRefLogEntry, SignedObject,
 };
@@ -446,6 +451,101 @@ fn check_authority_quorum_sequencing_cas_mls_and_adversarial() {
     ));
 }
 
+fn check_f2_1_and_f2_2_state_machine_and_signers() {
+    let now_ms = 1_766_000_000_000u64;
+    let root_sk = SecretKey::from_bytes([0x01u8; 32]);
+    let root_pk = ed25519_public_key(&root_sk);
+    let sk1 = SecretKey::from_bytes([0x11u8; 32]);
+    let sk2 = SecretKey::from_bytes([0x12u8; 32]);
+    let sk3 = SecretKey::from_bytes([0x13u8; 32]);
+    let rogue_sk = SecretKey::from_bytes([0x99u8; 32]);
+    let pks = vec![
+        ed25519_public_key(&sk1),
+        ed25519_public_key(&sk2),
+        ed25519_public_key(&sk3),
+    ];
+
+    let mut group =
+        AuthorityGroup::new_signer_less(MutableClock(now_ms), root_pk, pks, 2).expect("new");
+    let pid = [0xABu8; 16];
+    group
+        .apply_command(AuthorityCommand::SetPolicyVersion {
+            project_id: pid,
+            policy_version: 2,
+        })
+        .expect("policy");
+
+    let author_sk = SecretKey::from_bytes([0x44u8; 32]);
+    let entry = SignedObject::sign(
+        SUITE_ID_V1,
+        &author_sk,
+        make_reflog(
+            pid,
+            1,
+            [0u8; 32],
+            vec![RefUpdate {
+                ref_id: [0x07u8; 16],
+                ref_class: RefClass::Main,
+                old_target: None,
+                new_target: Some(ObjectId([0x55u8; 32])),
+            }],
+            now_ms,
+            0,
+        ),
+    )
+    .expect("entry");
+
+    let s1 = LocalAuthoritySigner::new(sk1);
+    let s2 = LocalAuthoritySigner::new(sk2);
+    let rogue = LocalAuthoritySigner::new(rogue_sk);
+
+    // 1. Below quorum (1 of 2) fails
+    let mut c_below = SequencedRefLogEntry::new(entry.clone(), None);
+    c_below
+        .seq_sigs
+        .push(s1.sign_reflog_seq(&entry, None).unwrap());
+    assert_eq!(
+        group.apply_quorum_sequenced_entry(c_below),
+        Err(AuthorityError::InsufficientQuorum)
+    );
+
+    // 2. Duplicate signer counts once -> fails
+    let mut c_dup = SequencedRefLogEntry::new(entry.clone(), None);
+    let sig1 = s1.sign_reflog_seq(&entry, None).unwrap();
+    c_dup.seq_sigs.push(sig1);
+    c_dup.seq_sigs.push(sig1);
+    assert_eq!(
+        group.apply_quorum_sequenced_entry(c_dup),
+        Err(AuthorityError::InsufficientQuorum)
+    );
+
+    // 3. Rogue node cannot sign for another node -> NotAuthorized
+    let mut c_rogue = SequencedRefLogEntry::new(entry.clone(), None);
+    c_rogue
+        .seq_sigs
+        .push(s1.sign_reflog_seq(&entry, None).unwrap());
+    c_rogue
+        .seq_sigs
+        .push(rogue.sign_reflog_seq(&entry, None).unwrap());
+    assert_eq!(
+        group.apply_quorum_sequenced_entry(c_rogue),
+        Err(AuthorityError::NotAuthorized)
+    );
+
+    // 4. 2-of-3 valid signers (node 3 absent) succeeds & snapshot roundtrips identically
+    let mut c_ok = SequencedRefLogEntry::new(entry.clone(), None);
+    c_ok.seq_sigs
+        .push(s1.sign_reflog_seq(&entry, None).unwrap());
+    c_ok.seq_sigs
+        .push(s2.sign_reflog_seq(&entry, None).unwrap());
+    group.apply_quorum_sequenced_entry(c_ok).expect("quorum ok");
+
+    let snap = group.export_snapshot_bytes().expect("export");
+    let restored = AuthorityGroup::import_snapshot_bytes(MutableClock(now_ms), &snap, Vec::new())
+        .expect("import");
+    assert_eq!(restored.export_snapshot_bytes().expect("re-export"), snap);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
@@ -453,6 +553,11 @@ mod native {
     #[test]
     fn authority_quorum_sequencing_cas_mls_and_adversarial_native() {
         check_authority_quorum_sequencing_cas_mls_and_adversarial();
+    }
+
+    #[test]
+    fn f2_1_and_f2_2_state_machine_and_signers_native() {
+        check_f2_1_and_f2_2_state_machine_and_signers();
     }
 }
 
@@ -464,5 +569,10 @@ mod wasm_tests {
     #[wasm_bindgen_test]
     fn authority_quorum_sequencing_cas_mls_and_adversarial_wasm32() {
         check_authority_quorum_sequencing_cas_mls_and_adversarial();
+    }
+
+    #[wasm_bindgen_test]
+    fn f2_1_and_f2_2_state_machine_and_signers_wasm32() {
+        check_f2_1_and_f2_2_state_machine_and_signers();
     }
 }

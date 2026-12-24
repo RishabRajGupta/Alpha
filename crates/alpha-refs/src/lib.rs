@@ -82,6 +82,15 @@ pub enum RefsError {
     /// Canonical CBOR or `SignedObject` verification failure.
     #[error("ALPHA-E-REFS-014: {0}")]
     Format(#[from] FormatError),
+    /// Anti-rollback violation: authority member returned a lower sequence than previously observed (`F2-3`).
+    #[error("ALPHA-E-REFS-016: authority rollback detected (observed lower sequence)")]
+    RollbackDetected,
+    /// Cross-check violation: an authority member is withholding entries / lagging behind peers (`F2-3`).
+    #[error("ALPHA-E-REFS-017: authority member gap detected (lagging/withholding member)")]
+    MemberGapDetected,
+    /// Cross-check violation: authority members disagree on head for the same sequence (`F2-3`).
+    #[error("ALPHA-E-REFS-018: authority members disagree on ref head")]
+    AuthorityDisagreement,
     /// Cryptographic primitive or AEAD failure.
     #[error("ALPHA-E-REFS-015: {0}")]
     Crypto(#[from] CryptoError),
@@ -110,6 +119,9 @@ impl RefsError {
             Self::Storage(_) => 13,
             Self::Format(_) => 14,
             Self::Crypto(_) => 15,
+            Self::RollbackDetected => 16,
+            Self::MemberGapDetected => 17,
+            Self::AuthorityDisagreement => 18,
             Self::NotImplemented => 99,
         }
     }
@@ -751,4 +763,186 @@ impl RefLogStateMachine {
         }
         Ok(sm)
     }
+}
+
+/// Client-side persistent anti-rollback state tracking highest sequence seen per project
+/// and per authority member (`F2-3`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AntiRollbackState {
+    pub highest_project_seq: BTreeMap<[u8; 16], u64>,
+    pub highest_member_seq: BTreeMap<([u8; 16], [u8; 32]), u64>,
+}
+
+impl AntiRollbackState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Observes a head response `(member_id, seq)` for `project_id`, rejecting rollbacks.
+    pub fn observe_member_seq(
+        &mut self,
+        project_id: [u8; 16],
+        member_id: [u8; 32],
+        seq: u64,
+    ) -> Result<(), RefsError> {
+        if let Some(&prev_proj) = self.highest_project_seq.get(&project_id) {
+            if seq < prev_proj {
+                return Err(RefsError::RollbackDetected);
+            }
+        }
+        if let Some(&prev_mem) = self.highest_member_seq.get(&(project_id, member_id)) {
+            if seq < prev_mem {
+                return Err(RefsError::RollbackDetected);
+            }
+        }
+        let proj_entry = self.highest_project_seq.entry(project_id).or_insert(0);
+        if seq > *proj_entry {
+            *proj_entry = seq;
+        }
+        let mem_entry = self
+            .highest_member_seq
+            .entry((project_id, member_id))
+            .or_insert(0);
+        if seq > *mem_entry {
+            *mem_entry = seq;
+        }
+        Ok(())
+    }
+
+    pub fn encode_canonical_bytes(&self) -> Result<Vec<u8>, RefsError> {
+        let proj_arr: Vec<CborValue> = self
+            .highest_project_seq
+            .iter()
+            .map(|(pid, seq)| {
+                CborValue::Array(vec![
+                    CborValue::Bytes(pid.to_vec()),
+                    CborValue::Unsigned(*seq),
+                ])
+            })
+            .collect();
+        let mem_arr: Vec<CborValue> = self
+            .highest_member_seq
+            .iter()
+            .map(|((pid, mid), seq)| {
+                CborValue::Array(vec![
+                    CborValue::Bytes(pid.to_vec()),
+                    CborValue::Bytes(mid.to_vec()),
+                    CborValue::Unsigned(*seq),
+                ])
+            })
+            .collect();
+        Ok(encode_canonical(&CborValue::Array(vec![
+            CborValue::Unsigned(1),
+            CborValue::Array(proj_arr),
+            CborValue::Array(mem_arr),
+        ]))?)
+    }
+
+    pub fn decode_canonical_bytes(bytes: &[u8]) -> Result<Self, RefsError> {
+        let CborValue::Array(top) = decode_canonical(bytes)? else {
+            return Err(RefsError::InvalidRefMeta);
+        };
+        let (
+            Some(CborValue::Unsigned(1)),
+            Some(CborValue::Array(proj_arr)),
+            Some(CborValue::Array(mem_arr)),
+        ) = (top.first(), top.get(1), top.get(2))
+        else {
+            return Err(RefsError::InvalidRefMeta);
+        };
+        let mut st = Self::new();
+        for item in proj_arr {
+            let CborValue::Array(pair) = item else {
+                return Err(RefsError::InvalidRefMeta);
+            };
+            let (Some(CborValue::Bytes(pb)), Some(CborValue::Unsigned(seq))) =
+                (pair.first(), pair.get(1))
+            else {
+                return Err(RefsError::InvalidRefMeta);
+            };
+            let pid: [u8; 16] = pb
+                .as_slice()
+                .try_into()
+                .map_err(|_| RefsError::InvalidRefMeta)?;
+            st.highest_project_seq.insert(pid, *seq);
+        }
+        for item in mem_arr {
+            let CborValue::Array(triple) = item else {
+                return Err(RefsError::InvalidRefMeta);
+            };
+            let (
+                Some(CborValue::Bytes(pb)),
+                Some(CborValue::Bytes(mb)),
+                Some(CborValue::Unsigned(seq)),
+            ) = (triple.first(), triple.get(1), triple.get(2))
+            else {
+                return Err(RefsError::InvalidRefMeta);
+            };
+            let pid: [u8; 16] = pb
+                .as_slice()
+                .try_into()
+                .map_err(|_| RefsError::InvalidRefMeta)?;
+            let mid: [u8; 32] = mb
+                .as_slice()
+                .try_into()
+                .map_err(|_| RefsError::InvalidRefMeta)?;
+            st.highest_member_seq.insert((pid, mid), *seq);
+        }
+        Ok(st)
+    }
+}
+
+/// Cross-checks head responses `(member_id, seq, head_oid)` from at least 2 distinct authority members (`F2-3`).
+/// Errors clearly on rollback, withholding/lagging member gaps, or head disagreements (never silently resolves).
+pub fn cross_check_authority_heads(
+    state: &mut AntiRollbackState,
+    project_id: [u8; 16],
+    responses: &[([u8; 32], u64, Option<ObjectId>)],
+) -> Result<(u64, Option<ObjectId>), RefsError> {
+    let mut distinct_members = BTreeSet::new();
+    for (mid, _, _) in responses {
+        distinct_members.insert(*mid);
+    }
+    if distinct_members.len() < 2 {
+        return Err(RefsError::InsufficientAuthorityQuorum);
+    }
+
+    let mut max_seq = 0u64;
+    let mut min_seq = u64::MAX;
+    for &(mid, seq, _) in responses {
+        if let Some(&prev_proj) = state.highest_project_seq.get(&project_id) {
+            if seq < prev_proj {
+                return Err(RefsError::RollbackDetected);
+            }
+        }
+        if let Some(&prev_mem) = state.highest_member_seq.get(&(project_id, mid)) {
+            if seq < prev_mem {
+                return Err(RefsError::RollbackDetected);
+            }
+        }
+        if seq > max_seq {
+            max_seq = seq;
+        }
+        if seq < min_seq {
+            min_seq = seq;
+        }
+    }
+
+    if min_seq != max_seq {
+        return Err(RefsError::MemberGapDetected);
+    }
+
+    let first_head = responses[0].2;
+    for &(_, _, head) in &responses[1..] {
+        if head != first_head {
+            return Err(RefsError::AuthorityDisagreement);
+        }
+    }
+
+    for &(mid, seq, _) in responses {
+        state.observe_member_seq(project_id, mid, seq)?;
+    }
+
+    Ok((max_seq, first_head))
 }

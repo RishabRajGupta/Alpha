@@ -26,6 +26,7 @@ allow = [
   "BSD-3-Clause",
   "ISC",
   "Unicode-3.0",
+  "Unlicense",
   "Zlib",
   "CC0-1.0",
 ]
@@ -50,10 +51,19 @@ crate = "hpke-rs-rust-crypto"
 allow = ["CDLA-Permissive-2.0"]
 crate = "webpki-roots"
 
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-root-certs"
+
 [bans]
+# Duplicate-version check (F1-7, ADR-0031)
 multiple-versions = "warn"
 wildcards = "deny"
 highlight = "all"
+# Pinned pre-release / fresh-major crates (ADR-0031):
+# - openmls =0.10.0-rc.3 (+ openmls_rust_crypto/openmls_traits/openmls_basic_credential =0.7.0-rc.3, ADR-0007)
+# - iroh 1.7 (behind Transport trait, ADR-0029)
+# - getrandom 0.4
 deny = [
   # Non-negotiable: Alpha is an independent VCS. No git, no libgit2, ever.
   { crate = "git2", reason = "Alpha must never use git or libgit2" },

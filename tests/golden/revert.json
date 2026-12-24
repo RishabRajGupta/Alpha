@@ -1,0 +1,11 @@
+{
+  "command": "revert",
+  "steps": [
+    {
+      "args": ["alpha", "revert"],
+      "exit_code": 2,
+      "stdout": "",
+      "stderr": "usage: unknown alpha command\n"
+    }
+  ]
+}
