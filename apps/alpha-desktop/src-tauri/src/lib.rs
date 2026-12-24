@@ -3663,6 +3663,7 @@ pub fn identity_export_format_inner(
         hex_encode(seed.expose_secret())
     } else {
         identity_to_mnemonic(seed.expose_secret())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?
     };
     Ok(IdentityExportDto { mnemonic: val })
 }
@@ -5257,5 +5258,43 @@ mod tests {
             !bob_dir.path().join("reply.txt").exists(),
             "stale deleted file reply.txt must be removed on pull"
         );
+    }
+
+    #[test]
+    fn f1_0_desktop_inner_smoke() {
+        let dir = tempfile::tempdir().expect("dir");
+        let id_dir = tempfile::tempdir().expect("id_dir");
+        let mut vault = SessionVault {
+            argon_params: Some(Argon2idParams {
+                m_cost_kib: 4096,
+                t_cost: 1,
+                p_cost: 1,
+            }),
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let path_str = dir.path().to_string_lossy().to_string();
+        let st = repo_init_inner(&mut vault, &path_str, "smoke-pw", 1, true).expect("init");
+        assert_eq!(st.active_branch, "main");
+        fs::write(dir.path().join("main.txt"), b"alpha\n").expect("write");
+        let snap1 = repo_snapshot_inner(&mut vault, "init snap").expect("snap1");
+        assert!(!snap1.short_id.is_empty());
+        let log = repo_log_inner(&mut vault, 10).expect("log");
+        assert_eq!(log.len(), 1);
+        let branch = repo_branch_create_inner(&mut vault, "feat").expect("branch create");
+        assert_eq!(branch.name, "feat");
+        let _ = repo_checkout_inner(&mut vault, "feat").expect("checkout feat");
+        fs::write(dir.path().join("feat.txt"), b"beta\n").expect("write feat");
+        let _ = repo_snapshot_inner(&mut vault, "feat snap").expect("snap2");
+        let _ = repo_checkout_inner(&mut vault, "main").expect("checkout main");
+        let merged = repo_merge_inner(&mut vault, "feat").expect("merge");
+        assert_eq!(merged.active_branch, "main");
+        let verified = repo_verify_inner(&mut vault).expect("verify");
+        assert!(verified.snapshots_verified >= 1);
+        let cr = cr_create_inner(&mut vault, "Smoke CR", "main").expect("cr create");
+        let cr = cr_approve_inner(&mut vault, &cr.id, 1).expect("cr approve");
+        assert_eq!(cr.approvals_count, 1);
+        let audit = audit_verify_inner(&mut vault).expect("audit");
+        assert!(audit.verified);
     }
 }
