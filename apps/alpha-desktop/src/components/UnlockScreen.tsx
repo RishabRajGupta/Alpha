@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { alphaApi } from "../api/tauri";
 import type { IdentityStatus, ProjectIndexItem } from "../types/alpha";
 
@@ -31,10 +31,15 @@ export function UnlockScreen({
   onCreateIdentity,
   onOpenIdentityModal,
 }: Props) {
-  const [mode, setMode] = useState<"open" | "init" | "join">(
-    projects.length > 0 || recentPaths.length > 0 ? "open" : "init"
+  const cleanProjects = useMemo(
+    () => projects.filter((p) => !p.name.startsWith(".tmp")),
+    [projects]
   );
-  const [path, setPath] = useState(projects[0]?.localPath ?? recentPaths[0] ?? "");
+
+  const [mode, setMode] = useState<"open" | "init" | "join">(
+    cleanProjects.length > 0 || recentPaths.length > 0 ? "open" : "init"
+  );
+  const [path, setPath] = useState(cleanProjects[0]?.localPath ?? recentPaths[0] ?? "");
   const [ticket, setTicket] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [showPw, setShowPw] = useState(false);
@@ -90,247 +95,400 @@ export function UnlockScreen({
     setPassphrase("");
   };
 
+  const actions: {
+    id: "open" | "init" | "join";
+    title: string;
+    desc: string;
+    icon: React.ReactNode;
+  }[] = [
+    {
+      id: "open",
+      title: "Open Repository",
+      desc: "Open a local or recent project",
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 6.5h6l2 2h10v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5Z" />
+        </svg>
+      ),
+    },
+    {
+      id: "init",
+      title: "Create New Repository",
+      desc: "Start a new encrypted project",
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v8M8 12h8" />
+        </svg>
+      ),
+    },
+    {
+      id: "join",
+      title: "Join Shared Repository",
+      desc: "Clone from a teammate's invite",
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M19 8v6M22 11h-6" />
+        </svg>
+      ),
+    },
+  ];
+
   return (
     <div className="unlock-wrap">
-      <form className="unlock-card" onSubmit={handleSubmit}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div className="truncate">
-            <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: "-0.02em" }}>
-              Alpha Vault
-            </h1>
-            <p className="card-subtitle truncate" style={{ marginTop: 4 }}>
-              Serverless peer-to-peer encrypted version control
+      <div
+        className="unlock-card"
+        style={{
+          maxWidth: 980,
+          minHeight: 560,
+          padding: 0,
+          overflow: "hidden",
+          display: "grid",
+          gridTemplateColumns: "350px 1fr",
+          gap: 0,
+        }}
+      >
+        {/* Left Hero & Navigation Column */}
+        <aside
+          style={{
+            background: "rgba(9, 9, 11, 0.72)",
+            borderRight: "1px solid var(--border-hairline)",
+            padding: 28,
+            display: "flex",
+            flexDirection: "column",
+            gap: 24,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <div className="alpha-emblem" style={{ width: 46, height: 46 }} aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3 4 20h3.2l1.8-4h6l1.8 4H20L12 3Z" />
+                <path d="M9.9 13 12 8.2 14.1 13H9.9Z" />
+              </svg>
+            </div>
+            <div>
+              <h1 className="view-title" style={{ fontSize: 24, letterSpacing: "-0.03em" }}>
+                Alpha
+              </h1>
+              <p style={{ margin: "2px 0 0", fontSize: 13, color: "var(--text-secondary)" }}>
+                Encrypted version control
+              </p>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {actions.map((act) => {
+              const active = mode === act.id;
+              return (
+                <button
+                  key={act.id}
+                  type="button"
+                  onClick={() => setMode(act.id)}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 12,
+                    padding: "13px 14px",
+                    borderRadius: "var(--radius-lg)",
+                    textAlign: "left",
+                    background: active ? "rgba(99, 102, 241, 0.14)" : "rgba(255, 255, 255, 0.025)",
+                    border: active
+                      ? "1px solid rgba(129, 140, 248, 0.45)"
+                      : "1px solid var(--border-hairline)",
+                    color: active ? "#ffffff" : "var(--text-secondary)",
+                  }}
+                >
+                  <span style={{ color: active ? "#a5b4fc" : "var(--text-muted)", flexShrink: 0 }}>
+                    {act.icon}
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, color: active ? "#ffffff" : "var(--text-primary)" }}>
+                      {act.title}
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 1 }}>
+                      {act.desc}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            style={{
+              marginTop: "auto",
+              padding: "12px 14px",
+              borderRadius: "var(--radius-md)",
+              background: "rgba(255, 255, 255, 0.025)",
+              border: "1px solid var(--border-hairline)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-primary)" }}>
+                Device ID
+              </div>
+              <div className="mono truncate" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {identity.hasIdentity && identity.nodeId
+                  ? `${identity.nodeId.slice(0, 16)}…`
+                  : "Not configured"}
+              </div>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenIdentityModal}>
+              Manage
+            </button>
+          </div>
+        </aside>
+
+        {/* Right Workspace Launcher Form */}
+        <form
+          onSubmit={handleSubmit}
+          style={{
+            padding: 28,
+            display: "flex",
+            flexDirection: "column",
+            gap: 18,
+            overflowY: "auto",
+          }}
+        >
+          <div>
+            <h2 className="view-title" style={{ fontSize: 18 }}>
+              {mode === "open"
+                ? "Open a Repository"
+                : mode === "init"
+                  ? "Create a New Repository"
+                  : "Join a Shared Repository"}
+            </h2>
+            <p className="card-subtitle" style={{ marginTop: 4 }}>
+              {mode === "open"
+                ? "Pick a project below or browse to a repository folder on your Mac."
+                : mode === "init"
+                  ? "Choose a folder to initialize a new encrypted Alpha repository."
+                  : "Paste your teammate's invite ticket and pick a destination folder."}
             </p>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }} className="shrink-0">
-            <button type="button" className="btn btn-secondary" onClick={onOpenIdentityModal}>
-              Identity
-            </button>
-            <span className="pill pill-emerald mono">v1.0.0</span>
-          </div>
-        </div>
 
-        <div className="segmented" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
-          <button
-            type="button"
-            className={mode === "open" ? "active" : ""}
-            onClick={() => setMode("open")}
-          >
-            Open Existing
-          </button>
-          <button
-            type="button"
-            className={mode === "init" ? "active" : ""}
-            onClick={() => setMode("init")}
-          >
-            Initialize New
-          </button>
-          <button
-            type="button"
-            className={mode === "join" ? "active" : ""}
-            onClick={() => setMode("join")}
-          >
-            Join Shared Repo
-          </button>
-        </div>
+          {mode === "open" && cleanProjects.length > 0 && (
+            <div className="field" style={{ flex: 1, minHeight: 0 }}>
+              <span className="field-label">Your Projects</span>
+              <div className="list-stack" style={{ maxHeight: 240, overflowY: "auto" }}>
+                {cleanProjects.map((p) => {
+                  const selected = path === p.localPath;
+                  return (
+                    <button
+                      key={p.projectIdHex}
+                      type="button"
+                      className="list-row"
+                      onClick={async () => {
+                        setPath(p.localPath);
+                        const wrapped = await alphaApi
+                          .repoIsIdentityWrapped(p.localPath)
+                          .catch(() => false);
+                        if (wrapped) {
+                          await onUnlock(p.localPath, "");
+                        }
+                      }}
+                      title={p.localPath}
+                      style={{
+                        borderColor: selected ? "rgba(129, 140, 248, 0.55)" : undefined,
+                        background: selected ? "rgba(99, 102, 241, 0.08)" : undefined,
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0 }}>
+                        <span style={{ fontSize: 13.5, fontWeight: 600 }}>{p.name}</span>
+                        <span className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: "100%" }}>
+                          {p.localPath} · {p.branches.join(", ")}
+                        </span>
+                      </div>
+                      <span className="shrink-0 pill pill-emerald" style={{ fontSize: 11.5 }}>
+                        {p.role}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-        {projects.length > 0 && mode === "open" && (
-          <div className="field">
-            <span className="field-label">My Projects (Signed Index)</span>
-            <div className="list-stack">
-              {projects.map((p) => (
-                <button
-                  key={p.projectIdHex}
-                  type="button"
-                  className="list-row"
-                  onClick={async () => {
-                    setPath(p.localPath);
-                    const wrapped = await alphaApi
-                      .repoIsIdentityWrapped(p.localPath)
-                      .catch(() => false);
-                    if (wrapped) {
-                      await onUnlock(p.localPath, "");
-                    }
-                  }}
-                  title={p.localPath}
-                  style={{
-                    borderColor: path === p.localPath ? "var(--ring-active)" : undefined,
-                  }}
-                >
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0 }}>
-                    <span style={{ fontSize: 12, fontWeight: 500 }}>{p.name}</span>
-                    <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: "100%" }}>
-                      {p.projectIdHex.slice(0, 12)} · {p.branches.join(", ")}
+          {mode === "open" && cleanProjects.length === 0 && recentPaths.length > 0 && (
+            <div className="field">
+              <span className="field-label">Recent Repositories</span>
+              <div className="list-stack">
+                {recentPaths.slice(0, 4).map((rp) => (
+                  <button
+                    key={rp}
+                    type="button"
+                    className="list-row"
+                    onClick={() => setPath(rp)}
+                    title={rp}
+                    style={{
+                      borderColor: path === rp ? "var(--ring-active)" : undefined,
+                    }}
+                  >
+                    <span className="mono truncate" style={{ fontSize: 12.5 }}>
+                      {rp}
                     </span>
+                    <span className="shrink-0" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      Select
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {mode === "join" && (
+            <>
+              {!identity.hasIdentity && (
+                <div className="list-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                  <div style={{ fontSize: 13, fontWeight: 500, color: "var(--amber-text)" }}>
+                    Device ID required to join shared repositories
                   </div>
-                  <span className="shrink-0 pill pill-emerald" style={{ fontSize: 11 }}>
-                    {p.role}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {recentPaths.length > 0 && mode === "open" && (
-          <div className="field">
-            <span className="field-label">Recent Repositories</span>
-            <div className="list-stack">
-              {recentPaths.slice(0, 3).map((rp) => (
-                <button
-                  key={rp}
-                  type="button"
-                  className="list-row"
-                  onClick={() => setPath(rp)}
-                  title={rp}
-                  style={{
-                    borderColor: path === rp ? "var(--ring-active)" : undefined,
-                  }}
-                >
-                  <span className="mono truncate" style={{ fontSize: 12 }}>
-                    {rp}
-                  </span>
-                  <span className="shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    Select
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {mode === "join" && (
-          <>
-            {!identity.hasIdentity && (
-              <div className="list-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-                <div style={{ fontSize: 12, fontWeight: 500, color: "var(--amber-text)" }}>
-                  P2P Identity Required to Join Shared Repos
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busy}
-                    onClick={() => void onCreateIdentity()}
-                  >
-                    Create Node Identity
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => setShowImport((v) => !v)}
-                  >
-                    Import Key
-                  </button>
-                </div>
-                {showImport && (
                   <div style={{ display: "flex", gap: 8 }}>
-                    <input
-                      className="input mono"
-                      placeholder="64-char hex recovery key"
-                      value={importKey}
-                      onChange={(e) => setImportKey(e.target.value)}
-                    />
                     <button
                       type="button"
-                      className="btn btn-secondary shrink-0"
-                      disabled={busy || !importKey.trim()}
-                      onClick={() => void onCreateIdentity(importKey.trim())}
+                      className="btn btn-primary"
+                      disabled={busy}
+                      onClick={() => void onCreateIdentity()}
                     >
-                      Save
+                      Create Device ID
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setShowImport((v) => !v)}
+                    >
+                      Import Key
                     </button>
                   </div>
-                )}
+                  {showImport && (
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <input
+                        className="input mono"
+                        placeholder="64-char hex recovery key"
+                        value={importKey}
+                        onChange={(e) => setImportKey(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary shrink-0"
+                        disabled={busy || !importKey.trim()}
+                        onClick={() => void onCreateIdentity(importKey.trim())}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="field">
+                <label className="field-label" htmlFor="invite-ticket">
+                  Invite Ticket or Device ID
+                </label>
+                <textarea
+                  id="invite-ticket"
+                  className="textarea mono"
+                  placeholder="Paste invite ticket…"
+                  value={ticket}
+                  onChange={(e) => setTicket(e.target.value)}
+                  required
+                />
               </div>
-            )}
+            </>
+          )}
 
-            <div className="field">
-              <label className="field-label" htmlFor="invite-ticket">
-                Invite Node ID or Ticket
-              </label>
-              <textarea
-                id="invite-ticket"
-                className="textarea mono"
-                placeholder="alpha-id:... or alpha-iroh-v1:..."
-                value={ticket}
-                onChange={(e) => setTicket(e.target.value)}
-                required
-              />
-            </div>
-          </>
-        )}
-
-        <div className="field">
-          <label className="field-label" htmlFor="repo-path">
-            {mode === "join" ? "Save Folder" : "Repository Directory Path"}
-          </label>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              id="repo-path"
-              className="input mono truncate"
-              placeholder="/Users/you/Projects/my-encrypted-repo"
-              value={path}
-              title={path}
-              onChange={(e) => setPath(e.target.value)}
-              required
-            />
-            <button
-              type="button"
-              className="btn btn-secondary shrink-0"
-              onClick={() => void browseFolder()}
-            >
-              Browse…
-            </button>
-          </div>
-        </div>
-
-        {mode === "open" && isIdentityWrapped ? (
-          <div className="banner-emerald" style={{ fontSize: 12, padding: "10px 12px", borderRadius: 8 }}>
-            Identity-wrapped vault (ALPK v2) — unlocks automatically via OS keychain without a passphrase.
-          </div>
-        ) : (
-          <div className="field">
-            <label className="field-label" htmlFor="vault-passphrase">
-              {mode === "init" && identity.hasIdentity
-                ? "Vault Passphrase (Optional — leave blank to use OS Keychain Identity)"
-                : "Vault Passphrase"}
+          <div className="field" style={{ marginTop: "auto" }}>
+            <label className="field-label" htmlFor="repo-path">
+              {mode === "join" ? "Destination Folder" : "Repository Folder"}
             </label>
             <div style={{ display: "flex", gap: 8 }}>
               <input
-                id="vault-passphrase"
-                type={showPw ? "text" : "password"}
-                className="input"
-                placeholder={
-                  mode === "init" && identity.hasIdentity
-                    ? "Leave blank for zero-passphrase identity unlock"
-                    : "Argon2id passphrase (held in memory only)"
-                }
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                required={mode === "join" || (mode === "init" && !identity.hasIdentity) || (mode === "open" && !isIdentityWrapped)}
+                id="repo-path"
+                className="input mono truncate"
+                placeholder="/Users/you/Projects/my-repo"
+                value={path}
+                title={path}
+                onChange={(e) => setPath(e.target.value)}
+                required
               />
               <button
                 type="button"
                 className="btn btn-secondary shrink-0"
-                onClick={() => setShowPw((v) => !v)}
-                aria-label={showPw ? "Hide passphrase" : "Show passphrase"}
+                onClick={() => void browseFolder()}
               >
-                {showPw ? "Hide" : "Show"}
+                Browse
               </button>
             </div>
           </div>
-        )}
 
-        {mode === "init" && (
-          <>
-            <div className="list-row" style={{ alignItems: "center" }}>
-              <div>
-                <div style={{ fontWeight: 500, fontSize: 12 }}>Minimum Replicas (r_min)</div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  Required distinct failure-domain copies (default 1 for local-first)
-                </div>
+          {mode === "open" && isIdentityWrapped ? (
+            <div
+              style={{
+                fontSize: 13,
+                padding: "10px 12px",
+                borderRadius: "var(--radius-md)",
+                background: "var(--emerald-bg)",
+                border: "1px solid var(--emerald-border)",
+                color: "var(--emerald-text)",
+              }}
+            >
+              Secured with your Mac Keychain — opens automatically without a passphrase.
+            </div>
+          ) : (
+            <div className="field">
+              <label className="field-label" htmlFor="vault-passphrase">
+                {mode === "init" && identity.hasIdentity
+                  ? "Passphrase (Optional)"
+                  : "Passphrase"}
+              </label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  id="vault-passphrase"
+                  type={showPw ? "text" : "password"}
+                  className="input"
+                  placeholder={
+                    mode === "init" && identity.hasIdentity
+                      ? "Leave blank to unlock automatically with Device ID"
+                      : "Enter repository passphrase"
+                  }
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  required={
+                    mode === "join" ||
+                    (mode === "init" && !identity.hasIdentity) ||
+                    (mode === "open" && !isIdentityWrapped)
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary shrink-0"
+                  onClick={() => setShowPw((v) => !v)}
+                  aria-label={showPw ? "Hide passphrase" : "Show passphrase"}
+                >
+                  {showPw ? "Hide" : "Show"}
+                </button>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }} className="shrink-0">
+            </div>
+          )}
+
+          {mode === "init" && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13, color: "var(--text-secondary)" }}>
+                <input
+                  type="checkbox"
+                  checked={acceptSingleCopy}
+                  onChange={(e) => setAcceptSingleCopy(e.target.checked)}
+                />
+                Allow local single-copy mode
+              </label>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>Min replicas</span>
                 <button
                   type="button"
                   className="icon-btn"
@@ -338,7 +496,7 @@ export function UnlockScreen({
                 >
                   −
                 </button>
-                <span className="mono" style={{ minWidth: 18, textAlign: "center" }}>
+                <span className="mono" style={{ minWidth: 16, textAlign: "center" }}>
                   {rMin}
                 </span>
                 <button
@@ -350,43 +508,23 @@ export function UnlockScreen({
                 </button>
               </div>
             </div>
+          )}
 
-            <label
-              className="list-row"
-              style={{ alignItems: "flex-start", cursor: "pointer", gap: 10 }}
-            >
-              <input
-                type="checkbox"
-                checked={acceptSingleCopy}
-                onChange={(e) => setAcceptSingleCopy(e.target.checked)}
-                style={{ marginTop: 3 }}
-                className="shrink-0"
-              />
-              <div>
-                <div style={{ fontWeight: 500, fontSize: 12 }}>Accept Single-Copy Risk (ADR-0004)</div>
-                <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                  Allows local-first operation before adding peer or remote storage replicas.
-                </div>
-              </div>
-            </label>
-          </>
-        )}
-
-        <button
-          type="submit"
-          className="btn btn-primary"
-          disabled={busy || (mode === "join" && !identity.hasIdentity)}
-          style={{ padding: "10px 14px" }}
-        >
-          {busy
-            ? "Working..."
-            : mode === "open"
-            ? "Unlock Encrypted Vault"
-            : mode === "init"
-            ? "Initialize & Unlock Vault"
-            : "Join & Sync"}
-        </button>
-      </form>
+          <button
+            type="submit"
+            className="btn btn-primary btn-lg"
+            disabled={busy || (mode === "join" && !identity.hasIdentity)}
+          >
+            {busy
+              ? "Opening…"
+              : mode === "open"
+                ? "Open Repository"
+                : mode === "init"
+                  ? "Create & Open Repository"
+                  : "Join & Clone Repository"}
+          </button>
+        </form>
+      </div>
     </div>
   );
 }

@@ -88,6 +88,16 @@ export function App() {
   const [verifying, setVerifying] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [splashState, setSplashState] = useState<"visible" | "fading" | "done">("visible");
+
+  useEffect(() => {
+    const t1 = window.setTimeout(() => setSplashState("fading"), 900);
+    const t2 = window.setTimeout(() => setSplashState("done"), 1240);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, []);
 
   const pushToast = useCallback(
     (toast: Omit<ToastMessage, "id">) => {
@@ -355,7 +365,7 @@ export function App() {
       {
         id: "tab-workspace",
         label: "Go to Workspace",
-        hint: "Changes, Snapshot Composer & History",
+        hint: "Uncommitted Changes, Commit & History",
         shortcut: "⌘2",
         run: () => setActiveTab("workspace"),
       },
@@ -451,6 +461,20 @@ export function App() {
           onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
           onCopyCode={(code) => copyText(code, "Error Code")}
         />
+        {splashState !== "done" && (
+          <div className={`splash-overlay ${splashState === "fading" ? "fading" : ""}`} aria-hidden="true">
+            <div className="splash-emblem">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#c7d2fe" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3 4 20h3.2l1.8-4h6l1.8 4H20L12 3Z" />
+                <path d="M9.9 13 12 8.2 14.1 13H9.9Z" />
+              </svg>
+            </div>
+            <div className="splash-title">Alpha</div>
+            <div className="splash-bar-track">
+              <div className="splash-bar-fill" />
+            </div>
+          </div>
+        )}
       </>
     );
   }
@@ -567,31 +591,47 @@ export function App() {
                 onNotify={(kind, title, detail) => pushToast({ kind, title, detail })}
               />
             )}
-            {activeTab === "workspace" && (
+            <div
+              style={{
+                display: activeTab === "workspace" ? "flex" : "none",
+                flex: 1,
+                minHeight: 0,
+                width: "100%",
+              }}
+            >
               <WorkspaceView
+                key={status.repoPath}
                 status={status}
                 snapshots={snapshots}
                 busy={busy}
                 onRefresh={() => void refreshAll().catch((e) => handleError("Refresh failed", e))}
                 onCopy={copyText}
+                onWarn={(title, detail) => pushToast({ kind: "warning", title, detail })}
                 onCommitSnapshot={async (message) => {
+                  if (status.changes.length === 0) {
+                    pushToast({
+                      kind: "warning",
+                      title: "Nothing to commit — working tree clean",
+                    });
+                    return;
+                  }
                   setBusy(true);
                   try {
                     const snap = await alphaApi.repoSnapshot(message);
                     await refreshAll();
                     pushToast({
                       kind: "success",
-                      title: "Encrypted snapshot sealed",
+                      title: "Commit created",
                       detail: snap.shortId,
                     });
                   } catch (err) {
-                    handleError("Snapshot failed", err);
+                    handleError("Commit failed", err);
                   } finally {
                     setBusy(false);
                   }
                 }}
               />
-            )}
+            </div>
 
             {activeTab === "replicas" && (
               <ReplicasSyncView

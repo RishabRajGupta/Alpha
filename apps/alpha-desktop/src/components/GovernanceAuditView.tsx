@@ -81,8 +81,8 @@ export function GovernanceAuditView({
     <div className="grid-2">
       <section className="card">
         <div>
-          <h2 className="card-title">Change Request Quorums</h2>
-          <p className="card-subtitle">Ed25519 maintainer approvals & branch policy verification</p>
+          <h2 className="card-title">Approvals</h2>
+          <p className="card-subtitle">Signed collaborator approvals & branch merge checks</p>
         </div>
 
         <form onSubmit={submitCr} style={{ display: "flex", gap: 8 }}>
@@ -172,11 +172,11 @@ export function GovernanceAuditView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Hash-Chained Audit Log</h2>
-            <p className="card-subtitle">BLAKE3-linked, Ed25519-signed immutable security trail</p>
+            <h2 className="card-title">Activity Log</h2>
+            <p className="card-subtitle">Tamper-evident signed security trail</p>
           </div>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={onVerifyAudit}>
-            Verify Chain
+            Check Log
           </button>
         </div>
 
@@ -224,11 +224,11 @@ export function GovernanceAuditView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Members & RBAC Roles</h2>
+            <h2 className="card-title">People & Roles</h2>
             <p className="card-subtitle">
               {policy
-                ? `Signed policy v${policy.version} · Your role: ${policy.myRole}`
-                : "Loading signed policy manifest..."}
+                ? `People who can read, write, or approve snapshots on this repo · v${policy.version} (${policy.myRole})`
+                : "People who can read, write, or approve snapshots on this repo"}
             </p>
           </div>
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={onRefreshPolicy}>
@@ -236,10 +236,11 @@ export function GovernanceAuditView({
           </button>
         </div>
 
-        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 12 }}>
-          <div className="field-label" style={{ marginBottom: 8 }}>
-            Branch Protection & CR Quorums
-          </div>
+        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 14 }}>
+          <h2 className="card-title">Branch Rules</h2>
+          <p className="card-subtitle" style={{ marginTop: 2 }}>
+            Required roles and approval counts per branch
+          </p>
         </div>
 
         <form
@@ -262,7 +263,7 @@ export function GovernanceAuditView({
         >
           <input
             className="input mono"
-            placeholder="Member NodeId (64 hex)"
+            placeholder="Person's Device ID"
             value={memberNodeId}
             onChange={(e) => setMemberNodeId(e.target.value)}
             required
@@ -376,14 +377,15 @@ export function GovernanceAuditView({
 
       <section className="card">
         <div>
-          <h2 className="card-title">Teams & Branch Protection</h2>
-          <p className="card-subtitle">Team branch scopes & CR quorum enforcement</p>
+          <h2 className="card-title">Teams</h2>
+          <p className="card-subtitle">Named groups with shared branch permissions</p>
         </div>
 
-        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 12 }}>
-          <div className="field-label" style={{ marginBottom: 8 }}>
-            Branch Protection & CR Quorums
-          </div>
+        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 14 }}>
+          <h2 className="card-title">Branch Rules</h2>
+          <p className="card-subtitle" style={{ marginTop: 2 }}>
+            Required roles and approval counts per branch
+          </p>
         </div>
 
         <form
@@ -451,10 +453,11 @@ export function GovernanceAuditView({
           )}
         </div>
 
-        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 12 }}>
-          <div className="field-label" style={{ marginBottom: 8 }}>
-            Branch Protection & CR Quorums
-          </div>
+        <div style={{ borderTop: "1px solid var(--border-hairline)", margin: "6px 0 2px", paddingTop: 14 }}>
+          <h2 className="card-title">Branch Rules</h2>
+          <p className="card-subtitle" style={{ marginTop: 2 }}>
+            Required roles and approval counts per branch
+          </p>
         </div>
 
         <form

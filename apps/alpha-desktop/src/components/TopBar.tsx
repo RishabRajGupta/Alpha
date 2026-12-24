@@ -94,6 +94,7 @@ export function TopBar({ status, syncStatus, onAddReplica, onOpenPalette }: Prop
               borderRadius: "50%",
               background: dotColor,
               flexShrink: 0,
+              animation: isActive ? "livePulse 1.4s ease-in-out infinite" : undefined,
             }}
           />
           <span className="mono">{syncLabel}</span>

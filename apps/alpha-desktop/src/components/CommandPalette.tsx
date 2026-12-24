@@ -33,6 +33,20 @@ export function CommandPalette({ open, actions, onClose }: Props) {
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onCaptureKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onCaptureKey, { capture: true });
+    return () => window.removeEventListener("keydown", onCaptureKey, { capture: true });
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
@@ -41,6 +55,8 @@ export function CommandPalette({ open, actions, onClose }: Props) {
       onClick={onClose}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
           onClose();
         } else if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -62,7 +78,7 @@ export function CommandPalette({ open, actions, onClose }: Props) {
           <input
             autoFocus
             className="input"
-            placeholder="Type a command (Switch Branch, Snapshot, Verify, Lock)..."
+            placeholder="Type a command (Switch Branch, Commit, Verify, Lock)..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

@@ -274,6 +274,27 @@ export interface OpenFileResult {
   message: string;
 }
 
+export interface DiffLine {
+  kind: "ctx" | "add" | "del" | "skip";
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+}
+
+export interface WorkingDiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  additions: number;
+  deletions: number;
+  lines: DiffLine[];
+}
+
+export interface WorkingDiff {
+  totalAdditions: number;
+  totalDeletions: number;
+  files: WorkingDiffFile[];
+}
+
 export interface DepNode {
   id: string;
   name: string;

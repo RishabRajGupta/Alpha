@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi } from "../api/tauri";
-import type { RepoStatus, SnapshotInspect, SnapshotItem } from "../types/alpha";
+import type { FileTreeNode, RepoStatus, SnapshotInspect, SnapshotItem, WorkingDiff } from "../types/alpha";
 
 interface Props {
   status: RepoStatus;
@@ -9,21 +9,22 @@ interface Props {
   onCommitSnapshot: (message: string) => Promise<void>;
   onRefresh: () => void;
   onCopy: (text: string, label: string) => void;
+  onWarn?: (title: string, detail?: string) => void;
 }
 
-const SPLIT_STORAGE_KEY = "alpha.workspaceSplitPct";
+const INSPECTOR_HEIGHT_KEY = "alpha.inspectorHeightPx";
 
-function loadSplitPct(): number {
+function loadInspectorHeight(): number {
   try {
-    const raw = localStorage.getItem(SPLIT_STORAGE_KEY);
+    const raw = localStorage.getItem(INSPECTOR_HEIGHT_KEY);
     if (raw) {
       const n = Number(raw);
-      if (Number.isFinite(n)) return Math.max(25, Math.min(75, n));
+      if (Number.isFinite(n)) return Math.max(140, Math.min(520, n));
     }
   } catch {
     // ignore storage errors
   }
-  return 42;
+  return 220;
 }
 
 function formatRelativeTime(tsMs: number): string {
@@ -43,6 +44,18 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function flattenFiles(nodes: FileTreeNode[]): FileTreeNode[] {
+  const out: FileTreeNode[] = [];
+  for (const n of nodes) {
+    if (n.isDir) {
+      out.push(...flattenFiles(n.children));
+    } else {
+      out.push(n);
+    }
+  }
+  return out;
+}
+
 export function WorkspaceView({
   status,
   snapshots,
@@ -50,52 +63,231 @@ export function WorkspaceView({
   onCommitSnapshot,
   onRefresh,
   onCopy,
+  onWarn,
 }: Props) {
+  const [leftTab, setLeftTab] = useState<"files" | "changes">("files");
+  const [tree, setTree] = useState<FileTreeNode[]>([]);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [fileQuery, setFileQuery] = useState("");
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+
+  const [editingPath, setEditingPath] = useState<string | null>(null);
+  const [editorText, setEditorText] = useState("");
+  const [editorSavedText, setEditorSavedText] = useState("");
+  const [editorLoading, setEditorLoading] = useState(false);
+  const [editorSaving, setEditorSaving] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+
   const [message, setMessage] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspect, setInspect] = useState<SnapshotInspect | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [expandedDiff, setExpandedDiff] = useState<Record<string, boolean>>({});
-  const [splitPct, setSplitPct] = useState<number>(loadSplitPct);
-  const [dragging, setDragging] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const [inspectorHeight, setInspectorHeight] = useState<number>(loadInspectorHeight);
+  const [draggingRow, setDraggingRow] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const rightPaneRef = useRef<HTMLElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState("");
+  const [reviewPreviewPath, setReviewPreviewPath] = useState<string | null>(null);
+  const [workingDiff, setWorkingDiff] = useState<WorkingDiff | null>(null);
+  const [workingDiffLoading, setWorkingDiffLoading] = useState(false);
+
+  const editorDirty = editingPath !== null && editorText !== editorSavedText;
+  const lineCount = useMemo(() => Math.max(1, editorText.split("\n").length), [editorText]);
+
+  const loadTree = useCallback(async () => {
+    setTreeLoading(true);
+    try {
+      const nodes = await alphaApi.repoListTree();
+      setTree(nodes);
+    } catch {
+      setTree([]);
+    } finally {
+      setTreeLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (!dragging) return;
+    void loadTree();
+  }, [loadTree, status.repoPath]);
+
+  const refreshWorkingDiff = useCallback(async () => {
+    setWorkingDiffLoading(true);
+    try {
+      const diff = await alphaApi.repoWorkingDiff();
+      setWorkingDiff(diff);
+    } catch {
+      setWorkingDiff(null);
+    } finally {
+      setWorkingDiffLoading(false);
+    }
+  }, []);
+
+  const editingPathRef = useRef<string | null>(null);
+  const editorTextRef = useRef("");
+  const editorSavedTextRef = useRef("");
+  editingPathRef.current = editingPath;
+  editorTextRef.current = editorText;
+  editorSavedTextRef.current = editorSavedText;
+
+  const flushBackgroundSave = useCallback(
+    async (path: string, content: string) => {
+      try {
+        await alphaApi.repoWriteFile(path, content);
+        if (editingPathRef.current === path && editorTextRef.current === content) {
+          setEditorSavedText(content);
+        }
+        onRefresh();
+        void refreshWorkingDiff();
+      } catch {
+        // silent background retry on next edit/manual save
+      }
+    },
+    [onRefresh, refreshWorkingDiff]
+  );
+
+  // Non-blocking debounced background autosave (600ms after last keystroke)
+  useEffect(() => {
+    if (!editingPath || !editorDirty || editorLoading) return;
+    const targetPath = editingPath;
+    const targetContent = editorText;
+    const timer = window.setTimeout(() => {
+      void flushBackgroundSave(targetPath, targetContent);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [editingPath, editorText, editorDirty, editorLoading, flushBackgroundSave]);
+
+  const openFile = async (relPath: string) => {
+    if (editingPath && editingPath !== relPath && editorDirty) {
+      void flushBackgroundSave(editingPath, editorText);
+    }
+    setEditingPath(relPath);
+    setEditorLoading(true);
+    setEditorError(null);
+    try {
+      const text = await alphaApi.repoReadFile(relPath);
+      setEditorText(text);
+      setEditorSavedText(text);
+    } catch (err) {
+      const msg =
+        err && typeof err === "object" && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      setEditorError(msg);
+      setEditorText("");
+      setEditorSavedText("");
+    } finally {
+      setEditorLoading(false);
+    }
+  };
+
+  const saveFile = async () => {
+    if (!editingPath || editorSaving || !editorDirty) return;
+    setEditorSaving(true);
+    setEditorError(null);
+    try {
+      await alphaApi.repoWriteFile(editingPath, editorText);
+      setEditorSavedText(editorText);
+      onRefresh();
+    } catch (err) {
+      const msg =
+        err && typeof err === "object" && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      setEditorError(msg);
+    } finally {
+      setEditorSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!draggingRow) return;
     const onMove = (e: MouseEvent) => {
-      const el = containerRef.current;
+      const el = rightPaneRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      const clamped = Math.max(25, Math.min(75, Math.round(pct * 10) / 10));
-      setSplitPct(clamped);
+      const maxH = Math.max(180, Math.floor(rect.height * 0.75));
+      const nextH = rect.bottom - e.clientY - 140;
+      setInspectorHeight(Math.max(140, Math.min(maxH, Math.round(nextH))));
     };
-    const onUp = () => {
-      setDragging(false);
-    };
+    const onUp = () => setDraggingRow(false);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [dragging]);
+  }, [draggingRow]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(SPLIT_STORAGE_KEY, String(splitPct));
+      localStorage.setItem(INSPECTOR_HEIGHT_KEY, String(inspectorHeight));
     } catch {
       // ignore storage errors
     }
-  }, [splitPct]);
+  }, [inspectorHeight]);
 
-  const submit = async (e?: React.FormEvent) => {
+  useEffect(() => {
+    if (!historyOpen || reviewOpen) return;
+    const onCaptureEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setHistoryOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onCaptureEsc, { capture: true });
+    return () => window.removeEventListener("keydown", onCaptureEsc, { capture: true });
+  }, [historyOpen, reviewOpen]);
+
+  useEffect(() => {
+    if (!reviewOpen) return;
+    const onCaptureEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setReviewOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onCaptureEsc, { capture: true });
+    return () => window.removeEventListener("keydown", onCaptureEsc, { capture: true });
+  }, [reviewOpen]);
+
+  useEffect(() => {
+    if (status.changes.length > 0) {
+      void refreshWorkingDiff();
+    } else {
+      setWorkingDiff(null);
+    }
+  }, [status.changes.length, refreshWorkingDiff]);
+
+  const openReviewModal = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!message.trim() || busy) return;
-    await onCommitSnapshot(message.trim());
+    if (busy) return;
+    if (status.changes.length === 0) {
+      onWarn?.("Nothing to commit — working tree clean");
+      return;
+    }
+    if (!message.trim()) return;
+    setReviewMessage(message.trim());
+    const firstPath = status.changes[0]?.path ?? null;
+    setReviewPreviewPath(firstPath);
+    setReviewOpen(true);
+    void refreshWorkingDiff();
+  };
+
+  const confirmCommit = async () => {
+    if (!reviewMessage.trim() || status.changes.length === 0 || busy) return;
+    await onCommitSnapshot(reviewMessage.trim());
     setMessage("");
+    setReviewOpen(false);
   };
 
   const handleCopySnap = (id: string, e: React.MouseEvent) => {
@@ -123,155 +315,442 @@ export function WorkspaceView({
     }
   };
 
-  return (
-    <div
-      ref={containerRef}
-      className="split-panes"
-      style={{ userSelect: dragging ? "none" : undefined }}
-    >
-      <section className="split-pane split-pane-left" style={{ width: `${splitPct}%`, minWidth: 280 }}>
-        <div className="pane-header">
-          <div className="truncate" style={{ minWidth: 0 }}>
-            <h2 className="card-title">Working Tree Changes</h2>
-            <p className="card-subtitle truncate">
-              {status.changes.length === 0
-                ? "Clean tree"
-                : `${status.changes.length} modified file${status.changes.length === 1 ? "" : "s"}`}
-            </p>
+  const quickOpenFiles = useMemo(() => {
+    const all = flattenFiles(tree);
+    const preferred = ["README.md", "PROGRESS.md", "Cargo.toml", "package.json"];
+    const picked: FileTreeNode[] = [];
+    for (const name of preferred) {
+      const match = all.find((f) => f.path === name || f.name === name);
+      if (match && !picked.some((p) => p.path === match.path)) picked.push(match);
+    }
+    for (const f of all) {
+      if (picked.length >= 6) break;
+      if (f.kind === "code" || f.kind === "doc") {
+        if (!picked.some((p) => p.path === f.path)) picked.push(f);
+      }
+    }
+    return picked;
+  }, [tree]);
+
+  const filteredFlat = useMemo(() => {
+    const q = fileQuery.trim().toLowerCase();
+    if (!q) return null;
+    return flattenFiles(tree).filter((f) => f.path.toLowerCase().includes(q));
+  }, [tree, fileQuery]);
+
+  const renderTreeNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode =>
+    nodes.map((node) => {
+      if (node.isDir) {
+        const isOpen = !!expandedDirs[node.path];
+        return (
+          <div key={node.path}>
+            <div
+              className="compact-row"
+              style={{ paddingLeft: 8 + depth * 12, cursor: "pointer" }}
+              onClick={() => setExpandedDirs((p) => ({ ...p, [node.path]: !p[node.path] }))}
+            >
+              <span className="truncate" style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+                <span className="mono" style={{ marginRight: 6, color: "var(--text-muted)" }}>
+                  {isOpen ? "▾" : "▸"}
+                </span>
+                {node.name}
+              </span>
+            </div>
+            {isOpen && renderTreeNodes(node.children, depth + 1)}
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary shrink-0"
-            onClick={onRefresh}
-            style={{ padding: "4px 10px", fontSize: 12 }}
+        );
+      }
+      const active = editingPath === node.path;
+      return (
+        <div
+          key={node.path}
+          className={`compact-row ${active ? "selected" : ""}`}
+          style={{
+            paddingLeft: 18 + depth * 12,
+            cursor: "pointer",
+            background: active ? "rgba(99,102,241,0.14)" : undefined,
+          }}
+          onClick={() => void openFile(node.path)}
+          title={node.path}
+        >
+          <span
+            className="mono truncate"
+            style={{
+              fontSize: 12.5,
+              color: active ? "#ffffff" : "var(--text-primary)",
+            }}
           >
-            Refresh
-          </button>
+            {node.name}
+          </span>
+        </div>
+      );
+    });
+
+  return (
+    <div className="split-panes" style={{ position: "relative", userSelect: draggingRow ? "none" : undefined }}>
+      {/* Left Rail: Repo Files & Unsaved Changes */}
+      <section
+        className="split-pane"
+        style={{
+          width: 248,
+          flexShrink: 0,
+          borderRight: "1px solid var(--border-hairline)",
+          background: "rgba(9, 9, 11, 0.55)",
+        }}
+      >
+        <div className="pane-header" style={{ padding: "10px 12px" }}>
+          <div className="segmented" style={{ width: "100%" }}>
+            <button
+              type="button"
+              className={leftTab === "files" ? "active" : ""}
+              onClick={() => setLeftTab("files")}
+            >
+              Files
+            </button>
+            <button
+              type="button"
+              className={leftTab === "changes" ? "active" : ""}
+              onClick={() => setLeftTab("changes")}
+              title="Uncommitted Changes"
+            >
+              Uncommitted ({status.changes.length})
+            </button>
+          </div>
         </div>
 
+        {leftTab === "files" && (
+          <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border-hairline)" }}>
+            <input
+              className="input"
+              style={{ height: 30, fontSize: 12.5 }}
+              placeholder="Filter files…"
+              value={fileQuery}
+              onChange={(e) => setFileQuery(e.target.value)}
+            />
+          </div>
+        )}
+
         <div className="pane-body">
-          {status.changes.length === 0 ? (
+          {leftTab === "files" ? (
+            treeLoading && tree.length === 0 ? (
+              <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>
+                Loading files…
+              </div>
+            ) : filteredFlat ? (
+              filteredFlat.length === 0 ? (
+                <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>
+                  No matching files
+                </div>
+              ) : (
+                filteredFlat.map((f) => (
+                  <div
+                    key={f.path}
+                    className={`compact-row ${editingPath === f.path ? "selected" : ""}`}
+                    style={{
+                      cursor: "pointer",
+                      background: editingPath === f.path ? "rgba(99,102,241,0.14)" : undefined,
+                    }}
+                    onClick={() => void openFile(f.path)}
+                    title={f.path}
+                  >
+                    <span className="mono truncate" style={{ fontSize: 12.5 }}>
+                      {f.path}
+                    </span>
+                  </div>
+                ))
+              )
+            ) : (
+              renderTreeNodes(tree)
+            )
+          ) : status.changes.length === 0 ? (
+            <div style={{ padding: 16, textAlign: "center", fontSize: 13, color: "var(--text-muted)" }}>
+              No uncommitted changes
+            </div>
+          ) : (
+            status.changes.map((c) => {
+              const df = workingDiff?.files.find((f) => f.path === c.path);
+              return (
+                <div
+                  key={c.path}
+                  className="compact-row"
+                  style={{
+                    minWidth: 0,
+                    cursor: "pointer",
+                    background: editingPath === c.path ? "rgba(99,102,241,0.14)" : undefined,
+                  }}
+                  onClick={() => void openFile(c.path)}
+                >
+                  <span className="mono truncate" style={{ fontSize: 12.5, minWidth: 0, flex: 1 }} title={c.path}>
+                    {c.path}
+                  </span>
+                  {df && (
+                    <span className="mono shrink-0" style={{ fontSize: 11.5 }}>
+                      <span style={{ color: "var(--emerald-text)" }}>+{df.additions}</span>{" "}
+                      <span style={{ color: "var(--rose-text)" }}>-{df.deletions}</span>
+                    </span>
+                  )}
+                  <span className={`badge-status badge-${c.status} shrink-0`}>{c.status}</span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {/* Center Pane: Inline Code Editor + Bottom Commit Bar */}
+      <section
+        className="split-pane"
+        style={{ flex: 1, minWidth: 320 }}
+      >
+        {editingPath ? (
+          <>
+            <div className="pane-header" style={{ padding: "10px 16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                {editorDirty && (
+                  <span
+                    title="Unsaved edits"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: "50%",
+                      background: "var(--amber-text)",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <span className="mono truncate" style={{ fontSize: 13.5, fontWeight: 600 }}>
+                  {editingPath}
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 8 }} className="shrink-0">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!editorDirty || editorSaving}
+                  onClick={() => void saveFile()}
+                >
+                  {editorSaving ? "Saving…" : editorDirty ? "Save ⌘S" : "Autosaved"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setHistoryOpen((v) => !v)}
+                >
+                  History ({snapshots.length})
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setEditingPath(null)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            {editorLoading ? (
+              <div style={{ padding: 20, fontSize: 13.5, color: "var(--text-muted)" }}>
+                Loading file…
+              </div>
+            ) : editorError ? (
+              <div style={{ padding: 20, fontSize: 13.5, color: "var(--rose-text)" }}>
+                {editorError}
+              </div>
+            ) : (
+              <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+                <div
+                  ref={gutterRef}
+                  className="mono"
+                  aria-hidden="true"
+                  style={{
+                    width: 48,
+                    padding: "12px 8px",
+                    textAlign: "right",
+                    fontSize: 13,
+                    lineHeight: 1.6,
+                    color: "var(--text-muted)",
+                    background: "rgba(9, 9, 11, 0.35)",
+                    borderRight: "1px solid var(--border-hairline)",
+                    overflow: "hidden",
+                    userSelect: "none",
+                    flexShrink: 0,
+                  }}
+                >
+                  {Array.from({ length: lineCount }, (_, i) => (
+                    <div key={i + 1}>{i + 1}</div>
+                  ))}
+                </div>
+                <textarea
+                  className="mono"
+                  value={editorText}
+                  onChange={(e) => setEditorText(e.target.value)}
+                  onScroll={(e) => {
+                    if (gutterRef.current) {
+                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                      e.preventDefault();
+                      void saveFile();
+                    }
+                  }}
+                  spellCheck={false}
+                  style={{
+                    flex: 1,
+                    width: "100%",
+                    height: "100%",
+                    resize: "none",
+                    border: "none",
+                    background: "transparent",
+                    padding: "12px 14px",
+                    fontSize: 13.5,
+                    lineHeight: 1.6,
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="pane-header" style={{ padding: "10px 16px" }}>
+              <span className="card-subtitle">Editor</span>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    onRefresh();
+                    void loadTree();
+                  }}
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setHistoryOpen((v) => !v)}
+                >
+                  History ({snapshots.length})
+                </button>
+              </div>
+            </div>
             <div
               style={{
-                height: "100%",
-                minHeight: 160,
+                flex: 1,
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 6,
-                color: "var(--text-muted)",
-                fontSize: 12,
+                padding: 32,
+                gap: 16,
                 textAlign: "center",
-                padding: 20,
               }}
             >
-              <svg
-                width="26"
-                height="26"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="rgba(16, 185, 129, 0.7)"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{ marginBottom: 2 }}
-              >
-                <path d="M20 6 9 17l-5-5" />
-              </svg>
-              <span style={{ color: "var(--text-secondary)", fontWeight: 500 }}>
-                Working tree is clean
-              </span>
-              <span>
-                Edit files in <span className="mono">{status.repoName}</span> and click Refresh.
-              </span>
-            </div>
-          ) : (
-            status.changes.map((c) => (
-              <div key={c.path} className="compact-row" style={{ minWidth: 0 }}>
-                <span className="mono truncate" style={{ fontSize: 12, minWidth: 0 }} title={c.path}>
-                  {c.path}
-                </span>
-                <span className={`badge-status badge-${c.status} shrink-0`}>{c.status}</span>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: 380 }}>
+                <h2 className="card-title" style={{ fontSize: 16 }}>
+                  Select a file to view or edit
+                </h2>
+                <p className="card-subtitle">
+                  Pick any file on the left or jump straight into a file below. Press ⌘S to save edits.
+                </p>
               </div>
-            ))
-          )}
-        </div>
+              {quickOpenFiles.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", maxWidth: 460 }}>
+                  {quickOpenFiles.map((f) => (
+                    <button
+                      key={f.path}
+                      type="button"
+                      className="btn btn-secondary btn-sm mono"
+                      onClick={() => void openFile(f.path)}
+                    >
+                      {f.path}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
 
-        <form onSubmit={submit} className="pane-footer field">
-          <label className="field-label" htmlFor="snapshot-msg">
-            Snapshot Message
-          </label>
-          <textarea
+        {/* Compact Bottom Commit Bar */}
+        <form
+          onSubmit={openReviewModal}
+          className="pane-footer"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "10px 16px",
+          }}
+        >
+          <input
             id="snapshot-msg"
-            className="textarea"
-            style={{ minHeight: 68 }}
-            placeholder="Describe what this encrypted snapshot seals..."
+            className="input"
+            style={{ flex: 1 }}
+            placeholder={
+              status.changes.length === 0
+                ? "Working tree clean — edit a file to commit…"
+                : `Commit message for ${status.changes.length} uncommitted file${status.changes.length === 1 ? "" : "s"}…`
+            }
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
-                void submit();
+                openReviewModal();
               }
             }}
           />
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={busy || !message.trim()}
-            style={{ whiteSpace: "nowrap" }}
+            disabled={busy || status.changes.length === 0 || !message.trim()}
           >
-            {busy ? "Committing…" : "Commit Encrypted Snapshot"}
-            <span className="kbd" style={{ color: "rgba(224, 231, 255, 0.72)", width: "auto", marginLeft: 8 }}>
+            {busy ? "Committing…" : "Commit"}
+            <span className="kbd" style={{ color: "rgba(224, 231, 255, 0.72)", width: "auto", marginLeft: 4 }}>
               ⌘⏎
             </span>
           </button>
         </form>
       </section>
 
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        className={`split-resizer ${dragging ? "dragging" : ""}`}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          setDragging(true);
-        }}
-        title="Drag to resize panes"
-      />
-
-      <section className="split-pane" style={{ flex: 1, minWidth: 320 }}>
-        <div className="pane-header">
-          <div className="truncate" style={{ minWidth: 0 }}>
-            <h2 className="card-title">Encrypted Snapshot History</h2>
-            <p className="card-subtitle truncate">
-              Merkle-DAG on <span className="mono">{status.activeBranch}</span>
-            </p>
+      {/* Translucent Slide-Over History Sidebar */}
+      {historyOpen && (
+        <aside ref={rightPaneRef} className="history-drawer">
+          <div className="pane-header">
+            <div className="truncate" style={{ minWidth: 0 }}>
+              <h2 className="card-title">History</h2>
+              <p className="card-subtitle truncate">
+                Snapshots on <span className="mono">{status.activeBranch}</span>
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 6 }} className="shrink-0">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  onRefresh();
+                  void loadTree();
+                }}
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setHistoryOpen(false)}
+                title="Close History (Esc)"
+              >
+                ✕
+              </button>
+            </div>
           </div>
-          <span className="mono shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            {snapshots.length} commit(s)
-          </span>
-        </div>
 
         <div className="pane-body">
           {snapshots.length === 0 ? (
-            <div
-              style={{
-                height: "100%",
-                minHeight: 160,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-                color: "var(--text-muted)",
-                fontSize: 12,
-                padding: 20,
-              }}
-            >
-              <span className="pill pill-amber">No Commits</span>
-              <span>Seal your first encrypted snapshot on the left.</span>
+            <div style={{ padding: 20, textAlign: "center", fontSize: 13, color: "var(--text-muted)" }}>
+              No snapshots yet. Save your first snapshot below.
             </div>
           ) : (
             <div className="timeline-list">
@@ -291,34 +770,23 @@ export function WorkspaceView({
                   <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
                     <div
                       className="truncate"
-                      style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}
+                      style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)" }}
                       title={snap.message}
                     >
                       {snap.message}
                     </div>
-                    <div
-                      className="mono truncate"
-                      style={{
-                        fontSize: 11,
-                        color: "var(--text-muted)",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
+                    <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
                       {snap.authorShort} · {formatRelativeTime(snap.timestampMs)}
-                      {snap.parents.length > 0 ? ` · parent ${snap.parents[0]}` : ""}
                     </div>
                   </div>
-
                   <button
                     type="button"
-                    className="btn btn-secondary shrink-0 mono"
+                    className="btn btn-secondary btn-sm shrink-0 mono"
                     style={{
-                      padding: "2px 8px",
-                      fontSize: 11,
-                      color: copiedId === snap.id ? "var(--emerald)" : "var(--text-secondary)",
+                      color: copiedId === snap.id ? "var(--emerald-text)" : "var(--text-secondary)",
                     }}
                     onClick={(e) => handleCopySnap(snap.id, e)}
-                    title={`Copy full OID: ${snap.id}`}
+                    title={`Copy full ID: ${snap.id}`}
                   >
                     {copiedId === snap.id ? "Copied" : snap.shortId}
                   </button>
@@ -329,45 +797,50 @@ export function WorkspaceView({
         </div>
 
         {selectedId && (
-          <div
-            className="pane-footer"
-            style={{
-              maxHeight: 260,
-              overflowY: "auto",
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span className="field-label">Snapshot Inspector</span>
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4 }}
-                onClick={() => {
-                  setSelectedId(null);
-                  setInspect(null);
-                }}
-              >
-                Close
-              </button>
+          <>
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              className={`row-resizer ${draggingRow ? "dragging" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setDraggingRow(true);
+              }}
+              title="Drag up or down to resize File Changes"
+            >
+              <span className="row-resizer-pill" />
             </div>
-            {inspectLoading ? (
-              <div className="muted" style={{ fontSize: 12 }}>
-                Decrypting snapshot tree…
+            <div
+              className="pane-footer"
+              style={{
+                height: inspectorHeight,
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span className="field-label">File Changes</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
+                  onClick={() => {
+                    setSelectedId(null);
+                    setInspect(null);
+                  }}
+                >
+                  Close
+                </button>
               </div>
-            ) : inspect ? (
-              <>
-                <div className="mono" style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                  {inspect.fileCount} file(s) · {formatBytes(inspect.totalBytes)} ·{" "}
-                  {inspect.changedFiles.length} change(s)
-                </div>
-                {inspect.changedFiles.length === 0 ? (
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    No file differences vs parent.
+              {inspectLoading ? (
+                <div style={{ fontSize: 13, color: "var(--text-muted)" }}>Loading changes…</div>
+              ) : inspect ? (
+                <>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    {inspect.fileCount} file(s) · {formatBytes(inspect.totalBytes)}
                   </div>
-                ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     {inspect.changedFiles.map((f) => {
                       const open = !!expandedDiff[f.path];
@@ -378,7 +851,7 @@ export function WorkspaceView({
                             border: "1px solid var(--border-hairline)",
                             borderRadius: "var(--radius-sm)",
                             background: "var(--bg-input)",
-                            padding: "5px 8px",
+                            padding: "6px 8px",
                           }}
                         >
                           <div
@@ -386,22 +859,26 @@ export function WorkspaceView({
                               display: "grid",
                               gridTemplateColumns: "1fr auto auto",
                               alignItems: "center",
-                              gap: 12,
-                              cursor: f.diffPreview ? "pointer" : "default",
+                              gap: 10,
+                              cursor: "pointer",
                             }}
                             onClick={() => {
                               if (f.diffPreview) {
                                 setExpandedDiff((p) => ({ ...p, [f.path]: !p[f.path] }));
+                              } else {
+                                void openFile(f.path);
                               }
                             }}
                           >
-                            <span className="mono truncate" style={{ fontSize: 11, minWidth: 0 }} title={f.path}>
+                            <span className="mono truncate" style={{ fontSize: 12 }} title={f.path}>
                               {f.path}
                             </span>
-                            <span className="mono muted" style={{ fontSize: 10, whiteSpace: "nowrap" }}>
+                            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                               {formatBytes(f.oldSize)} → {formatBytes(f.newSize)}
                             </span>
-                            <span className={`badge-status badge-${f.status}`}>{f.status}</span>
+                            <span className={`badge-status badge-${f.status.slice(0, 1).toUpperCase()}`}>
+                              {f.status.slice(0, 1).toUpperCase()}
+                            </span>
                           </div>
                           {open && f.diffPreview && (
                             <pre
@@ -409,13 +886,12 @@ export function WorkspaceView({
                               style={{
                                 margin: "6px 0 0",
                                 padding: 8,
-                                background: "rgba(0,0,0,0.35)",
                                 borderRadius: 4,
-                                fontSize: 10.5,
+                                background: "rgba(0,0,0,0.35)",
+                                fontSize: 12,
+                                lineHeight: 1.45,
                                 overflowX: "auto",
-                                maxHeight: 140,
-                                whiteSpace: "pre-wrap",
-                                color: "var(--text-secondary)",
+                                maxHeight: 120,
                               }}
                             >
                               {f.diffPreview}
@@ -425,16 +901,199 @@ export function WorkspaceView({
                       );
                     })}
                   </div>
-                )}
-              </>
-            ) : (
-              <div className="muted" style={{ fontSize: 12 }}>
-                Unable to inspect snapshot.
-              </div>
-            )}
-          </div>
+                </>
+              ) : (
+                <div style={{ fontSize: 13, color: "var(--text-muted)" }}>Unable to inspect snapshot.</div>
+              )}
+            </div>
+          </>
         )}
-      </section>
+
+        </aside>
+      )}
+
+      {reviewOpen && (
+        <div
+          className="modal-backdrop"
+          style={{ paddingTop: 0, alignItems: "center", zIndex: 95 }}
+          onClick={() => setReviewOpen(false)}
+        >
+          <div
+            style={{
+              width: "min(760px, 92vw)",
+              maxHeight: "84vh",
+              background: "rgba(18, 19, 24, 0.97)",
+              backdropFilter: "blur(24px) saturate(140%)",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "var(--radius-lg)",
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.75)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="pane-header">
+              <div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <h2 className="card-title">Review & Commit</h2>
+                  {workingDiff && (
+                    <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                      <span style={{ color: "var(--emerald-text)" }}>+{workingDiff.totalAdditions}</span>{" "}
+                      <span style={{ color: "var(--rose-text)" }}>-{workingDiff.totalDeletions}</span>
+                    </span>
+                  )}
+                </div>
+                <p className="card-subtitle">
+                  {status.changes.length} uncommitted file{status.changes.length === 1 ? "" : "s"} on{" "}
+                  <span className="mono">{status.activeBranch}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setReviewOpen(false)}
+              >
+                Cancel (Esc)
+              </button>
+            </div>
+
+            <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 14, flex: 1, minHeight: 0, overflow: "hidden" }}>
+              <div className="field">
+                <label className="field-label" htmlFor="review-commit-msg">
+                  Commit message
+                </label>
+                <input
+                  id="review-commit-msg"
+                  className="input"
+                  value={reviewMessage}
+                  onChange={(e) => setReviewMessage(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "290px 1fr", gap: 12, flex: 1, minHeight: 260, overflow: "hidden" }}>
+                <div style={{ border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-md)", overflowY: "auto", padding: 6 }}>
+                  {status.changes.map((c) => {
+                    const df = workingDiff?.files.find((f) => f.path === c.path);
+                    return (
+                      <div
+                        key={c.path}
+                        className="compact-row"
+                        style={{
+                          cursor: "pointer",
+                          background: reviewPreviewPath === c.path ? "rgba(99,102,241,0.16)" : undefined,
+                        }}
+                        onClick={() => setReviewPreviewPath(c.path)}
+                      >
+                        <span className="mono truncate" style={{ fontSize: 12.5, flex: 1 }} title={c.path}>
+                          {c.path}
+                        </span>
+                        {df && (
+                          <span className="mono shrink-0" style={{ fontSize: 11.5 }}>
+                            <span style={{ color: "var(--emerald-text)" }}>+{df.additions}</span>{" "}
+                            <span style={{ color: "var(--rose-text)" }}>-{df.deletions}</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div style={{ border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-md)", background: "rgba(9,9,11,0.65)", overflow: "auto" }}>
+                  {(() => {
+                    const activeFile = workingDiff?.files.find((f) => f.path === reviewPreviewPath);
+                    if (workingDiffLoading && !activeFile) {
+                      return <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>Computing diff…</div>;
+                    }
+                    if (!activeFile) {
+                      return <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>Select a file to view changes</div>;
+                    }
+                    if (activeFile.lines.length === 0) {
+                      return <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>No text line differences</div>;
+                    }
+                    return (
+                      <div className="mono" style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                        {activeFile.lines.map((line, idx) => {
+                          if (line.kind === "skip") {
+                            return (
+                              <div
+                                key={idx}
+                                style={{
+                                  padding: "3px 12px",
+                                  background: "rgba(255,255,255,0.04)",
+                                  color: "var(--text-muted)",
+                                  fontSize: 11.5,
+                                  borderTop: "1px solid var(--border-hairline)",
+                                  borderBottom: "1px solid var(--border-hairline)",
+                                }}
+                              >
+                                {line.text}
+                              </div>
+                            );
+                          }
+                          const isAdd = line.kind === "add";
+                          const isDel = line.kind === "del";
+                          return (
+                            <div
+                              key={idx}
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns: "38px 38px 18px 1fr",
+                                padding: "1px 10px",
+                                background: isAdd
+                                  ? "rgba(16, 185, 129, 0.14)"
+                                  : isDel
+                                    ? "rgba(244, 63, 94, 0.14)"
+                                    : "transparent",
+                                color: isAdd
+                                  ? "#a7f3d0"
+                                  : isDel
+                                    ? "#fecdd3"
+                                    : "var(--text-secondary)",
+                              }}
+                            >
+                              <span style={{ color: "var(--text-muted)", userSelect: "none", textAlign: "right", paddingRight: 6 }}>
+                                {line.oldLine ?? ""}
+                              </span>
+                              <span style={{ color: "var(--text-muted)", userSelect: "none", textAlign: "right", paddingRight: 6 }}>
+                                {line.newLine ?? ""}
+                              </span>
+                              <span style={{ userSelect: "none", fontWeight: 600 }}>
+                                {isAdd ? "+" : isDel ? "-" : " "}
+                              </span>
+                              <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{line.text}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>
+
+            <div className="pane-footer" style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setReviewOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || !reviewMessage.trim() || status.changes.length === 0}
+                onClick={() => void confirmCommit()}
+              >
+                {busy
+                  ? "Committing…"
+                  : `Confirm Commit (${status.changes.length} file${status.changes.length === 1 ? "" : "s"})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

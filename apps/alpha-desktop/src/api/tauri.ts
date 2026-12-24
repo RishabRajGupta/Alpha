@@ -27,6 +27,7 @@ import type {
   StorageNodeItem,
   SyncResult,
   VerifyReport,
+  WorkingDiff,
 } from "../types/alpha";
 
 export function normalizeError(err: unknown): ApiError {
@@ -121,6 +122,10 @@ export const alphaApi = {
   repoSnapshotInspect: (oid: string) => call<SnapshotInspect>("repo_snapshot_inspect", { oid }),
   repoListTree: () => call<FileTreeNode[]>("repo_list_tree"),
   repoOpenFile: (relPath: string) => call<OpenFileResult>("repo_open_file", { relPath }),
+  repoReadFile: (relPath: string) => call<string>("repo_read_file", { relPath }),
+  repoWriteFile: (relPath: string, content: string) =>
+    call<void>("repo_write_file", { relPath, content }),
+  repoWorkingDiff: () => call<WorkingDiff>("repo_working_diff"),
   repoRevealFile: (relPath: string) => call<OpenFileResult>("repo_reveal_file", { relPath }),
   repoDependencyGraph: () => call<DependencyGraph>("repo_dependency_graph"),
   policyGet: () => call<PolicyInfo>("policy_get"),

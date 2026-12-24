@@ -7,20 +7,27 @@ interface Props {
   onNotify: (kind: "success" | "warning" | "error", title: string, detail?: string) => void;
 }
 
-const GROUP_COLORS = [
-  "#6366f1",
-  "#10b981",
-  "#38bdf8",
-  "#f59e0b",
-  "#ec4899",
-  "#8b5cf6",
-  "#14b8a6",
-  "#fb7185",
-];
+function langColor(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".rs")) return "#38bdf8";
+  if (lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".js") || lower.endsWith(".jsx")) {
+    return "#10b981";
+  }
+  if (lower.endsWith(".py")) return "#818cf8";
+  if (
+    lower.endsWith(".c") ||
+    lower.endsWith(".cpp") ||
+    lower.endsWith(".cc") ||
+    lower.endsWith(".h") ||
+    lower.endsWith(".hpp")
+  ) {
+    return "#a78bfa";
+  }
+  return "#f59e0b";
+}
 
-function groupColor(group: string, groups: string[]): string {
-  const idx = groups.indexOf(group);
-  return GROUP_COLORS[(idx >= 0 ? idx : 0) % GROUP_COLORS.length];
+function groupColor(_group: string, _groups: string[]): string {
+  return "#38bdf8";
 }
 
 export function DependenciesView({ onCopy, onNotify }: Props) {
@@ -90,14 +97,14 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
       byGroup.set(n.group, arr);
     }
     const groupKeys = Array.from(byGroup.keys()).sort();
-    const outerRadius = Math.min(width, height) * 0.34;
+    const outerRadius = Math.min(width, height) * 0.4;
     let flatIndex = 0;
     groupKeys.forEach((gKey, gIdx) => {
       const items = byGroup.get(gKey) ?? [];
       if (groupKeys.length === 1) {
         items.forEach((node, i) => {
           const angle = (i / Math.max(items.length, 1)) * Math.PI * 2 - Math.PI / 2;
-          const r = items.length === 1 ? 0 : Math.min(200, 75 + items.length * 10);
+          const r = items.length === 1 ? 0 : Math.min(235, 95 + items.length * 12);
           map.set(node.id, {
             x: cx + Math.cos(angle) * r,
             y: cy + Math.sin(angle) * r,
@@ -165,10 +172,10 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-          <span className="section-title">Dependency Graph</span>
+          <span className="card-title">Code Map</span>
           {graph && (
-            <span className="muted mono" style={{ fontSize: 11 }}>
-              {graph.nodes.length} files · {graph.edges.length} edges
+            <span className="muted mono" style={{ fontSize: 12 }}>
+              {graph.nodes.length} files · {graph.edges.length} links
               {graph.cycleCount > 0 ? ` · ${graph.cycleCount} circular` : " · 0 cycles"}
             </span>
           )}
@@ -353,9 +360,9 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                     isSelected ||
                     isNeighbor ||
                     node.dependentsCount >= 3;
-                  const fill = node.inCycle
-                    ? "#f43f5e"
-                    : groupColor(node.group, groups);
+                  const fill = node.inCycle ? "#f43f5e" : langColor(node.name);
+                  const _unused = groupColor(node.group, groups);
+                  void _unused;
                   const radius = isSelected ? 8 : Math.min(8, 4.5 + node.dependentsCount * 0.6);
 
                   return (
@@ -391,15 +398,27 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                         strokeWidth={1.5}
                       />
                       {showLabel && (
-                        <text
-                          y={radius + 11}
-                          textAnchor="middle"
-                          fill={isSelected ? "#f4f4f5" : "rgba(255,255,255,0.72)"}
-                          fontSize={10}
-                          fontFamily="var(--font-mono)"
-                        >
-                          {node.name}
-                        </text>
+                        <g transform={`translate(0, ${radius + 14})`}>
+                          <rect
+                            x={-(node.name.length * 3.5 + 6)}
+                            y={-10}
+                            width={node.name.length * 7 + 12}
+                            height={15}
+                            rx={4}
+                            fill="rgba(9, 9, 11, 0.86)"
+                            stroke="rgba(255, 255, 255, 0.08)"
+                            strokeWidth={0.75}
+                          />
+                          <text
+                            y={1}
+                            textAnchor="middle"
+                            fill={isSelected ? "#ffffff" : "rgba(244,244,245,0.88)"}
+                            fontSize={11.5}
+                            fontFamily="var(--font-mono)"
+                          >
+                            {node.name}
+                          </text>
+                        </g>
                       )}
                     </g>
                   );
@@ -413,24 +432,45 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
             <div
               style={{
                 position: "absolute",
-                left: 12,
-                bottom: 12,
+                left: 14,
+                bottom: 14,
                 display: "flex",
+                flexWrap: "wrap",
                 alignItems: "center",
                 gap: 12,
-                padding: "5px 10px",
+                padding: "8px 12px",
                 borderRadius: "var(--radius-md)",
-                background: "rgba(9,9,11,0.82)",
-                border: "1px solid var(--border-hairline)",
-                fontSize: 11,
-                color: "var(--text-muted)",
-                backdropFilter: "blur(6px)",
+                background: "rgba(18, 19, 24, 0.92)",
+                border: "1px solid var(--border-strong)",
+                fontSize: 12,
+                color: "var(--text-secondary)",
+                backdropFilter: "blur(16px)",
+                boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
               }}
             >
-              <span>Scroll to zoom · Drag to pan · Click node to inspect</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#38bdf8" }} /> Rust (.rs)
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#10b981" }} /> TS / React
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#818cf8" }} /> Python (.py)
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#a78bfa" }} /> C / C++
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#f59e0b" }} /> Config / Other
+              </span>
               {graph.cycleCount > 0 && (
-                <span style={{ color: "#fb7185" }}>● Circular edge</span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#fb7185" }}>
+                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#f43f5e" }} /> Cycle
+                </span>
               )}
+              <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+                Arrows: imports → · Scroll to zoom
+              </span>
             </div>
           )}
         </div>

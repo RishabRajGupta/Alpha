@@ -16,8 +16,8 @@ interface Props {
 
 function NavIcon({ id }: { id: TabId }) {
   const common = {
-    width: 14,
-    height: 14,
+    width: 18,
+    height: 18,
     viewBox: "0 0 16 16",
     fill: "none",
     stroke: "currentColor",
@@ -75,12 +75,12 @@ function NavIcon({ id }: { id: TabId }) {
 }
 
 const NAV_ITEMS: { id: TabId; label: string; kbd: string }[] = [
-  { id: "explorer", label: "File Explorer", kbd: "⌘1" },
-  { id: "workspace", label: "Workspace", kbd: "⌘2" },
-  { id: "replicas", label: "Replicas & Sync", kbd: "⌘3" },
-  { id: "inbox", label: "Inbox & Grants", kbd: "⌘4" },
-  { id: "governance", label: "Governance", kbd: "⌘5" },
-  { id: "dependencies", label: "Dependencies", kbd: "⌘6" },
+  { id: "explorer", label: "Files", kbd: "⌘1" },
+  { id: "workspace", label: "Code", kbd: "⌘2" },
+  { id: "replicas", label: "Backups", kbd: "⌘3" },
+  { id: "inbox", label: "Share", kbd: "⌘4" },
+  { id: "governance", label: "Team", kbd: "⌘5" },
+  { id: "dependencies", label: "Code Map", kbd: "⌘6" },
 ];
 
 export function LeftRail({
@@ -176,6 +176,9 @@ export function LeftRail({
       </div>
 
       <nav className="nav-group" aria-label="Primary navigation">
+        <span className="field-label" style={{ padding: "0 4px 2px" }}>
+          Workspace
+        </span>
         {NAV_ITEMS.map((item) => (
           <button
             key={item.id}
@@ -205,53 +208,93 @@ export function LeftRail({
         style={{
           marginTop: "auto",
           borderTop: "1px solid var(--border-hairline)",
-          padding: "10px 6px 2px",
+          padding: "14px 6px 4px",
           display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
+          flexDirection: "column",
+          gap: 12,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-          <span
-            title={
-              status.lastVerifiedOk === true
-                ? "Integrity verified"
-                : status.lastVerifiedOk === false
-                  ? "Integrity alert"
-                  : "Verification pending"
-            }
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              flexShrink: 0,
-              background:
-                status.lastVerifiedOk === true
-                  ? "var(--emerald-text)"
-                  : status.lastVerifiedOk === false
-                    ? "var(--rose-text)"
-                    : "var(--amber-text)",
-              boxShadow:
-                status.lastVerifiedOk === true
-                  ? "0 0 6px rgba(16,185,129,0.5)"
-                  : status.lastVerifiedOk === false
-                    ? "0 0 6px rgba(244,63,94,0.5)"
-                    : "0 0 6px rgba(245,158,11,0.5)",
-            }}
-          />
-          <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-            {status.objectCount} obj · {status.chunkCount} chk
-          </span>
-        </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={verifying}
-          onClick={onRunVerify}
+        <div
+          style={{
+            background: "rgba(255, 255, 255, 0.025)",
+            border: "1px solid var(--border-hairline)",
+            borderRadius: "var(--radius-md)",
+            padding: "10px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
         >
-          {verifying ? "…" : "Audit"}
-        </button>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
+            <span style={{ color: "var(--text-secondary)" }}>Backups</span>
+            <span
+              style={{
+                fontWeight: 600,
+                color:
+                  status.durability.state === "Healthy"
+                    ? "var(--emerald-text)"
+                    : status.durability.state === "AtRisk"
+                      ? "var(--rose-text)"
+                      : "var(--amber-text)",
+              }}
+            >
+              {status.durability.state === "Healthy"
+                ? "Protected"
+                : status.durability.state === "AtRisk"
+                  ? "At risk"
+                  : "Single copy"}
+            </span>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
+            <span style={{ color: "var(--text-secondary)" }}>Uncommitted</span>
+            <span className="mono" style={{ color: "var(--text-primary)" }}>
+              {status.changes.length} file{status.changes.length === 1 ? "" : "s"}
+            </span>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+            <span
+              title={
+                status.lastVerifiedOk === true
+                  ? "Integrity verified"
+                  : status.lastVerifiedOk === false
+                    ? "Integrity alert"
+                    : "Verification pending"
+              }
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                flexShrink: 0,
+                background:
+                  status.lastVerifiedOk === true
+                    ? "var(--emerald-text)"
+                    : status.lastVerifiedOk === false
+                      ? "var(--rose-text)"
+                      : "var(--amber-text)",
+                boxShadow:
+                  status.lastVerifiedOk === true
+                    ? "0 0 6px rgba(16,185,129,0.5)"
+                    : status.lastVerifiedOk === false
+                      ? "0 0 6px rgba(244,63,94,0.5)"
+                      : "0 0 6px rgba(245,158,11,0.5)",
+              }}
+            />
+            <span className="mono truncate" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              {status.objectCount} obj · {status.chunkCount} chk
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={verifying}
+            onClick={onRunVerify}
+          >
+            {verifying ? "…" : "Audit"}
+          </button>
+        </div>
       </div>
     </aside>
   );

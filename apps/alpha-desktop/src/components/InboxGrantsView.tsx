@@ -75,8 +75,8 @@ export function InboxGrantsView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Zero-Knowledge Encrypted Inbox</h2>
-            <p className="card-subtitle">X25519 + XChaCha20-Poly1305 + Ed25519 authenticated envelopes</p>
+            <h2 className="card-title">Private Messages</h2>
+            <p className="card-subtitle">End-to-end encrypted drops for external contributors</p>
           </div>
           <button
             type="button"
@@ -161,8 +161,8 @@ export function InboxGrantsView({
 
       <section className="card">
         <div>
-          <h2 className="card-title">Guest Read Grants</h2>
-          <p className="card-subtitle">Time-bounded, quota-enforced signed capability tokens</p>
+          <h2 className="card-title">Share Links</h2>
+          <p className="card-subtitle">Time-limited, download-capped read-only links</p>
         </div>
 
         <form onSubmit={handleIssue} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -221,7 +221,7 @@ export function InboxGrantsView({
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={busy}>
-            Issue Signed Guest Grant
+            Create Share Link
           </button>
         </form>
 

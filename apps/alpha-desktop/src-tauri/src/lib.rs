@@ -2477,6 +2477,29 @@ async fn repo_unlock(
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
 
     tauri::async_runtime::spawn_blocking(move || {
+        let has_replicas = {
+            let st = app_bg.state::<Mutex<SessionVault>>();
+            let Ok(vault) = st.lock() else { return };
+            vault
+                .session
+                .as_ref()
+                .is_some_and(|s| s.storage_entries.iter().any(|n| n.url.is_some()))
+        };
+        if !has_replicas {
+            let _ = app_bg.emit(
+                "alpha://sync-status",
+                SyncStatusEvent {
+                    state: "synced".to_string(),
+                    phase: "synced".to_string(),
+                    progress_pct: 100,
+                    last_synced_at: Some(unix_now_ms()),
+                    behind_count: 0,
+                    updated: false,
+                    error: None,
+                },
+            );
+            return;
+        }
         let _ = app_bg.emit(
             "alpha://sync-status",
             SyncStatusEvent {
@@ -2489,11 +2512,7 @@ async fn repo_unlock(
                 error: None,
             },
         );
-        let st = app_bg.state::<Mutex<SessionVault>>();
-        let ev = {
-            let Ok(mut vault) = st.lock() else { return };
-            run_auto_pull_cycle(&mut vault)
-        };
+        let ev = run_auto_pull_lock_free(&app_bg);
         if ev.state == "update_available" {
             let _ = app_bg.emit("alpha://update-available", ev.clone());
         }
@@ -2732,44 +2751,58 @@ async fn repo_verify(app: tauri::AppHandle) -> Result<VerifyReportDto, ApiError>
 }
 
 #[tauri::command]
-fn repo_branch_list(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<Vec<BranchDto>, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_branch_list_inner(&mut vault)
+async fn repo_branch_list(app: tauri::AppHandle) -> Result<Vec<BranchDto>, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_branch_list_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn repo_branch_create(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-    name: String,
-) -> Result<BranchDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_branch_create_inner(&mut vault, &name)
+async fn repo_branch_create(app: tauri::AppHandle, name: String) -> Result<BranchDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_branch_create_inner(&mut vault, &name)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn repo_checkout(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-    target: String,
-) -> Result<RepoStatusDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_checkout_inner(&mut vault, &target)
+async fn repo_checkout(app: tauri::AppHandle, target: String) -> Result<RepoStatusDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_checkout_inner(&mut vault, &target)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn repo_merge(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn repo_merge(
+    app: tauri::AppHandle,
     source_branch: String,
 ) -> Result<RepoStatusDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    repo_merge_inner(&mut vault, &source_branch)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_merge_inner(&mut vault, &source_branch)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -3920,6 +3953,17 @@ pub fn run_auto_pull_cycle(vault: &mut SessionVault) -> SyncStatusEvent {
         .iter()
         .filter_map(|n| n.url.clone())
         .collect();
+    if replicas.is_empty() && !node.has_pending_incoming() {
+        return SyncStatusEvent {
+            state: "synced".to_string(),
+            phase: "synced".to_string(),
+            progress_pct: 100,
+            last_synced_at: Some(now),
+            behind_count: 0,
+            updated: false,
+            error: None,
+        };
+    }
     let prev_head = current_head_oid(&s.repo);
     let is_dirty = scan_worktree(&s.repo_path)
         .and_then(|ws| compute_workspace_changes(&s.repo, prev_head, &ws))
@@ -4679,6 +4723,312 @@ async fn repo_dependency_graph(app: tauri::AppHandle) -> Result<DependencyGraphD
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLineDto {
+    pub kind: String,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingDiffFileDto {
+    pub path: String,
+    pub status: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub lines: Vec<DiffLineDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingDiffDto {
+    pub total_additions: usize,
+    pub total_deletions: usize,
+    pub files: Vec<WorkingDiffFileDto>,
+}
+
+fn compute_line_diff(old_bytes: &[u8], new_bytes: &[u8]) -> (usize, usize, Vec<DiffLineDto>) {
+    let old_text = match std::str::from_utf8(old_bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            return (
+                0,
+                0,
+                vec![DiffLineDto {
+                    kind: "skip".to_string(),
+                    old_line: None,
+                    new_line: None,
+                    text: "Binary file changed".to_string(),
+                }],
+            );
+        }
+    };
+    let new_text = match std::str::from_utf8(new_bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            return (
+                0,
+                0,
+                vec![DiffLineDto {
+                    kind: "skip".to_string(),
+                    old_line: None,
+                    new_line: None,
+                    text: "Binary file changed".to_string(),
+                }],
+            );
+        }
+    };
+
+    let a: Vec<&str> = if old_text.is_empty() {
+        Vec::new()
+    } else {
+        old_text.lines().collect()
+    };
+    let b: Vec<&str> = if new_text.is_empty() {
+        Vec::new()
+    } else {
+        new_text.lines().collect()
+    };
+
+    // Guard against huge files in O(N*M) LCS: cap at 800 lines per side, fallback to summary diff.
+    if a.len() * b.len() > 250_000 {
+        let mut lines = Vec::new();
+        for (i, line) in a.iter().enumerate().take(200) {
+            lines.push(DiffLineDto {
+                kind: "del".to_string(),
+                old_line: Some(i + 1),
+                new_line: None,
+                text: (*line).to_string(),
+            });
+        }
+        for (i, line) in b.iter().enumerate().take(200) {
+            lines.push(DiffLineDto {
+                kind: "add".to_string(),
+                old_line: None,
+                new_line: Some(i + 1),
+                text: (*line).to_string(),
+            });
+        }
+        return (b.len(), a.len(), lines);
+    }
+
+    let n = a.len();
+    let m = b.len();
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                1 + dp[i + 1][j + 1]
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    #[derive(Clone)]
+    struct RawOp {
+        kind: &'static str,
+        old_line: Option<usize>,
+        new_line: Option<usize>,
+        text: String,
+    }
+    let mut ops = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    while i < n && j < m {
+        if a[i] == b[j] {
+            ops.push(RawOp {
+                kind: "ctx",
+                old_line: Some(i + 1),
+                new_line: Some(j + 1),
+                text: a[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            deletions += 1;
+            ops.push(RawOp {
+                kind: "del",
+                old_line: Some(i + 1),
+                new_line: None,
+                text: a[i].to_string(),
+            });
+            i += 1;
+        } else {
+            additions += 1;
+            ops.push(RawOp {
+                kind: "add",
+                old_line: None,
+                new_line: Some(j + 1),
+                text: b[j].to_string(),
+            });
+            j += 1;
+        }
+    }
+    while i < n {
+        deletions += 1;
+        ops.push(RawOp {
+            kind: "del",
+            old_line: Some(i + 1),
+            new_line: None,
+            text: a[i].to_string(),
+        });
+        i += 1;
+    }
+    while j < m {
+        additions += 1;
+        ops.push(RawOp {
+            kind: "add",
+            old_line: None,
+            new_line: Some(j + 1),
+            text: b[j].to_string(),
+        });
+        j += 1;
+    }
+
+    // Keep 3 lines of context around every change, collapsing long unchanged runs.
+    let mut keep = vec![false; ops.len()];
+    for (idx, op) in ops.iter().enumerate() {
+        if op.kind != "ctx" {
+            let start = idx.saturating_sub(3);
+            let end = (idx + 4).min(ops.len());
+            for k in &mut keep[start..end] {
+                *k = true;
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut skipped = 0usize;
+    for (idx, op) in ops.into_iter().enumerate() {
+        if keep[idx] {
+            if skipped > 0 {
+                out.push(DiffLineDto {
+                    kind: "skip".to_string(),
+                    old_line: None,
+                    new_line: None,
+                    text: format!("+{skipped} unchanged lines"),
+                });
+                skipped = 0;
+            }
+            out.push(DiffLineDto {
+                kind: op.kind.to_string(),
+                old_line: op.old_line,
+                new_line: op.new_line,
+                text: op.text,
+            });
+        } else {
+            skipped += 1;
+        }
+    }
+    if skipped > 0 {
+        out.push(DiffLineDto {
+            kind: "skip".to_string(),
+            old_line: None,
+            new_line: None,
+            text: format!("+{skipped} unchanged lines"),
+        });
+    }
+    (additions, deletions, out)
+}
+
+#[tauri::command]
+async fn repo_working_diff(app: tauri::AppHandle) -> Result<WorkingDiffDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        let s = require_session(&mut vault)?;
+        let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let head_oid = match read_head(&s.repo) {
+            Ok(HeadTarget::Ref(ref_id)) => sm.head(&ref_id).map(|(_, oid)| oid),
+            Ok(HeadTarget::Detached(oid)) => Some(oid),
+            Err(_) => sm.heads().values().next().map(|(_, oid)| *oid),
+        };
+        let committed = match head_oid {
+            Some(oid) => checkout_snapshot(&s.repo, &oid)
+                .map_err(|e| ApiError::from_msg(e.to_string()))?,
+            None => BTreeMap::new(),
+        };
+        let ws = scan_worktree(&s.repo_path)?;
+
+        let mut total_additions = 0usize;
+        let mut total_deletions = 0usize;
+        let mut files = Vec::new();
+
+        for (path, entry) in &ws {
+            let new_bytes: &[u8] = match entry {
+                WorkspaceEntry::File { data, .. } => data.as_slice(),
+                WorkspaceEntry::Symlink { target } => target.as_bytes(),
+            };
+            match committed.get(path) {
+                None => {
+                    let (adds, dels, lines) = compute_line_diff(&[], new_bytes);
+                    total_additions += adds;
+                    total_deletions += dels;
+                    files.push(WorkingDiffFileDto {
+                        path: path.clone(),
+                        status: "added".to_string(),
+                        additions: adds,
+                        deletions: dels,
+                        lines,
+                    });
+                }
+                Some(prev) => {
+                    let old_bytes: &[u8] = match prev {
+                        CheckedOutEntry::File { data, .. } => data.expose_plaintext(),
+                        CheckedOutEntry::Symlink { target } => target.as_bytes(),
+                    };
+                    if old_bytes != new_bytes {
+                        let (adds, dels, lines) = compute_line_diff(old_bytes, new_bytes);
+                        total_additions += adds;
+                        total_deletions += dels;
+                        files.push(WorkingDiffFileDto {
+                            path: path.clone(),
+                            status: "modified".to_string(),
+                            additions: adds,
+                            deletions: dels,
+                            lines,
+                        });
+                    }
+                }
+            }
+        }
+        for (path, prev) in &committed {
+            if !ws.contains_key(path) {
+                let old_bytes: &[u8] = match prev {
+                    CheckedOutEntry::File { data, .. } => data.expose_plaintext(),
+                    CheckedOutEntry::Symlink { target } => target.as_bytes(),
+                };
+                let (adds, dels, lines) = compute_line_diff(old_bytes, &[]);
+                total_additions += adds;
+                total_deletions += dels;
+                files.push(WorkingDiffFileDto {
+                    path: path.clone(),
+                    status: "deleted".to_string(),
+                    additions: adds,
+                    deletions: dels,
+                    lines,
+                });
+            }
+        }
+
+        Ok(WorkingDiffDto {
+            total_additions,
+            total_deletions,
+            files,
+        })
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
 #[tauri::command]
 async fn repo_open_file(
     app: tauri::AppHandle,
@@ -4690,6 +5040,68 @@ async fn repo_open_file(
             .lock()
             .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
         repo_open_file_inner(&mut vault, &rel_path)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+fn resolve_repo_file_path(
+    app: &tauri::AppHandle,
+    rel_path: &str,
+) -> Result<PathBuf, ApiError> {
+    let clean = rel_path.trim();
+    if clean.is_empty() || clean.starts_with(".alpha") || clean.contains("/.alpha") {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: cannot read/write inside .alpha",
+        ));
+    }
+    let state = app.state::<Mutex<SessionVault>>();
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    let s = require_session(&mut vault)?;
+    let root = fs::canonicalize(&s.repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let target = fs::canonicalize(root.join(clean))
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    if !target.starts_with(&root) {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: path escapes repository root",
+        ));
+    }
+    Ok(target)
+}
+
+#[tauri::command]
+async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<String, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_repo_file_path(&app, &rel_path)?;
+        let meta = fs::metadata(&target)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        if meta.len() > 512 * 1024 {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: file exceeds 512 KB inline editor limit",
+            ));
+        }
+        let bytes = fs::read(&target)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        String::from_utf8(bytes)
+            .map_err(|_| ApiError::from_msg("ALPHA-E-STORE-001: binary file cannot be edited inline"))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_write_file(
+    app: tauri::AppHandle,
+    rel_path: String,
+    content: String,
+) -> Result<(), ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_repo_file_path(&app, &rel_path)?;
+        fs::write(&target, content.as_bytes())
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -4959,6 +5371,198 @@ async fn policy_protect_branch(
     .map_err(|e| ApiError::from_msg(e.to_string()))?
 }
 
+fn run_auto_pull_lock_free(app: &tauri::AppHandle) -> SyncStatusEvent {
+    let now = unix_now_ms();
+    let (repo_path, pw, replicas, node, prev_head, identity_seed) = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let Ok(mut vault) = state.try_lock() else {
+            return SyncStatusEvent {
+                state: "synced".to_string(),
+                phase: "synced".to_string(),
+                progress_pct: 100,
+                last_synced_at: Some(now),
+                behind_count: 0,
+                updated: false,
+                error: None,
+            };
+        };
+        let Some(ref mut s) = vault.session else {
+            return SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: None,
+            };
+        };
+        let replicas: Vec<String> = s
+            .storage_entries
+            .iter()
+            .filter_map(|n| n.url.clone())
+            .collect();
+        let has_pending = s
+            .p2p_node
+            .as_ref()
+            .is_some_and(|n| n.has_pending_incoming());
+        if replicas.is_empty() && !has_pending {
+            return SyncStatusEvent {
+                state: "synced".to_string(),
+                phase: "synced".to_string(),
+                progress_pct: 100,
+                last_synced_at: Some(now),
+                behind_count: 0,
+                updated: false,
+                error: None,
+            };
+        }
+        let Some(node) = s.p2p_node.take() else {
+            return SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: None,
+            };
+        };
+        let repo_path = s.repo_path.clone();
+        let pw = s.passphrase.clone();
+        let prev_head = current_head_oid(&s.repo);
+        drop(vault);
+        let id_seed = {
+            let Ok(v2) = state.lock() else {
+                return SyncStatusEvent {
+                    state: "offline".to_string(),
+                    phase: "offline".to_string(),
+                    progress_pct: 0,
+                    last_synced_at: None,
+                    behind_count: 0,
+                    updated: false,
+                    error: None,
+                };
+            };
+            read_global_identity_key(&v2, Some(&repo_path))
+        };
+        (repo_path, pw, replicas, node, prev_head, id_seed)
+    };
+
+    let mut rng = OsRng;
+    let opened = if LocalRepo::is_identity_wrapped(&repo_path) {
+        match identity_seed {
+            Some(seed) => {
+                let id = alpha_crypto::identity_from_seed(&seed);
+                LocalRepo::open_with_identity(&repo_path, &mut rng, &id)
+            }
+            None => return SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: None,
+            },
+        }
+    } else {
+        LocalRepo::open(&repo_path, &mut rng, &pw)
+    };
+    let mut repo = match opened {
+        Ok(r) => r,
+        Err(e) => {
+            let state = app.state::<Mutex<SessionVault>>();
+            if let Ok(mut vault) = state.lock() {
+                if let Some(ref mut s) = vault.session {
+                    s.p2p_node = Some(node);
+                }
+            }
+            return SyncStatusEvent {
+                state: "offline".to_string(),
+                phase: "offline".to_string(),
+                progress_pct: 0,
+                last_synced_at: None,
+                behind_count: 0,
+                updated: false,
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    let is_dirty = scan_worktree(&repo_path)
+        .and_then(|ws| compute_workspace_changes(&repo, prev_head, &ws))
+        .map(|c| !c.is_empty())
+        .unwrap_or(false);
+
+    let outcome = sync_auto_pull(
+        &node,
+        &mut repo,
+        &replicas,
+        prev_head,
+        is_dirty,
+        |r, prev, next| {
+            let sm = RefLogStateMachine::replay_signed_store(*r.project_id(), r)
+                .map_err(|_| alpha_net::NetError::TransportFailed)?;
+            if let Some((&rid, _)) = sm.heads().iter().max_by_key(|(_, (seq, _))| *seq) {
+                let _ = adopt_pulled_ref(r, rid, next);
+            }
+            materialize_snapshot(r, &repo_path, prev, next)
+                .map_err(|_| alpha_net::NetError::TransportFailed)?;
+            Ok(())
+        },
+    );
+
+    let state = app.state::<Mutex<SessionVault>>();
+    if let Ok(mut vault) = state.lock() {
+        if let Some(ref mut s) = vault.session {
+            s.p2p_node = Some(node);
+            if matches!(outcome, Ok(AutoPullOutcome::WorkingTreeUpdated { .. })) {
+                s.repo = repo;
+            }
+        }
+    }
+
+    match outcome {
+        Ok(AutoPullOutcome::UpToDate { .. }) => SyncStatusEvent {
+            state: "synced".to_string(),
+            phase: "synced".to_string(),
+            progress_pct: 100,
+            last_synced_at: Some(now),
+            behind_count: 0,
+            updated: false,
+            error: None,
+        },
+        Ok(AutoPullOutcome::WorkingTreeUpdated { .. }) => SyncStatusEvent {
+            state: "synced".to_string(),
+            phase: "synced".to_string(),
+            progress_pct: 100,
+            last_synced_at: Some(now),
+            behind_count: 0,
+            updated: true,
+            error: None,
+        },
+        Ok(AutoPullOutcome::UpdateAvailable { behind_count, .. }) => SyncStatusEvent {
+            state: "update_available".to_string(),
+            phase: "update_available".to_string(),
+            progress_pct: 100,
+            last_synced_at: Some(now),
+            behind_count,
+            updated: false,
+            error: None,
+        },
+        Err(e) => SyncStatusEvent {
+            state: "offline".to_string(),
+            phase: "offline".to_string(),
+            progress_pct: 0,
+            last_synced_at: None,
+            behind_count: 0,
+            updated: false,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
 static SYNC_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -5014,13 +5618,7 @@ pub fn run() {
                             error: None,
                         },
                     );
-                    let ev = {
-                        if let Ok(mut vault) = state.try_lock() {
-                            Some(run_auto_pull_cycle(&mut vault))
-                        } else {
-                            None
-                        }
-                    };
+                    let ev = Some(run_auto_pull_lock_free(&handle));
                     SYNC_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
                     if let Some(ev) = ev {
                         if ev.state == "update_available" {
@@ -5083,6 +5681,9 @@ pub fn run() {
             repo_snapshot_inspect,
             repo_list_tree,
             repo_open_file,
+            repo_read_file,
+            repo_write_file,
+            repo_working_diff,
             repo_reveal_file,
             repo_dependency_graph,
             policy_get,

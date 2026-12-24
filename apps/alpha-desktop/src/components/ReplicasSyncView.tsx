@@ -67,11 +67,11 @@ export function ReplicasSyncView({
       <section className="card">
         <div className="card-header">
           <div className="truncate">
-            <h2 className="card-title">Your Permanent Node Identity (iroh P2P)</h2>
+            <h2 className="card-title">Your Device ID</h2>
             <p className="card-subtitle truncate">
               {identity.hasIdentity
-                ? "Share your short Node ID so peers can connect directly via encrypted QUIC"
-                : "Optional for local-only repos. Create or import an identity to enable P2P sync."}
+                ? "Share your Device ID so peers can connect directly via encrypted sync"
+                : "Optional for local-only repos. Create or import a Device ID to enable peer sync."}
             </p>
           </div>
           {identity.hasIdentity ? (
@@ -171,7 +171,7 @@ export function ReplicasSyncView({
         <div className="card-header">
           <div className="truncate">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 className="card-title">Durability & Replication Health (ADR-0004)</h2>
+              <h2 className="card-title">Backup Status</h2>
               <span
                 style={{
                   fontSize: 11,
@@ -194,18 +194,18 @@ export function ReplicasSyncView({
             </p>
           </div>
           <div style={{ display: "flex", gap: 8 }} className="shrink-0">
-            <button type="button" className="btn btn-secondary" disabled={busy} onClick={onVerifyReplicas}>
-              Verify Replicas
-            </button>
-            <button type="button" className="btn btn-secondary" disabled={busy} onClick={onPull}>
-              Pull
-            </button>
-            <button type="button" className="btn btn-secondary" disabled={busy} onClick={onReconcile}>
-              Reconcile
-            </button>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={onPush}>
-              Push Encrypted DAG
-            </button>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={onVerifyReplicas}>
+                Check Backups
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={onPull}>
+                Pull
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={onReconcile}>
+                Repair Backups
+              </button>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={onPush}>
+                Sync Now
+              </button>
           </div>
         </div>
 
@@ -251,9 +251,9 @@ export function ReplicasSyncView({
         <section className="card">
           <div className="card-header">
             <div className="truncate">
-              <h2 className="card-title">Storage Replica Nodes (ADR-0008)</h2>
+              <h2 className="card-title">Backup Servers</h2>
               <p className="card-subtitle truncate">
-                Blinded ALP1 chunk holders across independent failure domains
+                Encrypted backup servers holding blinded chunks — no code read/write access.
               </p>
             </div>
             <span className="mono shrink-0" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
@@ -290,14 +290,14 @@ export function ReplicasSyncView({
         </section>
 
         <section className="card">
-          <div>
-            <h2 className="card-title">Add Storage Replica</h2>
-            <p className="card-subtitle">Paste a peer Node ID, offline ticket, or HTTPS relay URL</p>
-          </div>
+            <div>
+              <h2 className="card-title">Add Backup Server</h2>
+              <p className="card-subtitle">Encrypted backup servers holding blinded chunks — no code read/write access.</p>
+            </div>
           <form onSubmit={submitNode} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div className="field">
               <label className="field-label" htmlFor="node-id-input">
-                Node Label / Identifier
+                Server Label / Name
               </label>
               <input
                 id="node-id-input"
@@ -321,7 +321,7 @@ export function ReplicasSyncView({
             </div>
             <div className="field">
               <label className="field-label" htmlFor="remote-url-input">
-                Node ID, Offline Ticket, or Remote URL (Optional)
+                Server / Relay Address (Optional)
               </label>
               <input
                 id="remote-url-input"
@@ -332,7 +332,7 @@ export function ReplicasSyncView({
               />
             </div>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              Add Storage Replica
+              Add Backup Server
             </button>
           </form>
         </section>
