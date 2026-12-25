@@ -651,38 +651,53 @@ fn materialize_snapshot(
     prev_snap: Option<ObjectId>,
     next_snap: ObjectId,
 ) -> Result<(), ApiError> {
+    if prev_snap == Some(next_snap) {
+        return Ok(());
+    }
     let next_entries = checkout_snapshot(repo, &next_snap)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    if let Some(prev) = prev_snap {
-        let prev_entries = checkout_snapshot(repo, &prev)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        for old_path in prev_entries.keys() {
-            if !next_entries.contains_key(old_path) {
-                let target = root.join(old_path);
-                if target.exists() {
-                    let _ = fs::remove_file(&target);
-                    let mut dir = target.parent();
-                    while let Some(d) = dir {
-                        if d == root || d.file_name().is_some_and(|n| n == REPO_DIR_NAME) {
-                            break;
-                        }
-                        if fs::remove_dir(d).is_err() {
-                            break;
-                        }
-                        dir = d.parent();
+    let prev_entries = match prev_snap {
+        Some(prev) => checkout_snapshot(repo, &prev)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?,
+        None => BTreeMap::new(),
+    };
+
+    for old_path in prev_entries.keys() {
+        if !next_entries.contains_key(old_path) {
+            let target = root.join(old_path);
+            if target.exists() {
+                let _ = fs::remove_file(&target);
+                let mut dir = target.parent();
+                while let Some(d) = dir {
+                    if d == root || d.file_name().is_some_and(|n| n == REPO_DIR_NAME) {
+                        break;
                     }
+                    if fs::remove_dir(d).is_err() {
+                        break;
+                    }
+                    dir = d.parent();
                 }
             }
         }
     }
+
     for (rel, entry) in next_entries {
-        let target = root.join(&rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        }
         if let CheckedOutEntry::File { data, .. } = entry {
-            fs::write(&target, data.expose_plaintext())
+            let next_bytes = data.expose_plaintext();
+            let target = root.join(&rel);
+            let unchanged = target.exists()
+                && matches!(
+                    prev_entries.get(&rel),
+                    Some(CheckedOutEntry::File { data: prev_data, .. }) if prev_data.expose_plaintext() == next_bytes
+                );
+            if unchanged {
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+            }
+            fs::write(&target, next_bytes)
                 .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
         }
     }
@@ -5045,37 +5060,31 @@ async fn repo_open_file(
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
-fn resolve_repo_file_path(
-    app: &tauri::AppHandle,
-    rel_path: &str,
-) -> Result<PathBuf, ApiError> {
-    let clean = rel_path.trim();
+#[tauri::command]
+async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<String, ApiError> {
+    let clean = rel_path.trim().to_string();
     if clean.is_empty() || clean.starts_with(".alpha") || clean.contains("/.alpha") {
         return Err(ApiError::from_msg(
             "ALPHA-E-STORE-001: cannot read/write inside .alpha",
         ));
     }
-    let state = app.state::<Mutex<SessionVault>>();
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    let s = require_session(&mut vault)?;
-    let root = fs::canonicalize(&s.repo_path)
-        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-    let target = fs::canonicalize(root.join(clean))
-        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-    if !target.starts_with(&root) {
-        return Err(ApiError::from_msg(
-            "ALPHA-E-STORE-001: path escapes repository root",
-        ));
-    }
-    Ok(target)
-}
-
-#[tauri::command]
-async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<String, ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let target = resolve_repo_file_path(&app, &rel_path)?;
+        let root = fs::canonicalize(&repo_path)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        let target = fs::canonicalize(root.join(&clean))
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        if !target.starts_with(&root) {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: path escapes repository root",
+            ));
+        }
         let meta = fs::metadata(&target)
             .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
         if meta.len() > 512 * 1024 {
@@ -5098,8 +5107,29 @@ async fn repo_write_file(
     rel_path: String,
     content: String,
 ) -> Result<(), ApiError> {
+    let clean = rel_path.trim().to_string();
+    if clean.is_empty() || clean.starts_with(".alpha") || clean.contains("/.alpha") {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: cannot read/write inside .alpha",
+        ));
+    }
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let target = resolve_repo_file_path(&app, &rel_path)?;
+        let root = fs::canonicalize(&repo_path)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        let target = fs::canonicalize(root.join(&clean))
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        if !target.starts_with(&root) {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: path escapes repository root",
+            ));
+        }
         fs::write(&target, content.as_bytes())
             .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
     })

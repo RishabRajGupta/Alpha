@@ -1262,6 +1262,147 @@ input[type="range"]::-webkit-slider-thumb:hover {
   }
 }
 
+/* Google Pay-style Commit Celebration */
+.commit-celebration-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 9, 11, 0.52);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: viewEnter 180ms var(--ease-out) both;
+}
+
+.commit-celebration-card {
+  position: relative;
+  min-width: 280px;
+  max-width: 380px;
+  padding: 28px 32px;
+  border-radius: 20px;
+  background: radial-gradient(circle at 50% 20%, rgba(16, 185, 129, 0.16), transparent 65%),
+    rgba(18, 19, 25, 0.94);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68), 0 0 48px rgba(16, 185, 129, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  animation: modalPop 260ms var(--ease-out) both;
+}
+
+.commit-badge-wrap {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.commit-ring-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(16, 185, 129, 0.55);
+  animation: commitRipple 850ms var(--ease-out) both;
+}
+
+.commit-circle-svg {
+  width: 68px;
+  height: 68px;
+  filter: drop-shadow(0 0 18px rgba(16, 185, 129, 0.45));
+}
+
+.commit-circle-bg {
+  fill: rgba(16, 185, 129, 0.16);
+  stroke: #10b981;
+  stroke-width: 2.2;
+  stroke-dasharray: 176;
+  stroke-dashoffset: 176;
+  animation: commitDrawCircle 420ms var(--ease-out) forwards;
+}
+
+.commit-check-path {
+  fill: none;
+  stroke: #6ee7b7;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: commitDrawCheck 320ms 240ms var(--ease-out) forwards;
+}
+
+@keyframes commitRipple {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.75);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+@keyframes commitDrawCircle {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes commitDrawCheck {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Vault Unlock Celebration (Indigo) */
+.unlock-celebration-card {
+  border-color: rgba(129, 140, 248, 0.42);
+  background: radial-gradient(circle at 50% 20%, rgba(99, 102, 241, 0.2), transparent 65%),
+    rgba(18, 19, 25, 0.94);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68), 0 0 48px rgba(99, 102, 241, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.unlock-ring-ripple {
+  border-color: rgba(129, 140, 248, 0.6);
+}
+
+.unlock-circle-svg {
+  width: 68px;
+  height: 68px;
+  filter: drop-shadow(0 0 18px rgba(99, 102, 241, 0.48));
+}
+
+.unlock-circle-bg {
+  fill: rgba(99, 102, 241, 0.16);
+  stroke: #818cf8;
+  stroke-width: 2.2;
+  stroke-dasharray: 176;
+  stroke-dashoffset: 176;
+  animation: commitDrawCircle 380ms var(--ease-out) forwards;
+}
+
+.unlock-shackle {
+  transform-origin: 38px 28px;
+  animation: unlockShacklePop 420ms 200ms var(--ease-out) forwards;
+}
+
+@keyframes unlockShacklePop {
+  0% {
+    transform: translateY(2px) rotate(0deg);
+  }
+  100% {
+    transform: translateY(-2px) rotate(-18deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

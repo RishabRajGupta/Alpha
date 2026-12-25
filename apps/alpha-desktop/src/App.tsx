@@ -88,6 +88,15 @@ export function App() {
   const [verifying, setVerifying] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [commitCelebration, setCommitCelebration] = useState<{
+    shortId: string;
+    message: string;
+    branch: string;
+  } | null>(null);
+  const [unlockCelebration, setUnlockCelebration] = useState<{
+    repoName: string;
+    branch: string;
+  } | null>(null);
   const [splashState, setSplashState] = useState<"visible" | "fading" | "done">("visible");
 
   useEffect(() => {
@@ -238,7 +247,10 @@ export function App() {
       setRecentPaths(saveRecentPath(st.repoPath));
       setStatus(st);
       await refreshAll();
-      pushToast({ kind: "success", title: "Vault unlocked", detail: st.repoName });
+      setUnlockCelebration({ repoName: st.repoName, branch: st.activeBranch });
+      window.setTimeout(() => {
+        setUnlockCelebration((cur) => (cur?.repoName === st.repoName ? null : cur));
+      }, 1300);
     } catch (err) {
       handleError("Failed to unlock vault", err);
     } finally {
@@ -258,11 +270,10 @@ export function App() {
       setRecentPaths(saveRecentPath(st.repoPath));
       setStatus(st);
       await refreshAll();
-      pushToast({
-        kind: st.durability.state === "Healthy" ? "success" : "warning",
-        title: "Encrypted repository initialized",
-        detail: st.durability.label,
-      });
+      setUnlockCelebration({ repoName: st.repoName, branch: st.activeBranch });
+      window.setTimeout(() => {
+        setUnlockCelebration((cur) => (cur?.repoName === st.repoName ? null : cur));
+      }, 1300);
     } catch (err) {
       handleError("Failed to initialize repository", err);
     } finally {
@@ -277,7 +288,10 @@ export function App() {
       setRecentPaths(saveRecentPath(st.repoPath));
       setStatus(st);
       await refreshAll();
-      pushToast({ kind: "success", title: "Joined shared repository", detail: st.repoName });
+      setUnlockCelebration({ repoName: st.repoName, branch: st.activeBranch });
+      window.setTimeout(() => {
+        setUnlockCelebration((cur) => (cur?.repoName === st.repoName ? null : cur));
+      }, 1300);
     } catch (err) {
       handleError("Failed to join shared repository", err);
     } finally {
@@ -491,7 +505,15 @@ export function App() {
         onSwitchBranch={(name) => {
           void alphaApi
             .repoCheckout(name)
-            .then(() => refreshAll())
+            .then(async (nextStatus) => {
+              setStatus(nextStatus);
+              const [brs, logs] = await Promise.all([
+                alphaApi.repoBranchList(),
+                alphaApi.repoLog(50),
+              ]);
+              setBranches(brs);
+              setSnapshots(logs);
+            })
             .catch((err) => handleError("Checkout failed", err));
         }}
         onCreateBranch={async (name) => {
@@ -619,11 +641,16 @@ export function App() {
                   try {
                     const snap = await alphaApi.repoSnapshot(message);
                     await refreshAll();
-                    pushToast({
-                      kind: "success",
-                      title: "Commit created",
-                      detail: snap.shortId,
+                    setCommitCelebration({
+                      shortId: snap.shortId,
+                      message: snap.message,
+                      branch: status.activeBranch,
                     });
+                    window.setTimeout(() => {
+                      setCommitCelebration((cur) =>
+                        cur?.shortId === snap.shortId ? null : cur
+                      );
+                    }, 1700);
                   } catch (err) {
                     handleError("Commit failed", err);
                   } finally {
@@ -938,6 +965,79 @@ export function App() {
         onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
         onCopyCode={(code) => copyText(code, "Error Code")}
       />
+
+      {unlockCelebration && (
+        <div
+          className="commit-celebration-backdrop"
+          onClick={() => setUnlockCelebration(null)}
+          role="status"
+          aria-live="polite"
+        >
+          <div
+            className="commit-celebration-card unlock-celebration-card"
+            onClick={() => setUnlockCelebration(null)}
+          >
+            <div className="commit-badge-wrap">
+              <span className="commit-ring-ripple unlock-ring-ripple" />
+              <svg className="unlock-circle-svg" viewBox="0 0 64 64">
+                <circle className="unlock-circle-bg" cx="32" cy="32" r="28" />
+                <rect
+                  x="22"
+                  y="30"
+                  width="20"
+                  height="14"
+                  rx="3.5"
+                  fill="rgba(165, 180, 252, 0.2)"
+                  stroke="#c7d2fe"
+                  strokeWidth="2"
+                />
+                <path
+                  className="unlock-shackle"
+                  d="M26 30v-5.5a6 6 0 0 1 12 0V27"
+                  fill="none"
+                  stroke="#c7d2fe"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 600, color: "#ffffff", letterSpacing: "-0.015em" }}>
+              Unlocked
+            </div>
+            <div className="pill mono" style={{ fontSize: 12, color: "#c7d2fe", borderColor: "rgba(129, 140, 248, 0.35)", background: "rgba(99, 102, 241, 0.14)" }}>
+              {unlockCelebration.repoName} · {unlockCelebration.branch}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {commitCelebration && (
+        <div
+          className="commit-celebration-backdrop"
+          onClick={() => setCommitCelebration(null)}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="commit-celebration-card" onClick={() => setCommitCelebration(null)}>
+            <div className="commit-badge-wrap">
+              <span className="commit-ring-ripple" />
+              <svg className="commit-circle-svg" viewBox="0 0 64 64">
+                <circle className="commit-circle-bg" cx="32" cy="32" r="28" />
+                <path className="commit-check-path" d="M20 33.5 28.5 42 44 24.5" />
+              </svg>
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 600, color: "#ffffff", letterSpacing: "-0.015em" }}>
+              Committed
+            </div>
+            <div className="truncate" style={{ maxWidth: 300, fontSize: 13, color: "var(--text-secondary)" }}>
+              {commitCelebration.message}
+            </div>
+            <div className="pill pill-emerald mono" style={{ fontSize: 12 }}>
+              {commitCelebration.branch} · @{commitCelebration.shortId}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

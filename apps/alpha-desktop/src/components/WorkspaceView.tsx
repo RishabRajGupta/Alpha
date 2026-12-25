@@ -1,6 +1,11 @@
+import { closeSearchPanel, search, searchKeymap } from "@codemirror/search";
+import { indentUnit } from "@codemirror/language";
+import { keymap } from "@codemirror/view";
+import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi } from "../api/tauri";
 import type { FileTreeNode, RepoStatus, SnapshotInspect, SnapshotItem, WorkingDiff } from "../types/alpha";
+import { alphaEditorExtensions, languageForFile } from "./codeEditorTheme";
 
 interface Props {
   status: RepoStatus;
@@ -89,7 +94,7 @@ export function WorkspaceView({
   const [draggingRow, setDraggingRow] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const rightPaneRef = useRef<HTMLElement | null>(null);
-  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const editorViewRef = useRef<import("@codemirror/view").EditorView | null>(null);
 
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewMessage, setReviewMessage] = useState("");
@@ -98,7 +103,29 @@ export function WorkspaceView({
   const [workingDiffLoading, setWorkingDiffLoading] = useState(false);
 
   const editorDirty = editingPath !== null && editorText !== editorSavedText;
-  const lineCount = useMemo(() => Math.max(1, editorText.split("\n").length), [editorText]);
+  const editorExtensions = useMemo(() => {
+    const langs = editingPath ? languageForFile(editingPath) : [];
+    return [
+      ...alphaEditorExtensions,
+      ...langs,
+      indentUnit.of("  "),
+      search({ top: true }),
+      keymap.of([
+        ...searchKeymap,
+        {
+          key: "Mod-s",
+          run: () => {
+            void saveFile();
+            return true;
+          },
+        },
+        {
+          key: "Escape",
+          run: (view) => closeSearchPanel(view),
+        },
+      ]),
+    ];
+  }, [editingPath]);
 
   const loadTree = useCallback(async () => {
     setTreeLoading(true);
@@ -135,30 +162,25 @@ export function WorkspaceView({
   editorTextRef.current = editorText;
   editorSavedTextRef.current = editorSavedText;
 
-  const flushBackgroundSave = useCallback(
-    async (path: string, content: string) => {
-      try {
-        await alphaApi.repoWriteFile(path, content);
-        if (editingPathRef.current === path && editorTextRef.current === content) {
-          setEditorSavedText(content);
-        }
-        onRefresh();
-        void refreshWorkingDiff();
-      } catch {
-        // silent background retry on next edit/manual save
+  const flushBackgroundSave = useCallback(async (path: string, content: string) => {
+    try {
+      await alphaApi.repoWriteFile(path, content);
+      if (editingPathRef.current === path && editorTextRef.current === content) {
+        setEditorSavedText(content);
       }
-    },
-    [onRefresh, refreshWorkingDiff]
-  );
+    } catch {
+      // silent background retry on next edit/manual save
+    }
+  }, []);
 
-  // Non-blocking debounced background autosave (600ms after last keystroke)
+  // Non-blocking debounced background autosave (1.5s after typing stops)
   useEffect(() => {
     if (!editingPath || !editorDirty || editorLoading) return;
     const targetPath = editingPath;
     const targetContent = editorText;
     const timer = window.setTimeout(() => {
       void flushBackgroundSave(targetPath, targetContent);
-    }, 600);
+    }, 1500);
     return () => window.clearTimeout(timer);
   }, [editingPath, editorText, editorDirty, editorLoading, flushBackgroundSave]);
 
@@ -410,7 +432,11 @@ export function WorkspaceView({
             <button
               type="button"
               className={leftTab === "changes" ? "active" : ""}
-              onClick={() => setLeftTab("changes")}
+              onClick={() => {
+                setLeftTab("changes");
+                onRefresh();
+                void refreshWorkingDiff();
+              }}
               title="Uncommitted Changes"
             >
               Uncommitted ({status.changes.length})
@@ -556,56 +582,41 @@ export function WorkspaceView({
                 {editorError}
               </div>
             ) : (
-              <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
-                <div
-                  ref={gutterRef}
-                  className="mono"
-                  aria-hidden="true"
-                  style={{
-                    width: 48,
-                    padding: "12px 8px",
-                    textAlign: "right",
-                    fontSize: 13,
-                    lineHeight: 1.6,
-                    color: "var(--text-muted)",
-                    background: "rgba(9, 9, 11, 0.35)",
-                    borderRight: "1px solid var(--border-hairline)",
-                    overflow: "hidden",
-                    userSelect: "none",
-                    flexShrink: 0,
-                  }}
-                >
-                  {Array.from({ length: lineCount }, (_, i) => (
-                    <div key={i + 1}>{i + 1}</div>
-                  ))}
-                </div>
-                <textarea
-                  className="mono"
-                  value={editorText}
-                  onChange={(e) => setEditorText(e.target.value)}
-                  onScroll={(e) => {
-                    if (gutterRef.current) {
-                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+              <div
+                style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && editorViewRef.current) {
+                    if (closeSearchPanel(editorViewRef.current)) {
                       e.preventDefault();
-                      void saveFile();
+                      e.stopPropagation();
                     }
+                  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                    e.preventDefault();
+                    void saveFile();
+                  }
+                }}
+              >
+                <CodeMirror
+                  value={editorText}
+                  height="100%"
+                  style={{ height: "100%" }}
+                  theme="none"
+                  extensions={editorExtensions}
+                  onCreateEditor={(view) => {
+                    editorViewRef.current = view;
                   }}
-                  spellCheck={false}
-                  style={{
-                    flex: 1,
-                    width: "100%",
-                    height: "100%",
-                    resize: "none",
-                    border: "none",
-                    background: "transparent",
-                    padding: "12px 14px",
-                    fontSize: 13.5,
-                    lineHeight: 1.6,
-                    color: "var(--text-primary)",
+                  onChange={(val) => setEditorText(val)}
+                  basicSetup={{
+                    lineNumbers: true,
+                    highlightActiveLineGutter: true,
+                    highlightActiveLine: true,
+                    foldGutter: true,
+                    bracketMatching: true,
+                    closeBrackets: true,
+                    autocompletion: true,
+                    tabSize: 2,
+                    indentOnInput: true,
+                    searchKeymap: true,
                   }}
                 />
               </div>
