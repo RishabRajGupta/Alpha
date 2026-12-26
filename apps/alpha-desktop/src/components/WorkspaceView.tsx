@@ -1,11 +1,25 @@
-import { closeSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { indentUnit } from "@codemirror/language";
-import { keymap } from "@codemirror/view";
+import { autocompletion, completionKeymap } from "@codemirror/autocomplete";
+import { toggleComment } from "@codemirror/commands";
+import { codeFolding, foldGutter, foldKeymap, indentUnit } from "@codemirror/language";
+import {
+  closeSearchPanel,
+  gotoLine,
+  openSearchPanel,
+  search,
+  searchKeymap,
+  selectNextOccurrence,
+} from "@codemirror/search";
+import { EditorState } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi } from "../api/tauri";
 import type { FileTreeNode, RepoStatus, SnapshotInspect, SnapshotItem, WorkingDiff } from "../types/alpha";
-import { alphaEditorExtensions, languageForFile } from "./codeEditorTheme";
+import {
+  alphaSyntaxHighlightExtension,
+  buildAlphaEditorTheme,
+  languageInfoForFile,
+} from "./codeEditorTheme";
 
 interface Props {
   status: RepoStatus;
@@ -81,11 +95,30 @@ export function WorkspaceView({
   const [newPath, setNewPath] = useState("");
 
   const [editingPath, setEditingPath] = useState<string | null>(null);
+  const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [editorText, setEditorText] = useState("");
   const [editorSavedText, setEditorSavedText] = useState("");
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [wordWrap, setWordWrap] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("alpha.editorWordWrap") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [fontSize, setFontSize] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("alpha.editorFontSize"));
+      return Number.isFinite(n) && n >= 11 && n <= 20 ? n : 13.5;
+    } catch {
+      return 13.5;
+    }
+  });
+  const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+  const buffersRef = useRef<Record<string, { text: string; savedText: string }>>({});
+  const readSeqRef = useRef(0);
 
   const [message, setMessage] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -107,15 +140,31 @@ export function WorkspaceView({
   const [workingDiffLoading, setWorkingDiffLoading] = useState(false);
 
   const editorDirty = editingPath !== null && editorText !== editorSavedText;
+  const langInfo = useMemo(
+    () => (editingPath ? languageInfoForFile(editingPath) : { label: "Plain Text", extensions: [] }),
+    [editingPath]
+  );
+
   const editorExtensions = useMemo(() => {
-    const langs = editingPath ? languageForFile(editingPath) : [];
     return [
-      ...alphaEditorExtensions,
-      ...langs,
+      buildAlphaEditorTheme(fontSize),
+      alphaSyntaxHighlightExtension,
+      ...langInfo.extensions,
       indentUnit.of("  "),
+      EditorState.allowMultipleSelections.of(true),
+      EditorView.clickAddsSelectionRange.of((e) => e.altKey),
+      ...(wordWrap ? [EditorView.lineWrapping] : []),
+      codeFolding(),
+      foldGutter(),
+      autocompletion(),
       search({ top: true }),
       keymap.of([
         ...searchKeymap,
+        ...foldKeymap,
+        ...completionKeymap,
+        { key: "Mod-d", run: selectNextOccurrence, preventDefault: true },
+        { key: "Mod-/", run: toggleComment, preventDefault: true },
+        { key: "Mod-g", run: gotoLine, preventDefault: true },
         {
           key: "Mod-s",
           run: () => {
@@ -129,7 +178,23 @@ export function WorkspaceView({
         },
       ]),
     ];
-  }, [editingPath]);
+  }, [fontSize, langInfo, wordWrap]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("alpha.editorWordWrap", String(wordWrap));
+    } catch {
+      // ignore
+    }
+  }, [wordWrap]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("alpha.editorFontSize", String(fontSize));
+    } catch {
+      // ignore
+    }
+  }, [fontSize]);
 
   const loadTree = useCallback(async () => {
     setTreeLoading(true);
@@ -170,16 +235,20 @@ export function WorkspaceView({
     async (path: string, content: string) => {
       try {
         await alphaApi.repoWriteFile(path, content);
+        const buf = buffersRef.current[path];
+        if (buf && buf.text === content) {
+          buf.savedText = content;
+        }
         if (editingPathRef.current === path && editorTextRef.current === content) {
           setEditorSavedText(content);
         }
         onRefreshStatus?.();
-      void refreshWorkingDiff();
+        void refreshWorkingDiff();
       } catch {
         // silent background retry on next edit/manual save
       }
     },
-    [onRefreshStatus]
+    [onRefreshStatus, refreshWorkingDiff]
   );
 
   // Non-blocking debounced background autosave (1.5s after typing stops)
@@ -187,24 +256,42 @@ export function WorkspaceView({
     if (!editingPath || !editorDirty || editorLoading) return;
     const targetPath = editingPath;
     const targetContent = editorText;
+    buffersRef.current[targetPath] = { text: targetContent, savedText: editorSavedText };
     const timer = window.setTimeout(() => {
       void flushBackgroundSave(targetPath, targetContent);
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [editingPath, editorText, editorDirty, editorLoading, flushBackgroundSave]);
+  }, [editingPath, editorText, editorSavedText, editorDirty, editorLoading, flushBackgroundSave]);
 
   const openFile = async (relPath: string) => {
-    if (editingPath && editingPath !== relPath && editorDirty) {
-      void flushBackgroundSave(editingPath, editorText);
+    if (editingPath && editingPath !== relPath) {
+      buffersRef.current[editingPath] = { text: editorText, savedText: editorSavedText };
+      if (editorDirty) {
+        void flushBackgroundSave(editingPath, editorText);
+      }
     }
+    setOpenTabs((prev) => (prev.includes(relPath) ? prev : [...prev, relPath]));
     setEditingPath(relPath);
-    setEditorLoading(true);
     setEditorError(null);
+
+    const cached = buffersRef.current[relPath];
+    if (cached && cached.text !== cached.savedText) {
+      setEditorText(cached.text);
+      setEditorSavedText(cached.savedText);
+      setEditorLoading(false);
+      return;
+    }
+
+    const seq = ++readSeqRef.current;
+    setEditorLoading(true);
     try {
       const text = await alphaApi.repoReadFile(relPath);
+      if (readSeqRef.current !== seq) return;
+      buffersRef.current[relPath] = { text, savedText: text };
       setEditorText(text);
       setEditorSavedText(text);
     } catch (err) {
+      if (readSeqRef.current !== seq) return;
       const msg =
         err && typeof err === "object" && "message" in err
           ? String((err as { message: string }).message)
@@ -213,8 +300,29 @@ export function WorkspaceView({
       setEditorText("");
       setEditorSavedText("");
     } finally {
-      setEditorLoading(false);
+      if (readSeqRef.current === seq) {
+        setEditorLoading(false);
+      }
     }
+  };
+
+  const closeTab = (relPath: string) => {
+    const buf = buffersRef.current[relPath];
+    if (buf && buf.text !== buf.savedText) {
+      void flushBackgroundSave(relPath, buf.text);
+    }
+    setOpenTabs((prev) => {
+      const next = prev.filter((p) => p !== relPath);
+      if (editingPath === relPath) {
+        const fallback = next[next.length - 1] ?? null;
+        if (fallback) {
+          void openFile(fallback);
+        } else {
+          setEditingPath(null);
+        }
+      }
+      return next;
+    });
   };
 
   const saveFile = async () => {
@@ -225,6 +333,7 @@ export function WorkspaceView({
     setEditorError(null);
     try {
       await alphaApi.repoWriteFile(path, text);
+      buffersRef.current[path] = { text, savedText: text };
       if (editingPathRef.current === path && editorTextRef.current === text) {
         setEditorSavedText(text);
       }
@@ -639,32 +748,80 @@ export function WorkspaceView({
       >
         {editingPath ? (
           <>
-            <div className="pane-header" style={{ padding: "10px 16px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                {editorDirty && (
-                  <span
-                    title="Unsaved edits"
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: "50%",
-                      background: "var(--amber-text)",
-                      flexShrink: 0,
-                    }}
-                  />
-                )}
-                <span className="mono truncate" style={{ fontSize: 13.5, fontWeight: 600 }}>
-                  {editingPath}
-                </span>
+            <div className="pane-header" style={{ padding: "8px 14px", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, overflowX: "auto", flex: 1 }}>
+                {openTabs.map((tabPath) => {
+                  const active = tabPath === editingPath;
+                  const buf = buffersRef.current[tabPath];
+                  const isTabDirty = active
+                    ? editorDirty
+                    : Boolean(buf && buf.text !== buf.savedText);
+                  const base = tabPath.split("/").pop() ?? tabPath;
+                  return (
+                    <div
+                      key={tabPath}
+                      title={tabPath}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "4px 8px",
+                        borderRadius: 6,
+                        fontSize: 12.5,
+                        cursor: "pointer",
+                        background: active ? "rgba(99, 102, 241, 0.16)" : "rgba(255, 255, 255, 0.03)",
+                        border: active
+                          ? "1px solid rgba(129, 140, 248, 0.4)"
+                          : "1px solid rgba(255, 255, 255, 0.06)",
+                        color: active ? "#f4f4f5" : "#a1a1aa",
+                        flexShrink: 0,
+                      }}
+                      onClick={() => void openFile(tabPath)}
+                    >
+                      {isTabDirty && (
+                        <span
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: "50%",
+                            background: "var(--amber-text)",
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                      <span className="mono">{base}</span>
+                      <button
+                        type="button"
+                        aria-label={`Close ${base}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          closeTab(tabPath);
+                        }}
+                        style={{
+                          background: "transparent",
+                          border: "none",
+                          color: "inherit",
+                          opacity: 0.65,
+                          cursor: "pointer",
+                          padding: "0 2px",
+                          fontSize: 13,
+                          lineHeight: 1,
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
-              <div style={{ display: "flex", gap: 8 }} className="shrink-0">
+              <div style={{ display: "flex", gap: 6 }} className="shrink-0">
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   disabled={!editorDirty || editorSaving}
                   onClick={() => void saveFile()}
                 >
-                  {editorSaving ? "Saving…" : editorDirty ? "Save ⌘S" : "Autosaved"}
+                  {editorSaving ? "Saving…" : editorDirty ? "Save ⌘S" : "Saved"}
                 </button>
                 <button
                   type="button"
@@ -672,13 +829,6 @@ export function WorkspaceView({
                   onClick={() => setHistoryOpen((v) => !v)}
                 >
                   History ({snapshots.length})
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setEditingPath(null)}
-                >
-                  Close
                 </button>
               </div>
             </div>
@@ -691,44 +841,166 @@ export function WorkspaceView({
                 {editorError}
               </div>
             ) : (
-              <div
-                style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape" && editorViewRef.current) {
-                    if (closeSearchPanel(editorViewRef.current)) {
+              <>
+                <div
+                  style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && editorViewRef.current) {
+                      if (closeSearchPanel(editorViewRef.current)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }
+                    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
                       e.preventDefault();
-                      e.stopPropagation();
+                      void saveFile();
                     }
-                  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                    e.preventDefault();
-                    void saveFile();
-                  }
-                }}
-              >
-                <CodeMirror
-                  value={editorText}
-                  height="100%"
-                  style={{ height: "100%" }}
-                  theme="none"
-                  extensions={editorExtensions}
-                  onCreateEditor={(view) => {
-                    editorViewRef.current = view;
                   }}
-                  onChange={(val) => setEditorText(val)}
-                  basicSetup={{
-                    lineNumbers: true,
-                    highlightActiveLineGutter: true,
-                    highlightActiveLine: true,
-                    foldGutter: true,
-                    bracketMatching: true,
-                    closeBrackets: true,
-                    autocompletion: true,
-                    tabSize: 2,
-                    indentOnInput: true,
-                    searchKeymap: true,
+                >
+                  <CodeMirror
+                    value={editorText}
+                    height="100%"
+                    style={{ height: "100%" }}
+                    theme="none"
+                    extensions={editorExtensions}
+                    onCreateEditor={(view) => {
+                      editorViewRef.current = view;
+                    }}
+                    onUpdate={(vu) => {
+                      if (vu.selectionSet) {
+                        const head = vu.state.selection.main.head;
+                        const lineObj = vu.state.doc.lineAt(head);
+                        setCursorPos({
+                          line: lineObj.number,
+                          col: head - lineObj.from + 1,
+                        });
+                      }
+                    }}
+                    onChange={(val) => {
+                      if (editingPath) {
+                        buffersRef.current[editingPath] = {
+                          text: val,
+                          savedText: editorSavedText,
+                        };
+                      }
+                      setEditorText(val);
+                    }}
+                    basicSetup={{
+                      lineNumbers: true,
+                      highlightActiveLineGutter: true,
+                      highlightActiveLine: true,
+                      foldGutter: false,
+                      bracketMatching: true,
+                      closeBrackets: true,
+                      autocompletion: true,
+                      tabSize: 2,
+                      indentOnInput: true,
+                      searchKeymap: true,
+                    }}
+                  />
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "4px 12px",
+                    borderTop: "1px solid var(--border-subtle)",
+                    background: "rgba(9, 9, 11, 0.65)",
+                    fontSize: 11.5,
+                    color: "var(--text-muted)",
+                    gap: 12,
                   }}
-                />
-              </div>
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    <span className="mono">{langInfo.label}</span>
+                    <button
+                      type="button"
+                      title="Go to line (⌘G)"
+                      onClick={() => {
+                        if (editorViewRef.current) gotoLine(editorViewRef.current);
+                      }}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "inherit",
+                        cursor: "pointer",
+                        padding: 0,
+                        fontSize: "inherit",
+                      }}
+                      className="mono"
+                    >
+                      Ln {cursorPos.line}, Col {cursorPos.col}
+                    </button>
+                    <span>{editorSaving ? "Saving…" : editorDirty ? "Unsaved" : "Saved"}</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <button
+                      type="button"
+                      title="Find & Replace (⌘F)"
+                      onClick={() => {
+                        if (editorViewRef.current) openSearchPanel(editorViewRef.current);
+                      }}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "inherit",
+                        cursor: "pointer",
+                        padding: "0 4px",
+                        fontSize: "inherit",
+                      }}
+                    >
+                      Find
+                    </button>
+                    <button
+                      type="button"
+                      title="Toggle Word Wrap"
+                      onClick={() => setWordWrap((w) => !w)}
+                      style={{
+                        background: wordWrap ? "rgba(99, 102, 241, 0.2)" : "transparent",
+                        border: "none",
+                        borderRadius: 4,
+                        color: wordWrap ? "#c7d2fe" : "inherit",
+                        cursor: "pointer",
+                        padding: "1px 6px",
+                        fontSize: "inherit",
+                      }}
+                    >
+                      Wrap
+                    </button>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button
+                        type="button"
+                        title="Decrease font size"
+                        onClick={() => setFontSize((f) => Math.max(11, +(f - 1).toFixed(1)))}
+                        style={{
+                          background: "transparent",
+                          border: "none",
+                          color: "inherit",
+                          cursor: "pointer",
+                          padding: "0 4px",
+                        }}
+                      >
+                        A-
+                      </button>
+                      <span className="mono">{fontSize}px</span>
+                      <button
+                        type="button"
+                        title="Increase font size"
+                        onClick={() => setFontSize((f) => Math.min(20, +(f + 1).toFixed(1)))}
+                        style={{
+                          background: "transparent",
+                          border: "none",
+                          color: "inherit",
+                          cursor: "pointer",
+                          padding: "0 4px",
+                        }}
+                      >
+                        A+
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
             )}
           </>
         ) : (

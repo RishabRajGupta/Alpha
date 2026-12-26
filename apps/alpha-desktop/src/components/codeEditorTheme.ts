@@ -1,113 +1,179 @@
+import { cpp } from "@codemirror/lang-cpp";
 import { css } from "@codemirror/lang-css";
+import { go } from "@codemirror/lang-go";
 import { html } from "@codemirror/lang-html";
+import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import { rust } from "@codemirror/lang-rust";
-import type { Extension } from "@codemirror/state";
-import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
-import { syntaxHighlighting } from "@codemirror/language";
+import { yaml } from "@codemirror/lang-yaml";
+import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
+import { Prec, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
 
-export const alphaEditorTheme = EditorView.theme(
-  {
-    "&": {
-      height: "100%",
-      backgroundColor: "transparent",
-      color: "#e4e4e7",
-      fontSize: "13.5px",
-      fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+export const vsCodeDarkPlusHighlightStyle = HighlightStyle.define([
+  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: "#c586c0" },
+  { tag: [t.definitionKeyword, t.modifier, t.self, t.null, t.bool], color: "#569cd6" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: "#dcdcaa" },
+  { tag: [t.string, t.special(t.string), t.attributeValue], color: "#ce9178" },
+  { tag: [t.number, t.integer, t.float], color: "#b5cea8" },
+  { tag: [t.typeName, t.className, t.namespace, t.tagName], color: "#4ec9b0" },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "#6a9955", fontStyle: "italic" },
+  { tag: [t.variableName, t.propertyName, t.attributeName], color: "#9cdcfe" },
+  { tag: [t.operator, t.punctuation, t.bracket, t.paren, t.brace], color: "#d4d4d4" },
+  { tag: [t.regexp, t.escape], color: "#d16969" },
+  { tag: t.heading, color: "#569cd6", fontWeight: "bold" },
+  { tag: t.link, color: "#4fc1ff", textDecoration: "underline" },
+  { tag: t.invalid, color: "#f44747" },
+]);
+
+export function buildAlphaEditorTheme(fontSizePx: number): Extension {
+  return EditorView.theme(
+    {
+      "&": {
+        height: "100%",
+        backgroundColor: "transparent",
+        color: "#d4d4d4",
+        fontSize: `${fontSizePx}px`,
+        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+      },
+      ".cm-scroller": {
+        overflow: "auto",
+        fontFamily: "inherit",
+        lineHeight: "1.6",
+      },
+      ".cm-content": {
+        padding: "12px 0",
+        caretColor: "#818cf8",
+      },
+      ".cm-cursor, .cm-dropCursor": {
+        borderLeftColor: "#818cf8",
+        borderLeftWidth: "2px",
+      },
+      "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+        backgroundColor: "rgba(99, 102, 241, 0.28)",
+      },
+      ".cm-activeLine": {
+        backgroundColor: "rgba(255, 255, 255, 0.03)",
+      },
+      ".cm-gutters": {
+        backgroundColor: "rgba(9, 9, 11, 0.45)",
+        color: "#52525b",
+        borderRight: "1px solid rgba(255, 255, 255, 0.06)",
+        fontVariantNumeric: "tabular-nums",
+        userSelect: "none",
+      },
+      ".cm-activeLineGutter": {
+        backgroundColor: "rgba(255, 255, 255, 0.04)",
+        color: "#a1a1aa",
+      },
+      ".cm-foldGutter .cm-gutterElement": {
+        padding: "0 4px",
+        cursor: "pointer",
+      },
+      ".cm-matchingBracket, .cm-nonmatchingBracket": {
+        backgroundColor: "rgba(99, 102, 241, 0.25)",
+        outline: "1px solid rgba(129, 140, 248, 0.55)",
+        borderRadius: "2px",
+      },
+      ".cm-panels": {
+        backgroundColor: "rgba(18, 19, 25, 0.96)",
+        color: "#e4e4e7",
+        borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+        borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+      },
+      ".cm-searchMatch": {
+        backgroundColor: "rgba(245, 158, 11, 0.25)",
+        outline: "1px solid rgba(245, 158, 11, 0.5)",
+      },
+      ".cm-searchMatch.cm-searchMatch-selected": {
+        backgroundColor: "rgba(99, 102, 241, 0.4)",
+      },
+      ".cm-textfield": {
+        backgroundColor: "rgba(255, 255, 255, 0.06)",
+        border: "1px solid rgba(255, 255, 255, 0.12)",
+        borderRadius: "5px",
+        color: "#f4f4f5",
+        padding: "3px 8px",
+      },
+      ".cm-button": {
+        backgroundImage: "none",
+        backgroundColor: "rgba(255, 255, 255, 0.07)",
+        border: "1px solid rgba(255, 255, 255, 0.12)",
+        borderRadius: "5px",
+        color: "#f4f4f5",
+        cursor: "pointer",
+      },
     },
-    ".cm-scroller": {
-      overflow: "auto",
-      fontFamily: "inherit",
-      lineHeight: "1.6",
-    },
-    ".cm-content": {
-      padding: "12px 0",
-      caretColor: "#818cf8",
-    },
-    ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "#818cf8",
-      borderLeftWidth: "2px",
-    },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "rgba(99, 102, 241, 0.28)",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "rgba(255, 255, 255, 0.03)",
-    },
-    ".cm-gutters": {
-      backgroundColor: "rgba(9, 9, 11, 0.45)",
-      color: "#52525b",
-      borderRight: "1px solid rgba(255, 255, 255, 0.06)",
-      fontVariantNumeric: "tabular-nums",
-      userSelect: "none",
-    },
-    ".cm-activeLineGutter": {
-      backgroundColor: "rgba(255, 255, 255, 0.04)",
-      color: "#a1a1aa",
-    },
-    ".cm-foldGutter .cm-gutterElement": {
-      padding: "0 4px",
-      cursor: "pointer",
-    },
-    ".cm-matchingBracket, .cm-nonmatchingBracket": {
-      backgroundColor: "rgba(99, 102, 241, 0.25)",
-      outline: "1px solid rgba(129, 140, 248, 0.55)",
-      borderRadius: "2px",
-    },
-    ".cm-panels": {
-      backgroundColor: "rgba(18, 19, 25, 0.96)",
-      color: "#e4e4e7",
-      borderTop: "1px solid rgba(255, 255, 255, 0.08)",
-      borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-    },
-    ".cm-searchMatch": {
-      backgroundColor: "rgba(245, 158, 11, 0.25)",
-      outline: "1px solid rgba(245, 158, 11, 0.5)",
-    },
-    ".cm-searchMatch.cm-searchMatch-selected": {
-      backgroundColor: "rgba(99, 102, 241, 0.4)",
-    },
-    ".cm-textfield": {
-      backgroundColor: "rgba(255, 255, 255, 0.06)",
-      border: "1px solid rgba(255, 255, 255, 0.12)",
-      borderRadius: "5px",
-      color: "#f4f4f5",
-      padding: "3px 8px",
-    },
-    ".cm-button": {
-      backgroundImage: "none",
-      backgroundColor: "rgba(255, 255, 255, 0.07)",
-      border: "1px solid rgba(255, 255, 255, 0.12)",
-      borderRadius: "5px",
-      color: "#f4f4f5",
-      cursor: "pointer",
-    },
-  },
-  { dark: true }
+    { dark: true }
+  );
+}
+
+export const alphaSyntaxHighlightExtension: Extension = Prec.highest(
+  syntaxHighlighting(vsCodeDarkPlusHighlightStyle)
 );
 
-export const alphaEditorExtensions: Extension[] = [
-  alphaEditorTheme,
-  syntaxHighlighting(oneDarkHighlightStyle),
-];
-
-export function languageForFile(filePath: string): Extension[] {
+export function languageInfoForFile(filePath: string): { label: string; extensions: Extension[] } {
   const lower = filePath.toLowerCase();
-  if (lower.endsWith(".rs")) return [rust()];
+  if (lower.endsWith(".rs")) return { label: "Rust", extensions: [rust()] };
+  if (
+    lower.endsWith(".c") ||
+    lower.endsWith(".h") ||
+    lower.endsWith(".cc") ||
+    lower.endsWith(".cpp") ||
+    lower.endsWith(".cxx") ||
+    lower.endsWith(".hpp") ||
+    lower.endsWith(".hxx")
+  ) {
+    return { label: "C/C++", extensions: [cpp()] };
+  }
+  if (lower.endsWith(".go")) return { label: "Go", extensions: [go()] };
+  if (lower.endsWith(".java")) return { label: "Java", extensions: [java()] };
+  if (lower.endsWith(".toml")) {
+    return { label: "TOML", extensions: [StreamLanguage.define(toml)] };
+  }
+  if (lower.endsWith(".yml") || lower.endsWith(".yaml")) {
+    return { label: "YAML", extensions: [yaml()] };
+  }
+  if (
+    lower.endsWith(".sh") ||
+    lower.endsWith(".bash") ||
+    lower.endsWith(".zsh") ||
+    lower.endsWith(".env")
+  ) {
+    return { label: "Shell", extensions: [StreamLanguage.define(shell)] };
+  }
   if (lower.endsWith(".ts") || lower.endsWith(".tsx")) {
-    return [javascript({ typescript: true, jsx: lower.endsWith(".tsx") })];
+    return {
+      label: lower.endsWith(".tsx") ? "TypeScript JSX" : "TypeScript",
+      extensions: [javascript({ typescript: true, jsx: lower.endsWith(".tsx") })],
+    };
   }
   if (lower.endsWith(".js") || lower.endsWith(".jsx") || lower.endsWith(".mjs")) {
-    return [javascript({ jsx: lower.endsWith(".jsx") })];
+    return {
+      label: lower.endsWith(".jsx") ? "JavaScript JSX" : "JavaScript",
+      extensions: [javascript({ jsx: lower.endsWith(".jsx") })],
+    };
   }
-  if (lower.endsWith(".py")) return [python()];
-  if (lower.endsWith(".json")) return [json()];
-  if (lower.endsWith(".md") || lower.endsWith(".mdx")) return [markdown()];
-  if (lower.endsWith(".css") || lower.endsWith(".scss")) return [css()];
-  if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".svg")) return [html()];
-  return [];
+  if (lower.endsWith(".py")) return { label: "Python", extensions: [python()] };
+  if (lower.endsWith(".json")) return { label: "JSON", extensions: [json()] };
+  if (lower.endsWith(".md") || lower.endsWith(".mdx")) {
+    return { label: "Markdown", extensions: [markdown()] };
+  }
+  if (lower.endsWith(".css") || lower.endsWith(".scss")) {
+    return { label: "CSS", extensions: [css()] };
+  }
+  if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".svg")) {
+    return { label: "HTML", extensions: [html()] };
+  }
+  return { label: "Plain Text", extensions: [] };
+}
+
+export function languageForFile(filePath: string): Extension[] {
+  return languageInfoForFile(filePath).extensions;
 }
