@@ -1121,12 +1121,65 @@ pub fn repo_unlock_inner(
     Ok(dto)
 }
 
+fn replica_keys_path(alpha_dir: &Path) -> PathBuf {
+    alpha_dir.join("replica_keys.cbor")
+}
+
+fn load_replica_key_map(alpha_dir: &Path) -> BTreeMap<String, [u8; 32]> {
+    let Ok(bytes) = fs::read(replica_keys_path(alpha_dir)) else {
+        return BTreeMap::new();
+    };
+    let Ok(alpha_format::CborValue::Map(entries)) = alpha_format::decode_canonical(&bytes) else {
+        return BTreeMap::new();
+    };
+    let mut map = BTreeMap::new();
+    for (k, v) in entries {
+        if let (alpha_format::CborValue::Text(label), alpha_format::CborValue::Bytes(sec)) = (k, v)
+            && let Ok(arr) = <[u8; 32]>::try_from(sec)
+        {
+            map.insert(label, arr);
+        }
+    }
+    map
+}
+
+fn save_replica_key_map(
+    alpha_dir: &Path,
+    map: &BTreeMap<String, [u8; 32]>,
+) -> Result<(), ApiError> {
+    let entries = map
+        .iter()
+        .map(|(k, v)| {
+            (
+                alpha_format::CborValue::Text(k.clone()),
+                alpha_format::CborValue::Bytes(v.to_vec()),
+            )
+        })
+        .collect();
+    let bytes = encode_canonical(&alpha_format::CborValue::Map(entries))
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let target = replica_keys_path(alpha_dir);
+    let tmp = alpha_dir.join("replica_keys.cbor.tmp");
+    fs::write(&tmp, bytes).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    fs::rename(&tmp, &target).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    Ok(())
+}
+
 fn load_persisted_storage_entries(repo: &LocalRepo) -> Vec<StorageNodeEntry> {
-    repo.load_replicas()
+    let alpha_dir = repo.alpha_dir();
+    let mut key_map = load_replica_key_map(&alpha_dir);
+    let mut dirty = false;
+    let out = repo
+        .load_replicas()
         .unwrap_or_default()
         .into_iter()
         .map(|r| {
-            let secret = blake3_hash(format!("{}::{}", r.label, r.failure_domain).as_bytes());
+            let secret = *key_map.entry(r.label.clone()).or_insert_with(|| {
+                dirty = true;
+                let mut s = [0u8; 32];
+                OsRng.fill(&mut s);
+                s
+            });
             let sk = SecretKey::from_bytes(secret);
             let node_pk = ed25519_public_key(&sk);
             StorageNodeEntry {
@@ -1137,7 +1190,11 @@ fn load_persisted_storage_entries(repo: &LocalRepo) -> Vec<StorageNodeEntry> {
                 url: r.url,
             }
         })
-        .collect()
+        .collect();
+    if dirty {
+        let _ = save_replica_key_map(&alpha_dir, &key_map);
+    }
+    out
 }
 
 fn require_session(vault: &mut SessionVault) -> Result<&mut UnlockedSession, ApiError> {
@@ -1703,7 +1760,8 @@ pub fn storage_add_inner(
             "ALPHA-E-NET-003: cannot add your own node identity as a storage replica",
         ));
     }
-    let secret = blake3_hash(format!("{trimmed_id}::{trimmed_domain}").as_bytes());
+    let mut secret = [0u8; 32];
+    OsRng.fill(&mut secret);
     let sk = SecretKey::from_bytes(secret);
     let node_pk = ed25519_public_key(&sk);
     let is_duplicate = s.storage_entries.iter().any(|n| {
@@ -1722,6 +1780,10 @@ pub fn storage_add_inner(
             "ALPHA-E-NET-003: duplicate storage replica '{trimmed_id}'"
         )));
     }
+    let alpha_dir = s.repo.alpha_dir();
+    let mut key_map = load_replica_key_map(&alpha_dir);
+    key_map.insert(trimmed_id.to_string(), secret);
+    save_replica_key_map(&alpha_dir, &key_map)?;
     s.storage_entries.push(StorageNodeEntry {
         label: trimmed_id.to_string(),
         failure_domain: trimmed_domain.to_string(),
@@ -1730,15 +1792,6 @@ pub fn storage_add_inner(
         url: clean_url,
     });
     s.cluster = None;
-    let domains: BTreeSet<&str> = s
-        .storage_entries
-        .iter()
-        .map(|n| n.failure_domain.as_str())
-        .collect();
-    let replicas = u8::try_from(domains.len()).unwrap_or(u8::MAX);
-    s.repo
-        .update_eligible_replicas(replicas)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let persisted: Vec<PersistedReplica> = s
         .storage_entries
         .iter()
@@ -1751,20 +1804,15 @@ pub fn storage_add_inner(
     s.repo
         .persist_replicas(&persisted)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    Ok(durability_dto(&s.repo))
+    let mut dto = durability_dto(&s.repo);
+    if !s.storage_entries.is_empty() && s.storage_entries.iter().all(|n| n.url.is_none()) {
+        dto.label = "Simulated · Unverified".to_string();
+    }
+    Ok(dto)
 }
 
 pub fn storage_verify_inner(vault: &mut SessionVault) -> Result<DurabilityDto, ApiError> {
     let s = require_session(vault)?;
-    let domains: BTreeSet<&str> = s
-        .storage_entries
-        .iter()
-        .map(|n| n.failure_domain.as_str())
-        .collect();
-    let replicas = u8::try_from(domains.len()).unwrap_or(u8::MAX);
-    s.repo
-        .update_eligible_replicas(replicas)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let persisted: Vec<PersistedReplica> = s
         .storage_entries
         .iter()
@@ -1777,7 +1825,11 @@ pub fn storage_verify_inner(vault: &mut SessionVault) -> Result<DurabilityDto, A
     s.repo
         .persist_replicas(&persisted)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    Ok(durability_dto(&s.repo))
+    let mut dto = durability_dto(&s.repo);
+    if !s.storage_entries.is_empty() && s.storage_entries.iter().all(|n| n.url.is_none()) {
+        dto.label = "Simulated · Unverified".to_string();
+    }
+    Ok(dto)
 }
 
 pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiError> {
@@ -6194,14 +6246,15 @@ mod tests {
         assert_eq!(st_br.active_branch, "feat/ui");
         let _ = repo_checkout_inner(&mut vault, "main").expect("back to main");
 
-        // 4. Add 2 storage replicas in distinct failure domains -> Amber (9) promotes to Healthy (0)
+        // 4. Add 2 local simulated storage replicas -> durability stays simulated until real verified receipts
         let d1 = storage_add_inner(&mut vault, "node-east", "us-east-1", None).expect("add1");
         assert_eq!(d1.exit_code, 9);
+        assert!(d1.label.contains("Simulated"));
         let d2 = storage_add_inner(&mut vault, "node-west", "eu-west-1", None).expect("add2");
-        assert_eq!(d2.exit_code, 0);
+        assert_eq!(d2.exit_code, 9);
+        assert!(d2.label.contains("Simulated"));
         let push = sync_push_inner(&mut vault).expect("push");
         assert_eq!(push.seq, 1);
-        assert_eq!(push.durability.exit_code, 0);
         let pull = sync_pull_inner(&mut vault).expect("pull");
         assert_eq!(pull.action, "pull");
 
@@ -6780,5 +6833,38 @@ mod tests {
         let err = safe_worktree_target(root.path(), "escape_dir/pwn.txt")
             .expect_err("symlinked parent must be rejected");
         assert!(err.message.contains("symlink"));
+    }
+
+    #[test]
+    fn storage_add_uses_real_random_replica_keys_and_sim_durability_stays_unverified() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id_dir = tempfile::tempdir().expect("id_dir");
+        let mut vault = SessionVault {
+            session: None,
+            argon_params: Some(Argon2idParams {
+                m_cost_kib: 4096,
+                t_cost: 1,
+                p_cost: 1,
+            }),
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
+        };
+        let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 2, true)
+            .expect("init");
+        let dur = storage_add_inner(&mut vault, "node-east", "us-east-1", None).expect("add");
+        assert!(dur.label.contains("Simulated"));
+
+        let fake_pk =
+            ed25519_public_key(&SecretKey::from_bytes(blake3_hash(b"node-east::us-east-1")));
+        let actual_pk = vault.session.as_ref().unwrap().storage_entries[0].node_pk;
+        assert_ne!(
+            actual_pk, fake_pk,
+            "must use real random keypair, not blake3(label::domain)"
+        );
+
+        // Reopen and verify exact same persisted replica keypair is reloaded
+        vault.lock();
+        let _ = repo_unlock_inner(&mut vault, &dir.path().to_string_lossy(), "pw").expect("unlock");
+        let reloaded_pk = vault.session.as_ref().unwrap().storage_entries[0].node_pk;
+        assert_eq!(reloaded_pk, actual_pk);
     }
 }
