@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export interface PaletteAction {
   id: string;
@@ -17,6 +17,7 @@ interface Props {
 export function CommandPalette({ open, actions, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -30,8 +31,17 @@ export function CommandPalette({ open, actions, onClose }: Props) {
     if (open) {
       setQuery("");
       setSelected(0);
+      if (listRef.current) {
+        listRef.current.scrollTop = 0;
+      }
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const item = listRef.current.children[selected] as HTMLElement | undefined;
+    item?.scrollIntoView({ block: "nearest" });
+  }, [open, selected]);
 
   useEffect(() => {
     if (!open) return;
@@ -78,16 +88,20 @@ export function CommandPalette({ open, actions, onClose }: Props) {
           <input
             autoFocus
             className="input"
-            placeholder="Type a command (Switch Branch, Commit, Verify, Lock)..."
+            placeholder="Type a command (Files, Code, Backups, Sync, Branch, Audit)..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setSelected(0);
             }}
-            style={{ border: "none", background: "transparent", padding: "2px 4px" }}
+            style={{ border: "none", background: "transparent", padding: "2px 4px", width: "100%" }}
           />
         </div>
-        <div style={{ maxHeight: 320, overflowY: "auto", padding: 8 }} className="list-stack">
+        <div
+          ref={listRef}
+          style={{ maxHeight: 360, overflowY: "auto", padding: 8 }}
+          className="list-stack"
+        >
           {filtered.length === 0 ? (
             <div className="empty-state">No matching commands</div>
           ) : (
@@ -95,6 +109,7 @@ export function CommandPalette({ open, actions, onClose }: Props) {
               <button
                 key={action.id}
                 type="button"
+                onMouseEnter={() => setSelected(idx)}
                 onClick={() => {
                   action.run();
                   onClose();
@@ -103,6 +118,10 @@ export function CommandPalette({ open, actions, onClose }: Props) {
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
+                  gap: 12,
+                  width: "100%",
+                  minWidth: 0,
+                  flexShrink: 0,
                   padding: "9px 12px",
                   borderRadius: "var(--radius-sm)",
                   background: idx === selected ? "var(--accent-bg)" : "transparent",
@@ -113,13 +132,17 @@ export function CommandPalette({ open, actions, onClose }: Props) {
                   textAlign: "left",
                 }}
               >
-                <div>
-                  <div style={{ fontWeight: 500 }}>{action.label}</div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="truncate" style={{ fontWeight: 500, color: "var(--text-primary)" }}>
+                    {action.label}
+                  </div>
                   {action.hint && (
-                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{action.hint}</div>
+                    <div className="truncate" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      {action.hint}
+                    </div>
                   )}
                 </div>
-                {action.shortcut && <span className="kbd">{action.shortcut}</span>}
+                {action.shortcut && <span className="kbd shrink-0">{action.shortcut}</span>}
               </button>
             ))
           )}

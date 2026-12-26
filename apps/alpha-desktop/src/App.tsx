@@ -423,38 +423,114 @@ export function App() {
     const base: PaletteAction[] = [
       {
         id: "tab-explorer",
-        label: "Go to File Explorer",
-        hint: "Tree, Visual Map & File Details",
+        label: "Go to Files",
+        hint: "Repository file tree, visual map & details",
         shortcut: "⌘1",
         run: () => setActiveTab("explorer"),
       },
       {
         id: "tab-workspace",
-        label: "Go to Workspace",
-        hint: "Uncommitted Changes, Commit & History",
+        label: "Go to Code",
+        hint: "Inline editor, uncommitted changes, Trash & commits",
         shortcut: "⌘2",
         run: () => setActiveTab("workspace"),
       },
       {
         id: "tab-replicas",
-        label: "Go to Replicas & Sync",
-        hint: "Durability health, Storage Nodes & Push/Pull",
+        label: "Go to Backups",
+        hint: "Device ID, backup servers & encrypted sync",
         shortcut: "⌘3",
         run: () => setActiveTab("replicas"),
       },
       {
         id: "tab-inbox",
-        label: "Go to Inbox & Grants",
-        hint: "Encrypted submissions & Guest Grants",
+        label: "Go to Share",
+        hint: "Private drops & expiring guest share links",
         shortcut: "⌘4",
         run: () => setActiveTab("inbox"),
       },
       {
         id: "tab-gov",
-        label: "Go to Governance & Audit",
-        hint: "Change Request quorums & Audit Chain",
+        label: "Go to Team",
+        hint: "Members, teams, branch rules, approvals & activity",
         shortcut: "⌘5",
         run: () => setActiveTab("governance"),
+      },
+      {
+        id: "tab-deps",
+        label: "Go to Code Map",
+        hint: "Interactive dependency graph & blast radius",
+        shortcut: "⌘6",
+        run: () => setActiveTab("dependencies"),
+      },
+      {
+        id: "verify-integrity",
+        label: "Audit Vault",
+        hint: "Run full cryptographic signature & snapshot audit",
+        run: () => void handleRunVerify(),
+      },
+      {
+        id: "sync-push",
+        label: "Sync Now (Push)",
+        hint: "Push encrypted snapshots to configured backup servers",
+        run: () => {
+          setActiveTab("replicas");
+          void alphaApi
+            .syncPush()
+            .then((r) => {
+              pushToast({ kind: "success", title: "Sync complete", detail: r.summary });
+              return refreshAll();
+            })
+            .catch((err) => handleError("Sync failed", err));
+        },
+      },
+      {
+        id: "sync-pull",
+        label: "Pull Updates",
+        hint: "Pull latest encrypted snapshots from backup servers",
+        run: () => {
+          setActiveTab("replicas");
+          void alphaApi
+            .syncPull()
+            .then((r) => {
+              pushToast({ kind: "success", title: "Pull complete", detail: r.summary });
+              return refreshAll();
+            })
+            .catch((err) => handleError("Pull failed", err));
+        },
+      },
+      {
+        id: "sync-reconcile",
+        label: "Repair Backups",
+        hint: "Reconcile and repair missing backup replicas",
+        run: () => {
+          setActiveTab("replicas");
+          void alphaApi
+            .syncReconcile()
+            .then((r) => {
+              pushToast({ kind: "success", title: "Repair complete", detail: r.summary });
+              return refreshAll();
+            })
+            .catch((err) => handleError("Repair failed", err));
+        },
+      },
+      {
+        id: "identity-modal",
+        label: "Device ID & Recovery Key",
+        hint: "View, copy, or back up your permanent Device ID",
+        run: () => setIdentityModalOpen(true),
+      },
+      {
+        id: "add-replica",
+        label: "Add Backup Server",
+        hint: "Connect another Mac or relay server as an encrypted replica",
+        run: () => setActiveTab("replicas"),
+      },
+      {
+        id: "refresh-workspace",
+        label: "Refresh Workspace",
+        hint: "Reload branch status, history, and file tree",
+        run: () => void refreshAll(),
       },
       {
         id: "sidebar-toggle",
@@ -482,25 +558,6 @@ export function App() {
         run: () => setSidebarMode("hidden"),
       },
       {
-        id: "tab-deps",
-        label: "Go to Dependencies",
-        hint: "Interactive import graph & blast radius",
-        shortcut: "⌘6",
-        run: () => setActiveTab("dependencies"),
-      },
-      {
-        id: "verify-integrity",
-        label: "Verify Integrity",
-        hint: "Run full cryptographic signature & DAG verification",
-        run: () => void handleRunVerify(),
-      },
-      {
-        id: "add-replica",
-        label: "Add Replica",
-        hint: "Configure a new storage replica failure domain",
-        run: () => setActiveTab("replicas"),
-      },
-      {
         id: "lock-vault",
         label: "Lock Vault",
         hint: "Zeroize session passphrase and keys from memory",
@@ -524,7 +581,7 @@ export function App() {
       }
     }
     return base;
-  }, [branches, handleError, handleLock, handleRunVerify, refreshAll]);
+  }, [branches, cycleSidebarMode, handleError, handleLock, handleRunVerify, pushToast, refreshAll]);
 
   if (!status) {
     return (
