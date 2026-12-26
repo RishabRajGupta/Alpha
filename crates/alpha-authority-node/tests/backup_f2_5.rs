@@ -63,6 +63,11 @@ async fn f2_5_backup_verify_and_restore_drill_reproduces_identical_reflog_head()
 
     let pid = [0xCCu8; 16];
     let author_sk = SecretKey::from_bytes([0x88u8; 32]);
+    n1.propose_command(alpha_authority::AuthorityCommand::SetTrustedAuthors {
+        authors: vec![ed25519_public_key(&author_sk)],
+    })
+    .await
+    .unwrap();
     let entry = SignedObject::sign(
         SUITE_ID_V1,
         &author_sk,
