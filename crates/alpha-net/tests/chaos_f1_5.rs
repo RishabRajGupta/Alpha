@@ -146,6 +146,7 @@ fn chaos_03_authority_leader_failover() {
     let _ = s1;
 
     let author_sk = SecretKey::from_bytes([0x21u8; 32]);
+    group.set_trusted_authors(vec![ed25519_public_key(&author_sk)]);
     let e1 = make_signed_reflog(&author_sk, pid, 1, [0u8; 32], [10u8; 32], BASE_TIME_MS, 0);
     let mut seq1 = SequencedRefLogEntry::new(e1.clone(), None);
     // Node 1 killed; remaining 2-of-3 quorum {s2, s3} still sequences!
@@ -204,6 +205,7 @@ fn chaos_05_clock_skew_beyond_tolerance() {
 
     let skewed_clock = SimClock::new(BASE_TIME_MS + 600_000);
     let author_sk = SecretKey::from_bytes([0x22u8; 32]);
+    group.set_trusted_authors(vec![ed25519_public_key(&author_sk)]);
     let e = make_signed_reflog(
         &author_sk,
         pid,
@@ -245,6 +247,7 @@ fn chaos_06_concurrent_multi_device_mls_epoch_race() {
         .unwrap();
 
     let author_sk = SecretKey::from_bytes([0x31u8; 32]);
+    group.set_trusted_authors(vec![ed25519_public_key(&author_sk)]);
     let e_stale = make_signed_reflog(&author_sk, pid, 1, [0u8; 32], [30u8; 32], BASE_TIME_MS, 0);
     let mut seq_stale = SequencedRefLogEntry::new(e_stale.clone(), None);
     seq_stale
