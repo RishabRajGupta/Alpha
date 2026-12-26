@@ -561,19 +561,16 @@ pub fn validate_node_cert(
     if SignedObject::<NodeCert>::decode_and_verify(&raw).is_err() {
         return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
     }
-    if cert.signer_public_key != cert.body.node_id {
-        return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
-    }
     if now_ms < cert.body.not_before || now_ms > cert.body.not_after {
         return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
     }
     if revoked.contains(&cert.body.node_id) {
         return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
     }
-    if let Some(expected) = expected_node_id {
-        if &cert.body.node_id != expected {
-            return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
-        }
+    if let Some(expected) = expected_node_id
+        && (cert.body.node_id != *expected || cert.signer_public_key != *expected)
+    {
+        return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
     }
     Ok(())
 }
