@@ -50,7 +50,65 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
   const [filter, setFilter] = useState("");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
+  zoomRef.current = zoom;
+  panRef.current = pan;
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startClientX: number;
+    startClientY: number;
+    startPanX: number;
+    startPanY: number;
+  }>({
+    active: false,
+    moved: false,
+    startClientX: 0,
+    startClientY: 0,
+    startPanX: 0,
+    startPanY: 0,
+  });
+
+  const BASE_W = 820;
+  const BASE_H = 540;
+
+  const applyZoom = useCallback((nextZoomRaw: number, clientX?: number, clientY?: number) => {
+    const oldZoom = zoomRef.current;
+    const oldPan = panRef.current;
+    const nextZoom = Math.max(0.35, Math.min(3.5, Number(nextZoomRaw.toFixed(3))));
+    if (nextZoom === oldZoom) return;
+    const rect = viewportRef.current?.getBoundingClientRect();
+    let nx = 0.5;
+    let ny = 0.5;
+    if (rect && rect.width > 0 && rect.height > 0 && clientX !== undefined && clientY !== undefined) {
+      nx = (clientX - rect.left) / rect.width;
+      ny = (clientY - rect.top) / rect.height;
+    }
+    const oldW = BASE_W / oldZoom;
+    const oldH = BASE_H / oldZoom;
+    const newW = BASE_W / nextZoom;
+    const newH = BASE_H / nextZoom;
+    const wx = oldPan.x + nx * oldW;
+    const wy = oldPan.y + ny * oldH;
+    const nextPan = {
+      x: wx - nx * newW,
+      y: wy - ny * newH,
+    };
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  }, []);
+
+  const resetView = useCallback(() => {
+    zoomRef.current = 1;
+    panRef.current = { x: 0, y: 0 };
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
 
   const loadGraph = useCallback(async () => {
     setLoading(true);
@@ -103,14 +161,52 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
   }, [selectedId, inspectorTab]);
 
   useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // Pinch-to-zoom (ctrlKey) or vertical scroll zooms centered on cursor;
+      // two-finger horizontal swipe without ctrlKey pans smoothly in 2D space.
+      if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const scaleX = BASE_W / zoomRef.current / rect.width;
+          const scaleY = BASE_H / zoomRef.current / rect.height;
+          const nextPan = {
+            x: panRef.current.x + e.deltaX * scaleX,
+            y: panRef.current.y + e.deltaY * scaleY,
+          };
+          panRef.current = nextPan;
+          setPan(nextPan);
+        }
+        return;
+      }
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.008 : 0.0022));
+      applyZoom(zoomRef.current * factor, e.clientX, e.clientY);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [applyZoom, graph]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && selectedId !== null && !document.querySelector('[role="dialog"]')) {
+      if (document.querySelector('[role="dialog"]')) return;
+      if (e.key === "Escape" && selectedId !== null) {
         setSelectedId(null);
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        applyZoom(zoomRef.current * 1.2);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "-") {
+        e.preventDefault();
+        applyZoom(zoomRef.current / 1.2);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
+        e.preventDefault();
+        resetView();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedId]);
+  }, [selectedId, applyZoom, resetView]);
 
   const groups = useMemo(() => {
     if (!graph) return [];
@@ -279,10 +375,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
             type="button"
             className="btn btn-secondary"
             style={{ padding: "4px 8px", fontSize: 11 }}
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
+            onClick={resetView}
           >
             Reset View
           </button>
@@ -301,6 +394,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
       {/* Main split: Graph Canvas + Inspector */}
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <div
+          ref={viewportRef}
           style={{
             flex: 1,
             minWidth: 0,
@@ -308,29 +402,58 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
             position: "relative",
             background: "var(--bg-canvas)",
             overflow: "hidden",
-            cursor: dragRef.current.active ? "grabbing" : "grab",
-          }}
-          onWheel={(e) => {
-            e.preventDefault();
-            const factor = e.deltaY < 0 ? 1.1 : 0.9;
-            setZoom((z) => Math.max(0.35, Math.min(2.8, Number((z * factor).toFixed(2)))));
+            cursor: isPanning ? "grabbing" : "grab",
           }}
           onMouseDown={(e) => {
-            if ((e.target as HTMLElement).closest("[data-node-id]")) return;
-            dragRef.current = { active: true, x: e.clientX - pan.x, y: e.clientY - pan.y };
+            if ((e.target as HTMLElement).closest("[data-node-id]") || (e.target as HTMLElement).closest("[data-hud]")) {
+              return;
+            }
+            e.preventDefault();
+            dragRef.current = {
+              active: true,
+              moved: false,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              startPanX: panRef.current.x,
+              startPanY: panRef.current.y,
+            };
+            setIsPanning(true);
           }}
           onMouseMove={(e) => {
             if (!dragRef.current.active) return;
-            setPan({ x: e.clientX - dragRef.current.x, y: e.clientY - dragRef.current.y });
+            const rect = viewportRef.current?.getBoundingClientRect();
+            if (!rect || rect.width <= 0 || rect.height <= 0) return;
+            const dxPx = e.clientX - dragRef.current.startClientX;
+            const dyPx = e.clientY - dragRef.current.startClientY;
+            if (Math.abs(dxPx) > 3 || Math.abs(dyPx) > 3) {
+              dragRef.current.moved = true;
+            }
+            const scaleX = BASE_W / zoomRef.current / rect.width;
+            const scaleY = BASE_H / zoomRef.current / rect.height;
+            const nextPan = {
+              x: dragRef.current.startPanX - dxPx * scaleX,
+              y: dragRef.current.startPanY - dyPx * scaleY,
+            };
+            panRef.current = nextPan;
+            setPan(nextPan);
           }}
           onMouseUp={() => {
             dragRef.current.active = false;
+            setIsPanning(false);
           }}
           onMouseLeave={() => {
             dragRef.current.active = false;
+            setIsPanning(false);
           }}
           onClick={(e) => {
-            if (!(e.target as HTMLElement).closest("[data-node-id]")) {
+            if (dragRef.current.moved) {
+              dragRef.current.moved = false;
+              return;
+            }
+            if (
+              !(e.target as HTMLElement).closest("[data-node-id]") &&
+              !(e.target as HTMLElement).closest("[data-hud]")
+            ) {
               setSelectedId(null);
             }
           }}
@@ -358,8 +481,16 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
             <svg
               width="100%"
               height="100%"
-              viewBox="0 0 820 540"
-              style={{ display: "block", userSelect: "none" }}
+              viewBox={`${pan.x} ${pan.y} ${BASE_W / zoom} ${BASE_H / zoom}`}
+              shapeRendering="geometricPrecision"
+              style={{
+                display: "block",
+                userSelect: "none",
+                transform: "translateZ(0)",
+                WebkitTransform: "translateZ(0)",
+                backfaceVisibility: "hidden",
+                WebkitBackfaceVisibility: "hidden",
+              }}
             >
               <defs>
                 <marker
@@ -397,7 +528,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                 </marker>
               </defs>
 
-              <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+              <g>
                 {graph.edges.map((edge, idx) => {
                   const p1 = positions.get(edge.from);
                   const p2 = positions.get(edge.to);
@@ -463,7 +594,6 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                       style={{
                         cursor: "pointer",
                         opacity: dimmed ? 0.15 : 1,
-                        transition: "opacity 150ms cubic-bezier(0.16, 1, 0.3, 1)",
                       }}
                       onMouseEnter={() => setHoveredId(node.id)}
                       onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
@@ -559,8 +689,58 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                 </span>
               )}
               <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
-                Arrows: imports → · Scroll to zoom
+                Arrows: imports → · Scroll to zoom · Drag to pan
               </span>
+            </div>
+          )}
+
+          {graph && graph.nodes.length > 0 && (
+            <div
+              data-hud="true"
+              style={{
+                position: "absolute",
+                right: 14,
+                bottom: 14,
+                display: "flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "4px 6px",
+                borderRadius: "var(--radius-md)",
+                background: "rgba(18, 19, 24, 0.92)",
+                border: "1px solid var(--border-strong)",
+                backdropFilter: "blur(16px)",
+                boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+              }}
+            >
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ width: 26, height: 26, borderRadius: 6, fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center" }}
+                onClick={() => applyZoom(zoomRef.current / 1.2)}
+                title="Zoom Out (⌘-)"
+                aria-label="Zoom Out"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="btn-ghost mono"
+                style={{ minWidth: 50, height: 26, padding: "0 6px", borderRadius: 6, fontSize: 11.5, color: "var(--text-secondary)" }}
+                onClick={resetView}
+                title="Reset Zoom to 100% (⌘0)"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ width: 26, height: 26, borderRadius: 6, fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center" }}
+                onClick={() => applyZoom(zoomRef.current * 1.2)}
+                title="Zoom In (⌘+)"
+                aria-label="Zoom In"
+              >
+                +
+              </button>
             </div>
           )}
         </div>
