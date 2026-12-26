@@ -20,6 +20,7 @@ import {
   buildAlphaEditorTheme,
   languageInfoForFile,
 } from "./codeEditorTheme";
+import { EditorBufferManager } from "./editorBufferManager";
 
 interface Props {
   status: RepoStatus;
@@ -117,8 +118,7 @@ export function WorkspaceView({
     }
   });
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
-  const buffersRef = useRef<Record<string, { text: string; savedText: string }>>({});
-  const readSeqRef = useRef(0);
+  const bufferMgrRef = useRef(new EditorBufferManager());
 
   const [message, setMessage] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -235,10 +235,7 @@ export function WorkspaceView({
     async (path: string, content: string) => {
       try {
         await alphaApi.repoWriteFile(path, content);
-        const buf = buffersRef.current[path];
-        if (buf && buf.text === content) {
-          buf.savedText = content;
-        }
+        bufferMgrRef.current.markSaved(path, content);
         if (editingPathRef.current === path && editorTextRef.current === content) {
           setEditorSavedText(content);
         }
@@ -256,7 +253,7 @@ export function WorkspaceView({
     if (!editingPath || !editorDirty || editorLoading) return;
     const targetPath = editingPath;
     const targetContent = editorText;
-    buffersRef.current[targetPath] = { text: targetContent, savedText: editorSavedText };
+    bufferMgrRef.current.setEdit(targetPath, targetContent, editorSavedText);
     const timer = window.setTimeout(() => {
       void flushBackgroundSave(targetPath, targetContent);
     }, 1500);
@@ -265,7 +262,7 @@ export function WorkspaceView({
 
   const openFile = async (relPath: string) => {
     if (editingPath && editingPath !== relPath) {
-      buffersRef.current[editingPath] = { text: editorText, savedText: editorSavedText };
+      bufferMgrRef.current.setEdit(editingPath, editorText, editorSavedText);
       if (editorDirty) {
         void flushBackgroundSave(editingPath, editorText);
       }
@@ -274,7 +271,7 @@ export function WorkspaceView({
     setEditingPath(relPath);
     setEditorError(null);
 
-    const cached = buffersRef.current[relPath];
+    const cached = bufferMgrRef.current.getBuffer(relPath);
     if (cached && cached.text !== cached.savedText) {
       setEditorText(cached.text);
       setEditorSavedText(cached.savedText);
@@ -282,16 +279,15 @@ export function WorkspaceView({
       return;
     }
 
-    const seq = ++readSeqRef.current;
+    const seq = bufferMgrRef.current.beginRead();
     setEditorLoading(true);
     try {
       const text = await alphaApi.repoReadFile(relPath);
-      if (readSeqRef.current !== seq) return;
-      buffersRef.current[relPath] = { text, savedText: text };
+      if (!bufferMgrRef.current.completeRead(seq, relPath, text)) return;
       setEditorText(text);
       setEditorSavedText(text);
     } catch (err) {
-      if (readSeqRef.current !== seq) return;
+      if (!bufferMgrRef.current.isCurrentRead(seq)) return;
       const msg =
         err && typeof err === "object" && "message" in err
           ? String((err as { message: string }).message)
@@ -300,14 +296,14 @@ export function WorkspaceView({
       setEditorText("");
       setEditorSavedText("");
     } finally {
-      if (readSeqRef.current === seq) {
+      if (bufferMgrRef.current.isCurrentRead(seq)) {
         setEditorLoading(false);
       }
     }
   };
 
   const closeTab = (relPath: string) => {
-    const buf = buffersRef.current[relPath];
+    const buf = bufferMgrRef.current.getBuffer(relPath);
     if (buf && buf.text !== buf.savedText) {
       void flushBackgroundSave(relPath, buf.text);
     }
@@ -333,7 +329,7 @@ export function WorkspaceView({
     setEditorError(null);
     try {
       await alphaApi.repoWriteFile(path, text);
-      buffersRef.current[path] = { text, savedText: text };
+      bufferMgrRef.current.setEdit(path, text, text);
       if (editingPathRef.current === path && editorTextRef.current === text) {
         setEditorSavedText(text);
       }
@@ -752,7 +748,7 @@ export function WorkspaceView({
               <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, overflowX: "auto", flex: 1 }}>
                 {openTabs.map((tabPath) => {
                   const active = tabPath === editingPath;
-                  const buf = buffersRef.current[tabPath];
+                  const buf = bufferMgrRef.current.getBuffer(tabPath);
                   const isTabDirty = active
                     ? editorDirty
                     : Boolean(buf && buf.text !== buf.savedText);
@@ -877,10 +873,7 @@ export function WorkspaceView({
                     }}
                     onChange={(val) => {
                       if (editingPath) {
-                        buffersRef.current[editingPath] = {
-                          text: val,
-                          savedText: editorSavedText,
-                        };
+                        bufferMgrRef.current.setEdit(editingPath, val, editorSavedText);
                       }
                       setEditorText(val);
                     }}
