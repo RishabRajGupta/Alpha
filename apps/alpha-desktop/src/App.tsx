@@ -237,7 +237,12 @@ export function App() {
 
   const handleExportRecoveryKey = async () => {
     try {
-      const key = await alphaApi.exportIdentityKey();
+      const confirmed = window.confirm(
+        "Export your private identity recovery key? Keep it secret.",
+      );
+      if (!confirmed) return;
+      const pw = window.prompt("Re-enter vault passphrase (leave blank for keychain-unlocked repos):") ?? "";
+      const key = await alphaApi.exportIdentityKey(true, pw || undefined);
       copyText(key, "Identity Recovery Key");
     } catch (err) {
       handleError("Export recovery key failed", err);

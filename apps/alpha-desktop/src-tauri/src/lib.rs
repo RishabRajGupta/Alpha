@@ -488,6 +488,29 @@ pub fn create_or_import_identity_inner(
 }
 
 pub fn export_identity_key_inner(vault: &SessionVault) -> Result<String, ApiError> {
+    export_identity_key_with_reauth_inner(vault, true, None)
+}
+
+pub fn export_identity_key_with_reauth_inner(
+    vault: &SessionVault,
+    confirm: bool,
+    reauth_passphrase: Option<&str>,
+) -> Result<String, ApiError> {
+    if !confirm {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-CRYPTO-004: explicit confirmation required to export identity key",
+        ));
+    }
+    if let Some(ref s) = vault.session
+        && !s.passphrase.is_empty()
+    {
+        let provided = reauth_passphrase.unwrap_or("").as_bytes();
+        if !alpha_crypto::ct_eq_bytes(provided, &s.passphrase) {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-CRYPTO-004: re-authentication passphrase required to export identity key",
+            ));
+        }
+    }
     let repo_path = vault.session.as_ref().map(|s| s.repo_path.as_path());
     let sk = read_global_identity_key(vault, repo_path).ok_or_else(|| {
         ApiError::from_msg("ALPHA-E-NET-004: no P2P identity found; create or import one first")
@@ -3763,11 +3786,19 @@ fn create_or_import_identity(
 }
 
 #[tauri::command]
-fn export_identity_key(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<String, ApiError> {
+fn export_identity_key(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    confirm: Option<bool>,
+    reauth_passphrase: Option<String>,
+) -> Result<String, ApiError> {
     let vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    export_identity_key_inner(&vault)
+    export_identity_key_with_reauth_inner(
+        &vault,
+        confirm.unwrap_or(false),
+        reauth_passphrase.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -4592,12 +4623,7 @@ pub fn repo_open_file_inner(
     }
     #[cfg(target_os = "windows")]
     {
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(&target)
-            .status()
-            .map(|st| st.success())
-            .unwrap_or(false);
+        let ok = tauri_plugin_opener::open_path(&target, None::<&str>).is_ok();
         return Ok(OpenFileResultDto {
             opened: ok,
             fallback: if ok {
@@ -6296,7 +6322,8 @@ mod tests {
         let created = create_or_import_identity_inner(&mut vault, None).expect("create id");
         assert!(created.node_id.starts_with("alpha-id:"));
         assert_eq!(
-            export_identity_key_inner(&vault).expect("export"),
+            export_identity_key_with_reauth_inner(&vault, true, Some("desktop-pw-1"))
+                .expect("export"),
             created.recovery_key_hex
         );
         let p2p = get_p2p_ticket_inner(&mut vault).expect("p2p ticket");
@@ -6895,5 +6922,38 @@ mod tests {
         // Verify subsequent read comes from KeychainIdentityStore
         let loaded_again = read_global_identity_key(&vault, None).expect("re-read from store");
         assert_eq!(loaded_again, seed);
+    }
+
+    #[test]
+    fn export_identity_key_requires_confirmation_and_passphrase_reauth() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id_dir = tempfile::tempdir().expect("id_dir");
+        let mut vault = SessionVault {
+            session: None,
+            argon_params: Some(Argon2idParams {
+                m_cost_kib: 4096,
+                t_cost: 1,
+                p_cost: 1,
+            }),
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
+        };
+        let created = create_or_import_identity_inner(&mut vault, None).expect("id");
+        let _ = repo_init_inner(
+            &mut vault,
+            &dir.path().to_string_lossy(),
+            "secret-pw",
+            1,
+            true,
+        )
+        .expect("init");
+
+        // Unconfirmed export rejected
+        assert!(export_identity_key_with_reauth_inner(&vault, false, Some("secret-pw")).is_err());
+        // Wrong passphrase rejected
+        assert!(export_identity_key_with_reauth_inner(&vault, true, Some("wrong-pw")).is_err());
+        // Confirmed + matching passphrase succeeds
+        let exported = export_identity_key_with_reauth_inner(&vault, true, Some("secret-pw"))
+            .expect("reauth export");
+        assert_eq!(exported, created.recovery_key_hex);
     }
 }

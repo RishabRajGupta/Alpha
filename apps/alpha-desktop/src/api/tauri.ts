@@ -98,7 +98,11 @@ export const alphaApi = {
     call<IdentityCreated>("create_or_import_identity", {
       optionalKeyHex: optionalKeyHex || null,
     }),
-  exportIdentityKey: () => call<string>("export_identity_key"),
+  exportIdentityKey: (confirm = true, reauthPassphrase?: string) =>
+    call<string>("export_identity_key", {
+      confirm,
+      reauthPassphrase: reauthPassphrase ?? null,
+    }),
 
   getP2pTicket: () => call<P2pTicketInfo>("get_p2p_ticket"),
   joinRepoByTicket: (ticket: string, targetDir: string, passphrase: string) =>
