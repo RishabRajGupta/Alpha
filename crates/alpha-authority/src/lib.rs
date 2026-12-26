@@ -529,10 +529,9 @@ impl<C: Clock> AuthorityGroup<C> {
         &mut self,
         candidate: SequencedRefLogEntry,
     ) -> Result<SequencedRefLogEntry, AuthorityError> {
-        if !self.trusted_authors.is_empty()
-            && !self
-                .trusted_authors
-                .contains(&candidate.entry.signer_public_key)
+        if !self
+            .trusted_authors
+            .contains(&candidate.entry.signer_public_key)
         {
             return Err(AuthorityError::NotAuthorized);
         }
@@ -865,7 +864,7 @@ impl<C: Clock> AuthorityGroup<C> {
         self.raft_index
     }
 
-    /// Configures authorized author public keys (`empty` allows any valid Ed25519 author signature).
+    /// Configures authorized author public keys (empty rejects all authors; deny-by-default).
     pub fn set_trusted_authors(&mut self, authors: Vec<[u8; 32]>) {
         self.trusted_authors = authors.into_iter().collect();
     }
@@ -935,9 +934,7 @@ impl<C: Clock> AuthorityGroup<C> {
         let signed = SignedObject::<RefLogEntry>::decode_and_verify(entry_bytes)
             .map_err(|_| AuthorityError::BadRequest)?;
 
-        if !self.trusted_authors.is_empty()
-            && !self.trusted_authors.contains(&signed.signer_public_key)
-        {
+        if !self.trusted_authors.contains(&signed.signer_public_key) {
             return Err(AuthorityError::NotAuthorized);
         }
 
