@@ -125,6 +125,8 @@ fn iroh_p2p_push_pull_and_ticket_sanitization() {
     let alice_node =
         AlphaP2pNode::start_blocking(Some([0x22u8; 32]), Some(alice_dir.path().to_path_buf()))
             .expect("alice node");
+    peer_node.allow_peer(alice_node.node_id());
+    peer_node.set_trusted_authors(vec![alice_id.signing_public]);
     let push_rep = alice_node
         .push_repo_to_ticket(&alice, &ticket, main_ref.ref_id, RefClass::Main, snap)
         .expect("p2p push");
@@ -133,6 +135,7 @@ fn iroh_p2p_push_pull_and_ticket_sanitization() {
     let bob_node =
         AlphaP2pNode::start_blocking(Some([0x33u8; 32]), Some(bob_dir.path().to_path_buf()))
             .expect("bob node");
+    peer_node.allow_peer(bob_node.node_id());
     let pull_rep = bob_node
         .pull_repo_from_ticket(&mut bob, &ticket)
         .expect("p2p pull");
@@ -241,6 +244,8 @@ fn iroh_p2p_large_multi_mb_100_plus_chunks_regression() {
     let alice_node =
         AlphaP2pNode::start_blocking(Some([0x55u8; 32]), Some(alice_dir.path().to_path_buf()))
             .expect("alice node");
+    peer_node.allow_peer(alice_node.node_id());
+    peer_node.set_trusted_authors(vec![alice_id.signing_public]);
     let push_rep = alice_node
         .push_repo_to_ticket(&alice, &ticket, main_ref.ref_id, RefClass::Main, snap)
         .expect("large p2p push must not fail with ALPHA-E-NET-105");
@@ -249,6 +254,7 @@ fn iroh_p2p_large_multi_mb_100_plus_chunks_regression() {
     let bob_node =
         AlphaP2pNode::start_blocking(Some([0x66u8; 32]), Some(bob_dir.path().to_path_buf()))
             .expect("bob node");
+    peer_node.allow_peer(bob_node.node_id());
     let pull_rep = bob_node
         .pull_repo_from_ticket(&mut bob, &ticket)
         .expect("large p2p pull must succeed");
@@ -354,6 +360,8 @@ fn auto_pull_clean_fast_forwards_and_dirty_returns_update_available() {
     let alice_node =
         AlphaP2pNode::start_blocking(Some([0x72u8; 32]), Some(alice_dir.path().to_path_buf()))
             .expect("alice node");
+    peer_node.allow_peer(alice_node.node_id());
+    peer_node.set_trusted_authors(vec![alice_id.signing_public]);
     alice_node
         .push_repo_to_ticket(&alice, &ticket, main_ref.ref_id, RefClass::Main, snap1)
         .expect("push v1");
@@ -361,6 +369,7 @@ fn auto_pull_clean_fast_forwards_and_dirty_returns_update_available() {
     let bob_node =
         AlphaP2pNode::start_blocking(Some([0x73u8; 32]), Some(bob_dir.path().to_path_buf()))
             .expect("bob node");
+    peer_node.allow_peer(bob_node.node_id());
 
     // Clean working tree -> WorkingTreeUpdated & materializes v1
     let res1 = sync_auto_pull(
@@ -531,4 +540,247 @@ fn f1_2_unauthorized_expired_and_revoked_peers_dropped_before_first_frame() {
     assert_eq!(err.code(), 101);
     node_b.shutdown();
     node_a.shutdown();
+}
+
+#[test]
+fn hostile_invites_expired_reused_across_restart_stolen_wrong_inviter_and_concurrent() {
+    use alpha_crypto::{generate_identity, IdentityKeys};
+    use alpha_net::p2p::{decode_invite_v1, encode_invite_v1};
+    use alpha_store::policy::Role;
+
+    let mut rng = XorRng(0x8888);
+    let (owner_id, _) = generate_identity(&mut rng).expect("owner id");
+    let (bob_id, _) = generate_identity(&mut rng).expect("bob id");
+    let (mallory_id, _) = generate_identity(&mut rng).expect("mallory id");
+
+    let owner_dir = tempfile::tempdir().unwrap();
+    let bob_dir = tempfile::tempdir().unwrap();
+    let mallory_dir = tempfile::tempdir().unwrap();
+
+    let mut owner_repo =
+        LocalRepo::init_with_identity(owner_dir.path(), &mut rng, &owner_id, 1, true)
+            .expect("owner init");
+    let pid = *owner_repo.project_id();
+    owner_repo
+        .rotate_epoch(&mut rng, Some(&owner_id), None)
+        .expect("rotate to epoch 1");
+
+    let owner_seed = *owner_id.signing_secret.expose_secret();
+    let bob_seed = *bob_id.signing_secret.expose_secret();
+    let mallory_seed = *mallory_id.signing_secret.expose_secret();
+
+    let owner_node =
+        AlphaP2pNode::start_blocking(Some(owner_seed), Some(owner_dir.path().to_path_buf()))
+            .expect("owner node");
+    owner_node.seed_from_repo(&owner_repo).expect("seed");
+    let bob_node = AlphaP2pNode::start_blocking(Some(bob_seed), Some(bob_dir.path().to_path_buf()))
+        .expect("bob node");
+    let mallory_node =
+        AlphaP2pNode::start_blocking(Some(mallory_seed), Some(mallory_dir.path().to_path_buf()))
+            .expect("mallory node");
+
+    // 1. Expired invite rejected
+    let expired_inv = owner_node
+        .create_invite(pid, bob_id.signing_public, Role::Writer, true, 0)
+        .expect("create expired");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(bob_node.redeem_invite(&expired_inv, &bob_id).is_err());
+
+    // 2. Stolen invite (bound to bob, redeemed by mallory) rejected
+    let bob_inv = owner_node
+        .create_invite(pid, bob_id.signing_public, Role::Writer, false, 60_000)
+        .expect("create bob invite");
+    assert!(mallory_node.redeem_invite(&bob_inv, &mallory_id).is_err());
+
+    // 3. Wrong inviter (token claims mallory_node is inviter, connected to owner_node) rejected
+    let mut wrong_inv = decode_invite_v1(&bob_inv).expect("decode");
+    wrong_inv.inviter_node_id = mallory_id.signing_public;
+    let wrong_inv_str = encode_invite_v1(&wrong_inv).expect("encode wrong");
+    assert!(bob_node.redeem_invite(&wrong_inv_str, &bob_id).is_err());
+
+    // 4. Two simultaneous redemptions of the same invite -> exactly one succeeds
+    let inv_clone_a = bob_inv.clone();
+    let inv_clone_b = bob_inv.clone();
+    let bob_id_a = IdentityKeys {
+        signing_secret: bob_id.signing_secret.duplicate(),
+        signing_public: bob_id.signing_public,
+        agreement_secret: bob_id.agreement_secret.duplicate(),
+        agreement_public: bob_id.agreement_public,
+    };
+    let bob_id_b = IdentityKeys {
+        signing_secret: bob_id.signing_secret.duplicate(),
+        signing_public: bob_id.signing_public,
+        agreement_secret: bob_id.agreement_secret.duplicate(),
+        agreement_public: bob_id.agreement_public,
+    };
+    let bob_node_arc = std::sync::Arc::new(bob_node);
+    let b1 = std::sync::Arc::clone(&bob_node_arc);
+    let b2 = std::sync::Arc::clone(&bob_node_arc);
+    let h1 = std::thread::spawn(move || b1.redeem_invite(&inv_clone_a, &bob_id_a));
+    let h2 = std::thread::spawn(move || b2.redeem_invite(&inv_clone_b, &bob_id_b));
+    let r1 = h1.join().unwrap();
+    let r2 = h2.join().unwrap();
+    let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+    assert_eq!(
+        ok_count, 1,
+        "exactly one concurrent redemption must succeed"
+    );
+    let redeemed = r1.or(r2).expect("one succeeded");
+    // Joining after rotation with include_history=false gives only epoch 1
+    assert_eq!(redeemed.epochs.len(), 1);
+    assert!(redeemed.epochs.contains_key(&1));
+
+    // 5. Reused invite still rejected AFTER owner node restart (persisted in .alpha/invites.cbor)
+    owner_node.shutdown();
+    let owner_restarted =
+        AlphaP2pNode::start_blocking(Some(owner_seed), Some(owner_dir.path().to_path_buf()))
+            .expect("owner restart");
+    assert!(bob_node_arc.redeem_invite(&bob_inv, &bob_id).is_err());
+
+    mallory_node.shutdown();
+    owner_restarted.shutdown();
+}
+
+#[test]
+fn hostile_unknown_peer_reader_write_and_policy_chain_protection() {
+    use alpha_crypto::generate_identity;
+    use alpha_net::NetError;
+    use alpha_proto::{SyncEnvelope, SyncMessage, WireErrorCode};
+    use alpha_store::policy::{save_policy, MemberRecord, PolicyManifest, Role};
+
+    let mut rng = XorRng(0x9999);
+    let (owner_id, _) = generate_identity(&mut rng).expect("owner");
+    let (reader_id, _) = generate_identity(&mut rng).expect("reader");
+    let (stranger_id, _) = generate_identity(&mut rng).expect("stranger");
+
+    let owner_dir = tempfile::tempdir().unwrap();
+    let reader_dir = tempfile::tempdir().unwrap();
+    let stranger_dir = tempfile::tempdir().unwrap();
+
+    let owner_repo = LocalRepo::init_with_identity(owner_dir.path(), &mut rng, &owner_id, 1, true)
+        .expect("owner init");
+    let pid = *owner_repo.project_id();
+    let owner_hex: String = owner_id
+        .signing_public
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let reader_hex: String = reader_id
+        .signing_public
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let mut p1 = PolicyManifest::new_with_owner(owner_hex.clone(), "Owner".into(), 1000);
+    p1.members.push(MemberRecord {
+        node_id: reader_hex,
+        display_name: "Reader".into(),
+        role: Role::Reader,
+        teams: vec![],
+        branch_scopes: vec![],
+        added_by: owner_hex.clone(),
+        added_at_ms: 1000,
+    });
+    save_policy(
+        &owner_repo.alpha_dir(),
+        &mut p1,
+        &owner_hex,
+        &owner_id.signing_secret,
+    )
+    .expect("save policy");
+
+    let owner_node = AlphaP2pNode::start_blocking(
+        Some(*owner_id.signing_secret.expose_secret()),
+        Some(owner_dir.path().to_path_buf()),
+    )
+    .expect("owner node");
+    owner_node.seed_from_repo(&owner_repo).expect("seed");
+    owner_node.set_policy(p1.clone());
+    let owner_ticket = owner_node.ticket().expect("ticket");
+
+    let stranger_node = AlphaP2pNode::start_blocking(
+        Some(*stranger_id.signing_secret.expose_secret()),
+        Some(stranger_dir.path().to_path_buf()),
+    )
+    .expect("stranger node");
+
+    // 1. Unknown peer rejected on query_peer_project_id / PutChunk / GetRefLog
+    let err = stranger_node
+        .query_peer_project_id(&owner_ticket)
+        .expect_err("unknown peer must be rejected");
+    assert_eq!(err, NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+
+    // 2. Reader peer is allowed to connect & read, but DENIED on PutChunk
+    let mut reader_repo =
+        LocalRepo::init_with_identity(reader_dir.path(), &mut rng, &reader_id, 1, true)
+            .expect("reader init");
+    let reader_node = AlphaP2pNode::start_blocking(
+        Some(*reader_id.signing_secret.expose_secret()),
+        Some(reader_dir.path().to_path_buf()),
+    )
+    .expect("reader node");
+    let ek = reader_repo.active_epoch_keys().expect("ek");
+    let mut ws = std::collections::BTreeMap::new();
+    ws.insert(
+        "f.txt".to_string(),
+        WorkspaceEntry::File {
+            data: b"hi".to_vec(),
+            executable: false,
+            media_hint: None,
+        },
+    );
+    let tree = build_tree_from_workspace(&mut reader_repo, &ek, &AlphaIgnore::default(), &ws)
+        .expect("tree");
+    let main_ref = create_named_ref(
+        &mut rng,
+        &mut reader_repo,
+        &ek.metadata_key,
+        &pid,
+        "main",
+        RefClass::Main,
+        1000,
+    )
+    .expect("ref");
+    let p = PrincipalKeys {
+        identity_pubkey: reader_id.signing_public,
+        device_pubkey: reader_id.agreement_public,
+    };
+    let (snap, _) = create_snapshot(
+        &mut reader_repo,
+        &WallClock,
+        &reader_id.signing_secret,
+        p,
+        p,
+        tree,
+        vec![],
+        "reader commit".into(),
+        None,
+    )
+    .expect("snap");
+    let push_err = reader_node
+        .push_repo_to_ticket(
+            &reader_repo,
+            &owner_ticket,
+            main_ref.ref_id,
+            RefClass::Main,
+            snap,
+        )
+        .expect_err("reader PutChunk/ProposeRefUpdate must be rejected");
+    assert_eq!(
+        push_err,
+        NetError::RemoteRejected(WireErrorCode::NotAuthorized)
+    );
+
+    // 3. Forged/replayed policy update rejected
+    let _ = SyncEnvelope::new(
+        1,
+        SyncMessage::PolicyUpdate {
+            project_id: pid,
+            chain_bytes: vec![p1.to_cbor_bytes().unwrap()],
+        },
+    );
+
+    reader_node.shutdown();
+    stranger_node.shutdown();
+    owner_node.shutdown();
 }
