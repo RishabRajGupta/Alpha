@@ -13,6 +13,7 @@ interface Props {
   busy: boolean;
   onCommitSnapshot: (message: string) => Promise<void>;
   onRefresh: () => void;
+  onRefreshStatus?: () => void;
   onCopy: (text: string, label: string) => void;
   onWarn?: (title: string, detail?: string) => void;
 }
@@ -67,6 +68,7 @@ export function WorkspaceView({
   busy,
   onCommitSnapshot,
   onRefresh,
+  onRefreshStatus,
   onCopy,
   onWarn,
 }: Props) {
@@ -162,16 +164,20 @@ export function WorkspaceView({
   editorTextRef.current = editorText;
   editorSavedTextRef.current = editorSavedText;
 
-  const flushBackgroundSave = useCallback(async (path: string, content: string) => {
-    try {
-      await alphaApi.repoWriteFile(path, content);
-      if (editingPathRef.current === path && editorTextRef.current === content) {
-        setEditorSavedText(content);
+  const flushBackgroundSave = useCallback(
+    async (path: string, content: string) => {
+      try {
+        await alphaApi.repoWriteFile(path, content);
+        if (editingPathRef.current === path && editorTextRef.current === content) {
+          setEditorSavedText(content);
+        }
+        onRefreshStatus?.();
+      } catch {
+        // silent background retry on next edit/manual save
       }
-    } catch {
-      // silent background retry on next edit/manual save
-    }
-  }, []);
+    },
+    [onRefreshStatus]
+  );
 
   // Non-blocking debounced background autosave (1.5s after typing stops)
   useEffect(() => {
@@ -209,13 +215,17 @@ export function WorkspaceView({
   };
 
   const saveFile = async () => {
-    if (!editingPath || editorSaving || !editorDirty) return;
+    const path = editingPathRef.current;
+    const text = editorTextRef.current;
+    if (!path || editorSaving || text === editorSavedTextRef.current) return;
     setEditorSaving(true);
     setEditorError(null);
     try {
-      await alphaApi.repoWriteFile(editingPath, editorText);
-      setEditorSavedText(editorText);
-      onRefresh();
+      await alphaApi.repoWriteFile(path, text);
+      if (editingPathRef.current === path && editorTextRef.current === text) {
+        setEditorSavedText(text);
+      }
+      onRefreshStatus?.();
     } catch (err) {
       const msg =
         err && typeof err === "object" && "message" in err

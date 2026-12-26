@@ -8,41 +8,41 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha_authority::AuthorityGroup;
 use alpha_collab::{
-    issue_guest_grant, open_inbox_message, seal_inbox_message, ContributionPayload,
-    EncryptedInboxMessage, GuestGrantTracker,
+    ContributionPayload, EncryptedInboxMessage, GuestGrantTracker, issue_guest_grant,
+    open_inbox_message, seal_inbox_message,
 };
 use alpha_crypto::{
-    blake3_hash, ed25519_generate, ed25519_public_key, format_node_id, identity_from_seed,
-    identity_seed_from_mnemonic, identity_to_mnemonic, Argon2idParams, Clock, EpochSecret, Rng,
-    SecretKey, SUITE_ID_V1,
+    Argon2idParams, Clock, EpochSecret, Rng, SUITE_ID_V1, SecretKey, blake3_hash, ed25519_generate,
+    ed25519_public_key, format_node_id, identity_from_seed, identity_seed_from_mnemonic,
+    identity_to_mnemonic,
 };
 use alpha_format::{
-    encode_canonical, Approval, CheckResult, CheckStatus, GuestGrant, NodeCert, ObjectId,
-    PrincipalKeys, Rank, RefClass, RefLogEntry, RefUpdate, SignedObject,
+    Approval, CheckResult, CheckStatus, GuestGrant, NodeCert, ObjectId, PrincipalKeys, Rank,
+    RefClass, RefLogEntry, RefUpdate, SignedObject, encode_canonical,
 };
-use alpha_gov::{evaluate_cr_quorum, AuditChain, BranchPolicy};
+use alpha_gov::{AuditChain, BranchPolicy, evaluate_cr_quorum};
 use alpha_net::p2p::{
-    decode_peer_target, encode_node_id, prepare_snapshot_manifest, sanitize_replica_input,
-    sync_auto_pull, AlphaP2pNode, AutoPullOutcome,
+    AlphaP2pNode, AutoPullOutcome, decode_peer_target, encode_node_id, prepare_snapshot_manifest,
+    sanitize_replica_input, sync_auto_pull,
 };
 use alpha_net::{
-    http_fetch_health, http_fetch_share, http_register_share, parse_remote_health,
-    pull_from_network, push_snapshot_to_network, reconcile_heads, HttpSyncTransport,
-    InProcessSyncTransport, ReconcileOutcome,
+    HttpSyncTransport, InProcessSyncTransport, ReconcileOutcome, http_fetch_health,
+    http_fetch_share, http_register_share, parse_remote_health, pull_from_network,
+    push_snapshot_to_network, reconcile_heads,
 };
-use alpha_node::{InMemoryNodeStorage, StorageNode, NODE_CLASS_STORAGE};
+use alpha_node::{InMemoryNodeStorage, NODE_CLASS_STORAGE, StorageNode};
 use alpha_refs::{
-    create_named_ref, open_ref_meta, resolve_ref_by_name, seal_ref_meta, KeyStore, RefId,
-    RefLogStateMachine, RefMeta, RefStore,
+    KeyStore, RefId, RefLogStateMachine, RefMeta, RefStore, create_named_ref, open_ref_meta,
+    resolve_ref_by_name, seal_ref_meta,
 };
 use alpha_store::{
-    DurabilityState, KeychainIdentityStore, LocalRepo, PersistedReplica, ProjectIndexEntry,
-    ProjectIndexStore, UnlockedKeyStore, KEYSTORE_SALT_LEN, REPO_DIR_NAME,
+    DurabilityState, KEYSTORE_SALT_LEN, KeychainIdentityStore, LocalRepo, PersistedReplica,
+    ProjectIndexEntry, ProjectIndexStore, REPO_DIR_NAME, UnlockedKeyStore,
 };
 use alpha_vcs::{
-    build_tree_from_workspace, checkout_snapshot, create_snapshot, load_verified_snapshot,
-    merge_trees_three_way, traverse_snapshot_ancestors, AlphaIgnore, CheckedOutEntry, ObjectStore,
-    WorkspaceEntry,
+    AlphaIgnore, CheckedOutEntry, ObjectStore, WorkspaceEntry, build_tree_from_workspace,
+    checkout_snapshot, create_snapshot, load_verified_snapshot, merge_trees_three_way,
+    traverse_snapshot_ancestors,
 };
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -393,26 +393,26 @@ fn global_alpha_dir(vault: &SessionVault) -> PathBuf {
 fn read_global_identity_key(vault: &SessionVault, repo_path: Option<&Path>) -> Option<[u8; 32]> {
     let dir = global_alpha_dir(vault);
     let primary = dir.join("identity.key");
-    if let Ok(bytes) = fs::read(&primary) {
-        if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
-            return Some(arr);
-        }
+    if let Ok(bytes) = fs::read(&primary)
+        && let Ok(arr) = <[u8; 32]>::try_from(bytes)
+    {
+        return Some(arr);
     }
     // Seamless migration fallback from ~/.alpha/node_key.bin or <repo>/.alpha/node_key.bin
     let legacy_global = dir.join("node_key.bin");
-    if let Ok(bytes) = fs::read(&legacy_global) {
-        if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
-            let _ = save_global_identity_key(&dir, &arr);
-            return Some(arr);
-        }
+    if let Ok(bytes) = fs::read(&legacy_global)
+        && let Ok(arr) = <[u8; 32]>::try_from(bytes)
+    {
+        let _ = save_global_identity_key(&dir, &arr);
+        return Some(arr);
     }
     if let Some(rp) = repo_path {
         let legacy_repo = rp.join(REPO_DIR_NAME).join("node_key.bin");
-        if let Ok(bytes) = fs::read(&legacy_repo) {
-            if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
-                let _ = save_global_identity_key(&dir, &arr);
-                return Some(arr);
-            }
+        if let Ok(bytes) = fs::read(&legacy_repo)
+            && let Ok(arr) = <[u8; 32]>::try_from(bytes)
+        {
+            let _ = save_global_identity_key(&dir, &arr);
+            return Some(arr);
         }
     }
     None
@@ -422,8 +422,7 @@ fn save_global_identity_key(alpha_dir: &Path, sk: &[u8; 32]) -> Result<(), ApiEr
     fs::create_dir_all(alpha_dir)
         .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
     let path = alpha_dir.join("identity.key");
-    fs::write(&path, sk)
-        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    fs::write(&path, sk).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -471,10 +470,10 @@ pub fn create_or_import_identity_inner(
     save_global_identity_key(&dir, &sk_bytes)?;
     let sk = SecretKey::from_bytes(sk_bytes);
     let pk = ed25519_public_key(&sk);
-    if let Some(ref mut s) = vault.session {
-        if s.p2p_node.is_none() {
-            s.p2p_node = AlphaP2pNode::start_blocking(Some(sk_bytes), Some(s.repo_path.clone())).ok();
-        }
+    if let Some(ref mut s) = vault.session
+        && s.p2p_node.is_none()
+    {
+        s.p2p_node = AlphaP2pNode::start_blocking(Some(sk_bytes), Some(s.repo_path.clone())).ok();
     }
     Ok(IdentityCreatedDto {
         node_id: encode_node_id(&pk),
@@ -502,8 +501,10 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(s: &str) -> Result<Vec<u8>, ApiError> {
     let trimmed = s.trim();
-    if trimmed.len() % 2 != 0 {
-        return Err(ApiError::from_msg("ALPHA-E-FORMAT-001: odd-length hex string"));
+    if !trimmed.len().is_multiple_of(2) {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-FORMAT-001: odd-length hex string",
+        ));
     }
     let mut out = Vec::with_capacity(trimmed.len() / 2);
     for i in (0..trimmed.len()).step_by(2) {
@@ -543,11 +544,17 @@ fn durability_dto(repo: &LocalRepo) -> DurabilityDto {
     };
     let label = match state {
         DurabilityState::Healthy => {
-            format!("Replicated · {}/{} Domains", d.eligible_durable_replicas, d.r_min)
+            format!(
+                "Replicated · {}/{} Domains",
+                d.eligible_durable_replicas, d.r_min
+            )
         }
         DurabilityState::SingleCopyAmber => "Single Copy · Risk Accepted".to_string(),
         _ => {
-            format!("At Risk · {}/{} Replicas", d.eligible_durable_replicas, d.r_min)
+            format!(
+                "At Risk · {}/{} Replicas",
+                d.eligible_durable_replicas, d.r_min
+            )
         }
     };
     DurabilityDto {
@@ -585,8 +592,11 @@ fn read_head(repo: &LocalRepo) -> Result<HeadTarget, ApiError> {
 }
 
 fn write_head_ref(repo: &LocalRepo, ref_id: &RefId) -> Result<(), ApiError> {
-    fs::write(repo.alpha_dir().join("HEAD"), format!("ref:{}\n", hex_encode(ref_id)))
-        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
+    fs::write(
+        repo.alpha_dir().join("HEAD"),
+        format!("ref:{}\n", hex_encode(ref_id)),
+    )
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
 }
 
 fn scan_worktree(root: &Path) -> Result<BTreeMap<String, WorkspaceEntry>, ApiError> {
@@ -654,11 +664,12 @@ fn materialize_snapshot(
     if prev_snap == Some(next_snap) {
         return Ok(());
     }
-    let next_entries = checkout_snapshot(repo, &next_snap)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let next_entries =
+        checkout_snapshot(repo, &next_snap).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let prev_entries = match prev_snap {
-        Some(prev) => checkout_snapshot(repo, &prev)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?,
+        Some(prev) => {
+            checkout_snapshot(repo, &prev).map_err(|e| ApiError::from_msg(e.to_string()))?
+        }
         None => BTreeMap::new(),
     };
 
@@ -728,7 +739,9 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
                     .repo
                     .get_ref_meta_ciphertext(&ref_id)
                     .ok()
-                    .and_then(|ct| open_ref_meta(&ek.metadata_key, s.repo.project_id(), &ref_id, &ct).ok())
+                    .and_then(|ct| {
+                        open_ref_meta(&ek.metadata_key, s.repo.project_id(), &ref_id, &ct).ok()
+                    })
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| "main".to_string());
                 (name, Some(oid))
@@ -761,9 +774,14 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
         .ok()
         .and_then(|id| {
             let nid = hex_encode(&id.signing_public);
-            alpha_store::load_or_init_policy(&s.repo.alpha_dir(), &nid, &id.signing_secret, unix_now_ms())
-                .ok()
-                .and_then(|p| p.role_of(&nid).map(|r| r.as_str().to_string()))
+            alpha_store::load_or_init_policy(
+                &s.repo.alpha_dir(),
+                &nid,
+                &id.signing_secret,
+                unix_now_ms(),
+            )
+            .ok()
+            .and_then(|p| p.role_of(&nid).map(|r| r.as_str().to_string()))
         })
         .unwrap_or_else(|| "Owner".to_string());
 
@@ -810,13 +828,13 @@ fn compute_workspace_changes(
                         status: "A".to_string(),
                     }),
                     Some(CheckedOutEntry::File { data, .. }) => {
-                        if let WorkspaceEntry::File { data: cur, .. } = entry {
-                            if cur != data.expose_plaintext() {
-                                changes.push(FileChangeDto {
-                                    path: path.clone(),
-                                    status: "M".to_string(),
-                                });
-                            }
+                        if let WorkspaceEntry::File { data: cur, .. } = entry
+                            && cur != data.expose_plaintext()
+                        {
+                            changes.push(FileChangeDto {
+                                path: path.clone(),
+                                status: "M".to_string(),
+                            });
                         }
                     }
                     Some(CheckedOutEntry::Symlink { .. }) => {}
@@ -890,12 +908,7 @@ pub fn repo_init_inner(
     repo_init_with_project_id_inner(vault, path, passphrase, r_min, accept_single_copy, None)
 }
 
-fn seed_p2p_node(
-    node: &AlphaP2pNode,
-    repo: &LocalRepo,
-    passphrase: &[u8],
-    params: Argon2idParams,
-) {
+fn seed_p2p_node(node: &AlphaP2pNode, repo: &LocalRepo, passphrase: &[u8], params: Argon2idParams) {
     let _ = node.seed_from_repo(repo);
     let salt_opt = fs::read(repo.alpha_dir().join("keystore.bin"))
         .ok()
@@ -970,7 +983,13 @@ pub fn repo_init_with_project_id_and_epoch_inner(
         None if passphrase.is_empty() => {
             if let Some(sk_bytes) = read_global_identity_key(vault, None) {
                 let recipient = alpha_crypto::identity_from_seed(&sk_bytes);
-                LocalRepo::init_with_identity(&root, &mut rng, &recipient, r_min, accept_single_copy)
+                LocalRepo::init_with_identity(
+                    &root,
+                    &mut rng,
+                    &recipient,
+                    r_min,
+                    accept_single_copy,
+                )
             } else {
                 LocalRepo::init(&root, &mut rng, &pw, params, r_min, accept_single_copy)
             }
@@ -1111,7 +1130,10 @@ fn current_head_oid(repo: &LocalRepo) -> Option<ObjectId> {
 }
 
 fn absorb_pending_incoming(s: &mut UnlockedSession) -> Result<usize, ApiError> {
-    let has_pending = s.p2p_node.as_ref().is_some_and(|n| n.has_pending_incoming());
+    let has_pending = s
+        .p2p_node
+        .as_ref()
+        .is_some_and(|n| n.has_pending_incoming());
     if !has_pending {
         return Ok(0);
     }
@@ -1157,7 +1179,9 @@ pub fn repo_snapshot_inner(
     let branch_ref_id = match head {
         HeadTarget::Ref(id) => id,
         HeadTarget::Detached(_) => {
-            return Err(ApiError::from_msg("ALPHA-E-REFS-003: detached HEAD cannot snapshot"));
+            return Err(ApiError::from_msg(
+                "ALPHA-E-REFS-003: detached HEAD cannot snapshot",
+            ));
         }
     };
     let ct = s
@@ -1186,8 +1210,9 @@ pub fn repo_snapshot_inner(
     )
     .map_err(|e| ApiError::from_msg(e.to_string()))?;
 
-    let (manifest_chunk_ids, manifest_ptr_ct) = prepare_snapshot_manifest(&mut s.repo, &ek, snap_id)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let (manifest_chunk_ids, manifest_ptr_ct) =
+        prepare_snapshot_manifest(&mut s.repo, &ek, snap_id)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
 
     let next_seq = sm.last_seq() + 1;
     let entry = RefLogEntry {
@@ -1213,8 +1238,7 @@ pub fn repo_snapshot_inner(
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     sm.apply_signed_entry(&signed, now_ms)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let raw = encode_canonical(&signed.to_cbor())
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let raw = encode_canonical(&signed.to_cbor()).map_err(|e| ApiError::from_msg(e.to_string()))?;
     s.repo
         .append_reflog_bytes(next_seq, &raw)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -1243,7 +1267,10 @@ pub fn repo_snapshot_inner(
     })
 }
 
-pub fn repo_log_inner(vault: &mut SessionVault, limit: usize) -> Result<Vec<SnapshotDto>, ApiError> {
+pub fn repo_log_inner(
+    vault: &mut SessionVault,
+    limit: usize,
+) -> Result<Vec<SnapshotDto>, ApiError> {
     let s = require_session(vault)?;
     absorb_pending_incoming(s)?;
     let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
@@ -1259,8 +1286,8 @@ pub fn repo_log_inner(vault: &mut SessionVault, limit: usize) -> Result<Vec<Snap
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let mut out = Vec::new();
     for oid in ids.into_iter().take(limit.max(1)) {
-        let snap = load_verified_snapshot(&s.repo, &oid)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let snap =
+            load_verified_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
         let full = hex_encode(oid.as_bytes());
         out.push(SnapshotDto {
             short_id: full[..12].to_string(),
@@ -1405,8 +1432,7 @@ pub fn repo_branch_create_inner(
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     sm.apply_signed_entry(&signed, now_ms)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let raw = encode_canonical(&signed.to_cbor())
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let raw = encode_canonical(&signed.to_cbor()).map_err(|e| ApiError::from_msg(e.to_string()))?;
     s.repo
         .append_reflog_bytes(next_seq, &raw)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -1440,10 +1466,10 @@ pub fn repo_checkout_inner(
     let meta = resolve_ref_by_name(&s.repo, &ek.metadata_key, s.repo.project_id(), target)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     write_head_ref(&s.repo, &meta.ref_id)?;
-    if let Some(next_oid) = sm.head(&meta.ref_id).map(|(_, oid)| oid) {
-        if Some(next_oid) != cur_head {
-            materialize_snapshot(&s.repo, &s.repo_path, cur_head, next_oid)?;
-        }
+    if let Some(next_oid) = sm.head(&meta.ref_id).map(|(_, oid)| oid)
+        && Some(next_oid) != cur_head
+    {
+        materialize_snapshot(&s.repo, &s.repo_path, cur_head, next_oid)?;
     }
     build_status_dto(s)
 }
@@ -1472,7 +1498,9 @@ pub fn repo_merge_inner(
     let ours_ref = match read_head(&s.repo)? {
         HeadTarget::Ref(id) => id,
         HeadTarget::Detached(_) => {
-            return Err(ApiError::from_msg("ALPHA-E-REFS-003: cannot merge onto detached HEAD"));
+            return Err(ApiError::from_msg(
+                "ALPHA-E-REFS-003: cannot merge onto detached HEAD",
+            ));
         }
     };
     let ours_ct = s
@@ -1485,9 +1513,13 @@ pub fn repo_merge_inner(
         .head(&ours_ref)
         .map(|(_, oid)| oid)
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-REPO-001: current branch has no snapshots"))?;
-    let theirs_meta =
-        resolve_ref_by_name(&s.repo, &ek.metadata_key, s.repo.project_id(), source_branch)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let theirs_meta = resolve_ref_by_name(
+        &s.repo,
+        &ek.metadata_key,
+        s.repo.project_id(),
+        source_branch,
+    )
+    .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let theirs_snap = sm
         .head(&theirs_meta.ref_id)
         .map(|(_, oid)| oid)
@@ -1567,8 +1599,7 @@ pub fn repo_merge_inner(
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     sm.apply_signed_entry(&signed, now_ms)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let raw = encode_canonical(&signed.to_cbor())
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let raw = encode_canonical(&signed.to_cbor()).map_err(|e| ApiError::from_msg(e.to_string()))?;
     s.repo
         .append_reflog_bytes(next_seq, &raw)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -1592,7 +1623,11 @@ pub fn storage_list_inner(vault: &mut SessionVault) -> Result<Vec<StorageNodeDto
                 node_id: full[..16].to_string(),
                 node_id_short: n.label.clone(),
                 failure_domain: n.failure_domain.clone(),
-                status: if n.url.is_some() { "Remote".to_string() } else { "Online".to_string() },
+                status: if n.url.is_some() {
+                    "Remote".to_string()
+                } else {
+                    "Online".to_string()
+                },
                 url: n.url.clone(),
             }
         })
@@ -1610,22 +1645,22 @@ pub fn storage_add_inner(
         None => None,
     };
     let mut peer_pk: Option<[u8; 32]> = None;
-    if let Some(ref u) = clean_url {
-        if u.starts_with("alpha-id:") || u.starts_with("alpha-iroh-v1:") {
-            let own_sk = read_global_identity_key(vault, None).ok_or_else(|| {
-                ApiError::from_msg(
-                    "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
-                )
-            })?;
-            let own_pk = ed25519_public_key(&SecretKey::from_bytes(own_sk));
-            let decoded = decode_peer_target(u).map_err(|e| ApiError::from_msg(e.to_string()))?;
-            if decoded.node_id == own_pk {
-                return Err(ApiError::from_msg(
-                    "ALPHA-E-NET-003: cannot add your own node identity as a storage replica",
-                ));
-            }
-            peer_pk = Some(decoded.node_id);
+    if let Some(ref u) = clean_url
+        && (u.starts_with("alpha-id:") || u.starts_with("alpha-iroh-v1:"))
+    {
+        let own_sk = read_global_identity_key(vault, None).ok_or_else(|| {
+            ApiError::from_msg(
+                "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
+            )
+        })?;
+        let own_pk = ed25519_public_key(&SecretKey::from_bytes(own_sk));
+        let decoded = decode_peer_target(u).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        if decoded.node_id == own_pk {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-NET-003: cannot add your own node identity as a storage replica",
+            ));
         }
+        peer_pk = Some(decoded.node_id);
     }
     let trimmed_id = node_id.trim();
     let trimmed_domain = failure_domain.trim();
@@ -1635,12 +1670,12 @@ pub fn storage_add_inner(
         ));
     }
     let s = require_session(vault)?;
-    if let (Some(pk), Some(node)) = (peer_pk, s.p2p_node.as_ref()) {
-        if node.node_id() == pk {
-            return Err(ApiError::from_msg(
-                "ALPHA-E-NET-003: cannot add your own node identity as a storage replica",
-            ));
-        }
+    if let (Some(pk), Some(node)) = (peer_pk, s.p2p_node.as_ref())
+        && node.node_id() == pk
+    {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-NET-003: cannot add your own node identity as a storage replica",
+        ));
     }
     let secret = blake3_hash(format!("{trimmed_id}::{trimmed_domain}").as_bytes());
     let sk = SecretKey::from_bytes(secret);
@@ -1739,7 +1774,9 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
     let branch_ref_id = match read_head(&s.repo)? {
         HeadTarget::Ref(id) => id,
         HeadTarget::Detached(_) => {
-            return Err(ApiError::from_msg("ALPHA-E-REFS-003: cannot push detached HEAD"));
+            return Err(ApiError::from_msg(
+                "ALPHA-E-REFS-003: cannot push detached HEAD",
+            ));
         }
     };
     let ct = s
@@ -1785,7 +1822,10 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
             summary: if up_to_date {
                 format!("Already up to date (seq={}, P2P iroh)", report.seq)
             } else {
-                format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks)
+                format!(
+                    "Pushed seq={} ({} chunks, P2P iroh)",
+                    report.seq, report.uploaded_chunks
+                )
             },
         });
     }
@@ -1852,7 +1892,10 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
             applied_entries: 1,
             uploaded_chunks: report.uploaded_chunks,
             durability: dur,
-            summary: format!("Pushed seq={} ({} chunks, remote HTTP)", report.seq, report.uploaded_chunks),
+            summary: format!(
+                "Pushed seq={} ({} chunks, remote HTTP)",
+                report.seq, report.uploaded_chunks
+            ),
         });
     }
 
@@ -1920,7 +1963,10 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         applied_entries: 1,
         uploaded_chunks: report.uploaded_chunks,
         durability: dur,
-        summary: format!("Pushed seq={} ({} chunks)", report.seq, report.uploaded_chunks),
+        summary: format!(
+            "Pushed seq={} ({} chunks)",
+            report.seq, report.uploaded_chunks
+        ),
     })
 }
 
@@ -1968,7 +2014,10 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
             applied_entries: total_applied,
             uploaded_chunks: 0,
             durability: dur,
-            summary: format!("Pulled {} entries (P2P iroh, seq={})", total_applied, report.last_seq),
+            summary: format!(
+                "Pulled {} entries (P2P iroh, seq={})",
+                total_applied, report.last_seq
+            ),
         });
     }
     let http_urls: Vec<String> = remote_urls
@@ -2013,7 +2062,10 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
             applied_entries: report.applied_entries,
             uploaded_chunks: 0,
             durability: dur,
-            summary: format!("Pulled {} entries (remote HTTP, seq={})", report.applied_entries, report.last_seq),
+            summary: format!(
+                "Pulled {} entries (remote HTTP, seq={})",
+                report.applied_entries, report.last_seq
+            ),
         });
     }
 
@@ -2048,7 +2100,10 @@ pub fn sync_pull_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         applied_entries: report.applied_entries,
         uploaded_chunks: 0,
         durability: dur,
-        summary: format!("Pulled {} entries (seq={})", report.applied_entries, report.last_seq),
+        summary: format!(
+            "Pulled {} entries (seq={})",
+            report.applied_entries, report.last_seq
+        ),
     })
 }
 
@@ -2057,15 +2112,17 @@ pub fn sync_reconcile_inner(vault: &mut SessionVault) -> Result<SyncResultDto, A
     let branch_ref = match read_head(&s.repo)? {
         HeadTarget::Ref(id) => id,
         HeadTarget::Detached(_) => {
-            return Err(ApiError::from_msg("ALPHA-E-REFS-003: cannot reconcile detached HEAD"));
+            return Err(ApiError::from_msg(
+                "ALPHA-E-REFS-003: cannot reconcile detached HEAD",
+            ));
         }
     };
     let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let local_snap = sm.head(&branch_ref).map(|(_, oid)| oid);
     if let Some(ls) = local_snap {
-        let outcome = reconcile_heads(&mut s.repo, ls, ls)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let outcome =
+            reconcile_heads(&mut s.repo, ls, ls).map_err(|e| ApiError::from_msg(e.to_string()))?;
         let desc = match outcome {
             ReconcileOutcome::UpToDate => "Up to date",
             ReconcileOutcome::FastForward(_) => "Fast-forwarded",
@@ -2204,8 +2261,8 @@ pub fn grant_issue_inner(
         max_downloads,
     )
     .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let bytes = encode_canonical(&grant.to_cbor())
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let bytes =
+        encode_canonical(&grant.to_cbor()).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let effective_relay = relay_url
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty())
@@ -2306,7 +2363,9 @@ pub fn cr_create_inner(
 ) -> Result<CrDto, ApiError> {
     let s = require_session(vault)?;
     if title.trim().is_empty() {
-        return Err(ApiError::from_msg("ALPHA-E-GOV-002: CR title cannot be empty"));
+        return Err(ApiError::from_msg(
+            "ALPHA-E-GOV-002: CR title cannot be empty",
+        ));
     }
     let cr = CrEntry {
         id: format!("cr-{}", s.crs.len() + 1),
@@ -2405,8 +2464,12 @@ pub fn cr_merge_check_inner(
         for rule in &pm.branch_rules {
             if alpha_store::glob_match(&rule.pattern, &cr.branch) {
                 required_approvals = required_approvals.max(rule.min_approvals);
-                if rule.required_approver_roles.contains(&alpha_store::Role::Owner)
-                    && !rule.required_approver_roles.contains(&alpha_store::Role::Lead)
+                if rule
+                    .required_approver_roles
+                    .contains(&alpha_store::Role::Owner)
+                    && !rule
+                        .required_approver_roles
+                        .contains(&alpha_store::Role::Lead)
                 {
                     min_rank = Rank::Founder;
                 }
@@ -2601,113 +2664,115 @@ async fn repo_snapshot(app: tauri::AppHandle, message: String) -> Result<Snapsho
         };
 
         // 2. Lock-free heavy I/O, chunking, AEAD encryption, and DAG sealing.
-        let res = (|| -> Result<(SnapshotDto, ObjectId, alpha_crypto::IdentityKeys, u64), ApiError> {
-            let mut rng = OsRng;
-            let mut repo = if let Some(sk_bytes) = identity_seed_opt {
-                let id = alpha_crypto::identity_from_seed(&sk_bytes);
-                LocalRepo::open_with_identity(&repo_path, &mut rng, &id)
-            } else {
-                LocalRepo::open(&repo_path, &mut rng, &passphrase)
-            }
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-
-            let now_ms = OsClock.now_ms();
-            let ek = repo
-                .active_epoch_keys()
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let id_keys = repo
-                .keystore()
-                .get_identity_keys()
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let principal = PrincipalKeys {
-                identity_pubkey: id_keys.signing_public,
-                device_pubkey: id_keys.agreement_public,
-            };
-            let head = read_head(&repo)?;
-            let branch_ref_id = match head {
-                HeadTarget::Ref(id) => id,
-                HeadTarget::Detached(_) => {
-                    return Err(ApiError::from_msg(
-                        "ALPHA-E-REFS-003: detached HEAD cannot snapshot",
-                    ));
+        let res =
+            (|| -> Result<(SnapshotDto, ObjectId, alpha_crypto::IdentityKeys, u64), ApiError> {
+                let mut rng = OsRng;
+                let mut repo = if let Some(sk_bytes) = identity_seed_opt {
+                    let id = alpha_crypto::identity_from_seed(&sk_bytes);
+                    LocalRepo::open_with_identity(&repo_path, &mut rng, &id)
+                } else {
+                    LocalRepo::open(&repo_path, &mut rng, &passphrase)
                 }
-            };
-            let ct = repo
-                .get_ref_meta_ciphertext(&branch_ref_id)
                 .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let meta = open_ref_meta(&ek.metadata_key, repo.project_id(), &branch_ref_id, &ct)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let mut sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let parent_opt = sm.head(&branch_ref_id).map(|(_, oid)| oid);
-            let parents = parent_opt.into_iter().collect::<Vec<_>>();
-            let ws = scan_worktree(&repo_path)?;
-            emit_commit_progress("committing", 45);
-            let tree_id = build_tree_from_workspace(&mut repo, &ek, &AlphaIgnore::default(), &ws)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            emit_commit_progress("committing", 75);
-            let (snap_id, _) = create_snapshot(
-                &mut repo,
-                &FixedClock(now_ms),
-                &id_keys.signing_secret,
-                principal,
-                principal,
-                tree_id,
-                parents.clone(),
-                message.clone(),
-                None,
-            )
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let (manifest_chunk_ids, manifest_ptr_ct) =
-                prepare_snapshot_manifest(&mut repo, &ek, snap_id)
+
+                let now_ms = OsClock.now_ms();
+                let ek = repo
+                    .active_epoch_keys()
                     .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let id_keys = repo
+                    .keystore()
+                    .get_identity_keys()
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let principal = PrincipalKeys {
+                    identity_pubkey: id_keys.signing_public,
+                    device_pubkey: id_keys.agreement_public,
+                };
+                let head = read_head(&repo)?;
+                let branch_ref_id = match head {
+                    HeadTarget::Ref(id) => id,
+                    HeadTarget::Detached(_) => {
+                        return Err(ApiError::from_msg(
+                            "ALPHA-E-REFS-003: detached HEAD cannot snapshot",
+                        ));
+                    }
+                };
+                let ct = repo
+                    .get_ref_meta_ciphertext(&branch_ref_id)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let meta = open_ref_meta(&ek.metadata_key, repo.project_id(), &branch_ref_id, &ct)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let mut sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let parent_opt = sm.head(&branch_ref_id).map(|(_, oid)| oid);
+                let parents = parent_opt.into_iter().collect::<Vec<_>>();
+                let ws = scan_worktree(&repo_path)?;
+                emit_commit_progress("committing", 45);
+                let tree_id =
+                    build_tree_from_workspace(&mut repo, &ek, &AlphaIgnore::default(), &ws)
+                        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                emit_commit_progress("committing", 75);
+                let (snap_id, _) = create_snapshot(
+                    &mut repo,
+                    &FixedClock(now_ms),
+                    &id_keys.signing_secret,
+                    principal,
+                    principal,
+                    tree_id,
+                    parents.clone(),
+                    message.clone(),
+                    None,
+                )
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let (manifest_chunk_ids, manifest_ptr_ct) =
+                    prepare_snapshot_manifest(&mut repo, &ek, snap_id)
+                        .map_err(|e| ApiError::from_msg(e.to_string()))?;
 
-            let next_seq = sm.last_seq() + 1;
-            let entry = RefLogEntry {
-                project_id: *repo.project_id(),
-                seq: next_seq,
-                prev_hash: *sm.last_body_hash(),
-                updates: vec![RefUpdate {
-                    ref_id: branch_ref_id,
-                    ref_class: meta.ref_class,
-                    old_target: parent_opt,
-                    new_target: Some(snap_id),
-                }],
-                policy_version: 1,
-                approvals: Vec::new(),
-                timestamp: now_ms,
-                manifest_chunk_ids,
-                manifest_ptr_ct,
-                replica_receipts_digest: [0u8; 32],
-                epoch: 0,
-                ancestry_attestation: None,
-            };
-            let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            sm.apply_signed_entry(&signed, now_ms)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let raw = encode_canonical(&signed.to_cbor())
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            repo.append_reflog_bytes(next_seq, &raw)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            repo.pin_root(snap_id)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            emit_commit_progress("committing", 95);
+                let next_seq = sm.last_seq() + 1;
+                let entry = RefLogEntry {
+                    project_id: *repo.project_id(),
+                    seq: next_seq,
+                    prev_hash: *sm.last_body_hash(),
+                    updates: vec![RefUpdate {
+                        ref_id: branch_ref_id,
+                        ref_class: meta.ref_class,
+                        old_target: parent_opt,
+                        new_target: Some(snap_id),
+                    }],
+                    policy_version: 1,
+                    approvals: Vec::new(),
+                    timestamp: now_ms,
+                    manifest_chunk_ids,
+                    manifest_ptr_ct,
+                    replica_receipts_digest: [0u8; 32],
+                    epoch: 0,
+                    ancestry_attestation: None,
+                };
+                let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                sm.apply_signed_entry(&signed, now_ms)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let raw = encode_canonical(&signed.to_cbor())
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                repo.append_reflog_bytes(next_seq, &raw)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                repo.pin_root(snap_id)
+                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                emit_commit_progress("committing", 95);
 
-            let full_id = hex_encode(snap_id.as_bytes());
-            let dto = SnapshotDto {
-                short_id: full_id[..12].to_string(),
-                id: full_id,
-                message,
-                timestamp_ms: now_ms,
-                parents: parents
-                    .iter()
-                    .map(|p| hex_encode(p.as_bytes())[..12].to_string())
-                    .collect(),
-                author_short: hex_encode(&id_keys.signing_public)[..12].to_string(),
-            };
-            Ok((dto, snap_id, id_keys, now_ms))
-        })();
+                let full_id = hex_encode(snap_id.as_bytes());
+                let dto = SnapshotDto {
+                    short_id: full_id[..12].to_string(),
+                    id: full_id,
+                    message,
+                    timestamp_ms: now_ms,
+                    parents: parents
+                        .iter()
+                        .map(|p| hex_encode(p.as_bytes())[..12].to_string())
+                        .collect(),
+                    author_short: hex_encode(&id_keys.signing_public)[..12].to_string(),
+                };
+                Ok((dto, snap_id, id_keys, now_ms))
+            })();
 
         let (dto, snap_id, id_keys, now_ms) = match res {
             Ok(v) => v,
@@ -2720,15 +2785,18 @@ async fn repo_snapshot(app: tauri::AppHandle, message: String) -> Result<Snapsho
         // 3. Brief re-lock: sync P2P seed & audit chain.
         {
             let state = app_for_task.state::<Mutex<SessionVault>>();
-            if let Ok(mut vault) = state.lock() {
-                if let Some(ref mut s) = vault.session {
-                    if let Some(ref node) = s.p2p_node {
-                        let _ = node.seed_from_repo(&s.repo);
-                    }
-                    let _ = s
-                        .audit_chain
-                        .append(&id_keys.signing_secret, "snapshot.commit", snap_id, now_ms);
+            if let Ok(mut vault) = state.lock()
+                && let Some(ref mut s) = vault.session
+            {
+                if let Some(ref node) = s.p2p_node {
+                    let _ = node.seed_from_repo(&s.repo);
                 }
+                let _ = s.audit_chain.append(
+                    &id_keys.signing_secret,
+                    "snapshot.commit",
+                    snap_id,
+                    now_ms,
+                );
             }
         }
 
@@ -2844,9 +2912,7 @@ fn storage_add(
 }
 
 #[tauri::command]
-fn storage_verify(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<DurabilityDto, ApiError> {
+fn storage_verify(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<DurabilityDto, ApiError> {
     let mut vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
@@ -2867,7 +2933,8 @@ async fn sync_push(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError> {
             error: None,
         },
     );
-    let res = tauri::async_runtime::spawn_blocking(move || {
+
+    tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
             .lock()
@@ -2897,8 +2964,7 @@ async fn sync_push(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError> {
         r
     })
     .await
-    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
-    res
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -2915,7 +2981,8 @@ async fn sync_pull(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError> {
             error: None,
         },
     );
-    let res = tauri::async_runtime::spawn_blocking(move || {
+
+    tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
             .lock()
@@ -2945,8 +3012,7 @@ async fn sync_pull(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError> {
         r
     })
     .await
-    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
-    res
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -2981,7 +3047,13 @@ fn inbox_seal(
     let mut vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    inbox_seal_inner(&mut vault, &recipient_pubkey_hex, &branch, &message, &payload)
+    inbox_seal_inner(
+        &mut vault,
+        &recipient_pubkey_hex,
+        &branch,
+        &message,
+        &payload,
+    )
 }
 
 #[tauri::command]
@@ -3006,7 +3078,13 @@ fn grant_issue(
     let mut vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    grant_issue_inner(&mut vault, &subject, ttl_secs, max_downloads, relay_url.as_deref())
+    grant_issue_inner(
+        &mut vault,
+        &subject,
+        ttl_secs,
+        max_downloads,
+        relay_url.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -3085,7 +3163,9 @@ pub fn get_p2p_ticket_inner(vault: &mut SessionVault) -> Result<P2pTicketDto, Ap
         .as_ref()
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
     seed_p2p_node(node, &s.repo, &s.passphrase, params);
-    let ticket = node.ticket().map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let ticket = node
+        .ticket()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
     Ok(P2pTicketDto {
         node_id: node.alpha_id(),
         ticket,
@@ -3096,7 +3176,8 @@ pub fn push_to_p2p_peer_inner(
     vault: &mut SessionVault,
     ticket: &str,
 ) -> Result<SyncResultDto, ApiError> {
-    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let clean_ticket =
+        sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let s = require_session(vault)?;
     let ek = s
         .repo
@@ -3105,7 +3186,9 @@ pub fn push_to_p2p_peer_inner(
     let branch_ref_id = match read_head(&s.repo)? {
         HeadTarget::Ref(id) => id,
         HeadTarget::Detached(_) => {
-            return Err(ApiError::from_msg("ALPHA-E-REFS-003: cannot push detached HEAD"));
+            return Err(ApiError::from_msg(
+                "ALPHA-E-REFS-003: cannot push detached HEAD",
+            ));
         }
     };
     let ct = s
@@ -3125,7 +3208,13 @@ pub fn push_to_p2p_peer_inner(
         .as_ref()
         .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
     let report = node
-        .push_repo_to_ticket(&s.repo, &clean_ticket, branch_ref_id, meta.ref_class, snap_id)
+        .push_repo_to_ticket(
+            &s.repo,
+            &clean_ticket,
+            branch_ref_id,
+            meta.ref_class,
+            snap_id,
+        )
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let up_to_date = report.uploaded_chunks == 0 && report.receipts_verified == 0;
     if !up_to_date {
@@ -3140,7 +3229,10 @@ pub fn push_to_p2p_peer_inner(
         summary: if up_to_date {
             format!("Already up to date (seq={}, P2P iroh)", report.seq)
         } else {
-            format!("Pushed seq={} ({} chunks, P2P iroh)", report.seq, report.uploaded_chunks)
+            format!(
+                "Pushed seq={} ({} chunks, P2P iroh)",
+                report.seq, report.uploaded_chunks
+            )
         },
     })
 }
@@ -3149,7 +3241,8 @@ pub fn pull_from_p2p_peer_inner(
     vault: &mut SessionVault,
     ticket: &str,
 ) -> Result<SyncResultDto, ApiError> {
-    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let clean_ticket =
+        sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let s = require_session(vault)?;
     let absorbed = absorb_pending_incoming(s)?;
     let prev_head = current_head_oid(&s.repo);
@@ -3175,7 +3268,10 @@ pub fn pull_from_p2p_peer_inner(
         applied_entries: total_applied,
         uploaded_chunks: 0,
         durability: durability_dto(&s.repo),
-        summary: format!("Pulled {} entries (P2P iroh, seq={})", total_applied, report.last_seq),
+        summary: format!(
+            "Pulled {} entries (P2P iroh, seq={})",
+            total_applied, report.last_seq
+        ),
     })
 }
 
@@ -3210,19 +3306,20 @@ fn materialize_head_after_pull(
         Err(_) => adopt_pulled_head(repo, &sm)?,
     };
     if let Some(oid) = target_oid {
-        let prev = prev_head
-            .filter(|p| *p != oid)
-            .or_else(|| {
-                load_verified_snapshot(repo, &oid)
-                    .ok()
-                    .and_then(|s| s.body.parents.first().copied())
-            });
+        let prev = prev_head.filter(|p| *p != oid).or_else(|| {
+            load_verified_snapshot(repo, &oid)
+                .ok()
+                .and_then(|s| s.body.parents.first().copied())
+        });
         materialize_snapshot(repo, repo_path, prev, oid)?;
     }
     Ok(())
 }
 
-fn adopt_pulled_head(repo: &mut LocalRepo, sm: &RefLogStateMachine) -> Result<Option<ObjectId>, ApiError> {
+fn adopt_pulled_head(
+    repo: &mut LocalRepo,
+    sm: &RefLogStateMachine,
+) -> Result<Option<ObjectId>, ApiError> {
     if let Some((&ref_id, &(_, oid))) = sm.heads().iter().max_by_key(|(_, (seq, _))| *seq) {
         adopt_pulled_ref(repo, ref_id, oid)
     } else {
@@ -3266,8 +3363,10 @@ pub fn join_repo_by_ticket_inner(
         )
     })?;
     let own_pk = ed25519_public_key(&SecretKey::from_bytes(own_sk));
-    let clean_ticket = sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let decoded = decode_peer_target(&clean_ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let clean_ticket =
+        sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let decoded =
+        decode_peer_target(&clean_ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
     if decoded.node_id == own_pk {
         return Err(ApiError::from_msg(
             "ALPHA-E-NET-003: cannot join your own node identity",
@@ -3281,7 +3380,8 @@ pub fn join_repo_by_ticket_inner(
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
         let join_info = probe.query_peer_join_info(&clean_ticket);
         probe.shutdown();
-        let (remote_pid, sealed_epoch0) = join_info.map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let (remote_pid, sealed_epoch0) =
+            join_info.map_err(|e| ApiError::from_msg(e.to_string()))?;
         let (epoch0_override, salt_override) = match sealed_epoch0 {
             Some(bytes) => {
                 let salt_opt = if bytes.len() >= 17 + KEYSTORE_SALT_LEN {
@@ -3511,7 +3611,8 @@ async fn push_to_p2p_peer(
             error: None,
         },
     );
-    let res = tauri::async_runtime::spawn_blocking(move || {
+
+    tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
             .lock()
@@ -3541,8 +3642,7 @@ async fn push_to_p2p_peer(
         r
     })
     .await
-    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
-    res
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -3562,7 +3662,8 @@ async fn pull_from_p2p_peer(
             error: None,
         },
     );
-    let res = tauri::async_runtime::spawn_blocking(move || {
+
+    tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
             .lock()
@@ -3592,8 +3693,7 @@ async fn pull_from_p2p_peer(
         r
     })
     .await
-    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?;
-    res
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 fn vault_keychain_store(vault: &SessionVault) -> KeychainIdentityStore {
@@ -3625,14 +3725,14 @@ fn register_project_in_index(vault: &SessionVault, repo: &LocalRepo, root: &Path
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "alpha-repo".to_string());
     let mut branches = Vec::new();
-    if let Ok(ek) = repo.active_epoch_keys() {
-        if let Ok(ids) = repo.list_ref_ids() {
-            for rid in ids {
-                if let Ok(ct) = repo.get_ref_meta_ciphertext(&rid) {
-                    if let Ok(meta) = open_ref_meta(&ek.metadata_key, repo.project_id(), &rid, &ct) {
-                        branches.push(meta.name.clone());
-                    }
-                }
+    if let Ok(ek) = repo.active_epoch_keys()
+        && let Ok(ids) = repo.list_ref_ids()
+    {
+        for rid in ids {
+            if let Ok(ct) = repo.get_ref_meta_ciphertext(&rid)
+                && let Ok(meta) = open_ref_meta(&ek.metadata_key, repo.project_id(), &rid, &ct)
+            {
+                branches.push(meta.name.clone());
             }
         }
     }
@@ -3667,7 +3767,12 @@ pub fn identity_show_inner(vault: &SessionVault) -> Result<IdentityShowDto, ApiE
         return Ok(IdentityShowDto {
             node_id: Some(format_node_id(&id.signing_public)),
             exists: true,
-            label: store.active_record().ok().flatten().as_ref().map(|r| r.label.clone()),
+            label: store
+                .active_record()
+                .ok()
+                .flatten()
+                .as_ref()
+                .map(|r| r.label.clone()),
             backend: store.active_record().ok().flatten().map(|r| r.backend),
         });
     }
@@ -3775,8 +3880,7 @@ pub fn identity_export_format_inner(
     let val = if format.eq_ignore_ascii_case("hex") {
         hex_encode(seed.expose_secret())
     } else {
-        identity_to_mnemonic(seed.expose_secret())
-            .map_err(|e| ApiError::from_msg(e.to_string()))?
+        identity_to_mnemonic(seed.expose_secret()).map_err(|e| ApiError::from_msg(e.to_string()))?
     };
     Ok(IdentityExportDto { mnemonic: val })
 }
@@ -4092,14 +4196,15 @@ pub fn repo_snapshot_inspect_inner(
     let s = require_session(vault)?;
     let raw = hex_decode_32(oid_hex.trim())?;
     let oid = ObjectId::from(raw);
-    let snap = load_verified_snapshot(&s.repo, &oid)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let next_entries = checkout_snapshot(&s.repo, &oid)
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let snap =
+        load_verified_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let next_entries =
+        checkout_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let parent_oid = snap.body.parents.first().copied();
     let prev_entries = match parent_oid {
-        Some(pid) => checkout_snapshot(&s.repo, &pid)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?,
+        Some(pid) => {
+            checkout_snapshot(&s.repo, &pid).map_err(|e| ApiError::from_msg(e.to_string()))?
+        }
         None => BTreeMap::new(),
     };
 
@@ -4191,8 +4296,8 @@ fn classify_file_kind(name: &str) -> &'static str {
 fn collect_tree_dir(root: &Path, dir: &Path) -> Result<Vec<FileTreeNodeDto>, ApiError> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    let entries = fs::read_dir(dir)
-        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let entries =
+        fs::read_dir(dir).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
     for ent in entries.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
         if name == REPO_DIR_NAME
@@ -4233,8 +4338,8 @@ fn collect_tree_dir(root: &Path, dir: &Path) -> Result<Vec<FileTreeNodeDto>, Api
             });
         }
     }
-    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs.sort_by_key(|a| a.name.to_lowercase());
+    files.sort_by_key(|a| a.name.to_lowercase());
     dirs.extend(files);
     Ok(dirs)
 }
@@ -4277,11 +4382,11 @@ pub fn repo_open_file_inner(
             .arg("-R")
             .arg(&target)
             .status();
-        return Ok(OpenFileResultDto {
+        Ok(OpenFileResultDto {
             opened: false,
             fallback: Some("choose_app".to_string()),
             message: "No default app — revealed in Finder".to_string(),
-        });
+        })
     }
     #[cfg(target_os = "windows")]
     {
@@ -4293,7 +4398,11 @@ pub fn repo_open_file_inner(
             .unwrap_or(false);
         return Ok(OpenFileResultDto {
             opened: ok,
-            fallback: if ok { None } else { Some("choose_app".to_string()) },
+            fallback: if ok {
+                None
+            } else {
+                Some("choose_app".to_string())
+            },
             message: if ok {
                 format!("Opened {}", rel_path)
             } else {
@@ -4310,7 +4419,11 @@ pub fn repo_open_file_inner(
             .unwrap_or(false);
         Ok(OpenFileResultDto {
             opened: ok,
-            fallback: if ok { None } else { Some("choose_app".to_string()) },
+            fallback: if ok {
+                None
+            } else {
+                Some("choose_app".to_string())
+            },
             message: if ok {
                 format!("Opened {}", rel_path)
             } else {
@@ -4421,7 +4534,9 @@ pub fn repo_reveal_file_inner(
 }
 
 fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for ent in entries.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
         if name == REPO_DIR_NAME
@@ -4452,10 +4567,9 @@ fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
                     | "cxx"
                     | "hpp"
                     | "hxx"
-            ) {
-                if let Ok(rel) = path.strip_prefix(root) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
-                }
+            ) && let Ok(rel) = path.strip_prefix(root)
+            {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -4472,39 +4586,49 @@ fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>
         for quote in ['\'', '"'] {
             if let Some(idx) = t.find("from ") {
                 let rest = &t[idx + 5..].trim_start();
-                if let Some(after) = rest.strip_prefix(quote) {
-                    if let Some(end) = after.find(quote) {
-                        raw_refs.push(after[..end].to_string());
-                    }
+                if let Some(after) = rest.strip_prefix(quote)
+                    && let Some(end) = after.find(quote)
+                {
+                    raw_refs.push(after[..end].to_string());
                 }
             }
             if let Some(idx) = t.find("require(") {
                 let rest = &t[idx + 8..].trim_start();
-                if let Some(after) = rest.strip_prefix(quote) {
-                    if let Some(end) = after.find(quote) {
-                        raw_refs.push(after[..end].to_string());
-                    }
+                if let Some(after) = rest.strip_prefix(quote)
+                    && let Some(end) = after.find(quote)
+                {
+                    raw_refs.push(after[..end].to_string());
                 }
             }
         }
         // Rust: mod foo; or use crate::foo
-        if let Some(rest) = t.strip_prefix("mod ") {
-            if let Some(name) = rest.strip_suffix(';') {
-                let m = name.trim();
-                if !m.is_empty() && !m.contains(' ') {
-                    raw_refs.push(format!("./{m}"));
-                }
+        if let Some(rest) = t.strip_prefix("mod ")
+            && let Some(name) = rest.strip_suffix(';')
+        {
+            let m = name.trim();
+            if !m.is_empty() && !m.contains(' ') {
+                raw_refs.push(format!("./{m}"));
             }
         }
         if let Some(rest) = t.strip_prefix("use crate::") {
-            let seg = rest.split("::").next().unwrap_or("").trim_end_matches(';').trim();
+            let seg = rest
+                .split("::")
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(';')
+                .trim();
             if !seg.is_empty() {
                 raw_refs.push(format!("crate/{seg}"));
             }
         }
         // Python: from foo import ... or import foo
         if t.starts_with("from ") && t.contains(" import ") {
-            let mod_part = t[5..].split(" import ").next().unwrap_or("").trim().trim_start_matches('.');
+            let mod_part = t[5..]
+                .split(" import ")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('.');
             if !mod_part.is_empty() {
                 raw_refs.push(mod_part.replace('.', "/"));
             }
@@ -4516,10 +4640,10 @@ fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>
                 if !inner.is_empty() {
                     raw_refs.push(inner.replace('\\', "/"));
                 }
-            } else if let Some(inner) = inc.strip_prefix('<').and_then(|s| s.split('>').next()) {
-                if !inner.is_empty() {
-                    raw_refs.push(inner.replace('\\', "/"));
-                }
+            } else if let Some(inner) = inc.strip_prefix('<').and_then(|s| s.split('>').next())
+                && !inner.is_empty()
+            {
+                raw_refs.push(inner.replace('\\', "/"));
             }
         }
     }
@@ -4630,11 +4754,11 @@ pub fn repo_dependency_graph_from_path(repo_path: &Path) -> Result<DependencyGra
                     reaches_u = true;
                     break;
                 }
-                if visited.insert(cur.clone()) {
-                    if let Some(nexts) = adj.get(&cur) {
-                        for n in nexts {
-                            stack.push(n.clone());
-                        }
+                if visited.insert(cur.clone())
+                    && let Some(nexts) = adj.get(&cur)
+                {
+                    for n in nexts {
+                        stack.push(n.clone());
                     }
                 }
             }
@@ -4967,8 +5091,9 @@ async fn repo_working_diff(app: tauri::AppHandle) -> Result<WorkingDiffDto, ApiE
             Err(_) => sm.heads().values().next().map(|(_, oid)| *oid),
         };
         let committed = match head_oid {
-            Some(oid) => checkout_snapshot(&s.repo, &oid)
-                .map_err(|e| ApiError::from_msg(e.to_string()))?,
+            Some(oid) => {
+                checkout_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?
+            }
             None => BTreeMap::new(),
         };
         let ws = scan_worktree(&s.repo_path)?;
@@ -5092,10 +5217,11 @@ async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<Strin
                 "ALPHA-E-STORE-001: file exceeds 512 KB inline editor limit",
             ));
         }
-        let bytes = fs::read(&target)
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        String::from_utf8(bytes)
-            .map_err(|_| ApiError::from_msg("ALPHA-E-STORE-001: binary file cannot be edited inline"))
+        let bytes =
+            fs::read(&target).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        String::from_utf8(bytes).map_err(|_| {
+            ApiError::from_msg("ALPHA-E-STORE-001: binary file cannot be edited inline")
+        })
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -5352,10 +5478,10 @@ async fn policy_add_team_member(
         if !team.member_node_ids.iter().any(|id| id == &node_id) {
             team.member_node_ids.push(node_id.clone());
         }
-        if let Some(m) = pm.members.iter_mut().find(|m| m.node_id == node_id) {
-            if !m.teams.iter().any(|t| t == &team_name) {
-                m.teams.push(team_name);
-            }
+        if let Some(m) = pm.members.iter_mut().find(|m| m.node_id == node_id)
+            && !m.teams.iter().any(|t| t == &team_name)
+        {
+            m.teams.push(team_name);
         }
         pm.version += 1;
         alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
@@ -5387,7 +5513,11 @@ async fn policy_protect_branch(
             required_approver_roles: vec![role, alpha_store::Role::Owner],
             allowed_teams,
         };
-        if let Some(existing) = pm.branch_rules.iter_mut().find(|r| r.pattern == rule.pattern) {
+        if let Some(existing) = pm
+            .branch_rules
+            .iter_mut()
+            .find(|r| r.pattern == rule.pattern)
+        {
             *existing = rule;
         } else {
             pm.branch_rules.push(rule);
@@ -5486,15 +5616,17 @@ fn run_auto_pull_lock_free(app: &tauri::AppHandle) -> SyncStatusEvent {
                 let id = alpha_crypto::identity_from_seed(&seed);
                 LocalRepo::open_with_identity(&repo_path, &mut rng, &id)
             }
-            None => return SyncStatusEvent {
-                state: "offline".to_string(),
-                phase: "offline".to_string(),
-                progress_pct: 0,
-                last_synced_at: None,
-                behind_count: 0,
-                updated: false,
-                error: None,
-            },
+            None => {
+                return SyncStatusEvent {
+                    state: "offline".to_string(),
+                    phase: "offline".to_string(),
+                    progress_pct: 0,
+                    last_synced_at: None,
+                    behind_count: 0,
+                    updated: false,
+                    error: None,
+                };
+            }
         }
     } else {
         LocalRepo::open(&repo_path, &mut rng, &pw)
@@ -5503,10 +5635,10 @@ fn run_auto_pull_lock_free(app: &tauri::AppHandle) -> SyncStatusEvent {
         Ok(r) => r,
         Err(e) => {
             let state = app.state::<Mutex<SessionVault>>();
-            if let Ok(mut vault) = state.lock() {
-                if let Some(ref mut s) = vault.session {
-                    s.p2p_node = Some(node);
-                }
+            if let Ok(mut vault) = state.lock()
+                && let Some(ref mut s) = vault.session
+            {
+                s.p2p_node = Some(node);
             }
             return SyncStatusEvent {
                 state: "offline".to_string(),
@@ -5544,12 +5676,12 @@ fn run_auto_pull_lock_free(app: &tauri::AppHandle) -> SyncStatusEvent {
     );
 
     let state = app.state::<Mutex<SessionVault>>();
-    if let Ok(mut vault) = state.lock() {
-        if let Some(ref mut s) = vault.session {
-            s.p2p_node = Some(node);
-            if matches!(outcome, Ok(AutoPullOutcome::WorkingTreeUpdated { .. })) {
-                s.repo = repo;
-            }
+    if let Ok(mut vault) = state.lock()
+        && let Some(ref mut s) = vault.session
+    {
+        s.p2p_node = Some(node);
+        if matches!(outcome, Ok(AutoPullOutcome::WorkingTreeUpdated { .. })) {
+            s.repo = repo;
         }
     }
 
@@ -5593,8 +5725,7 @@ fn run_auto_pull_lock_free(app: &tauri::AppHandle) -> SyncStatusEvent {
     }
 }
 
-static SYNC_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static SYNC_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -5614,13 +5745,15 @@ pub fn run() {
                     }
                     let state = handle.state::<Mutex<SessionVault>>();
                     let should_run = {
-                        let Ok(vault) = state.try_lock() else { continue };
+                        let Ok(vault) = state.try_lock() else {
+                            continue;
+                        };
                         let Some(ref s) = vault.session else { continue };
                         let pending = s
                             .p2p_node
                             .as_ref()
                             .is_some_and(|n| n.has_pending_incoming());
-                        pending || tick % 15 == 0
+                        pending || tick.is_multiple_of(15)
                     };
                     if !should_run {
                         continue;
@@ -5785,8 +5918,8 @@ mod tests {
 
         // 5. Encrypted Inbox & Guest Grants
         let pk = inbox_pubkey_inner(&mut vault).expect("pk");
-        let sealed = inbox_seal_inner(&mut vault, &pk, "main", "hello ui", "patch body")
-            .expect("seal");
+        let sealed =
+            inbox_seal_inner(&mut vault, &pk, "main", "hello ui", "patch body").expect("seal");
         let opened = inbox_open_inner(&mut vault, &sealed).expect("open");
         assert_eq!(opened.message, "hello ui");
 
@@ -5807,7 +5940,11 @@ mod tests {
         assert!(audit.record_count >= 2);
 
         // 7. Global P2P Identity, Ticket, Sanitization & Lock/Unlock
-        assert!(!get_identity_status_inner(&vault).expect("id status").has_identity);
+        assert!(
+            !get_identity_status_inner(&vault)
+                .expect("id status")
+                .has_identity
+        );
         let created = create_or_import_identity_inner(&mut vault, None).expect("create id");
         assert!(created.node_id.starts_with("alpha-id:"));
         assert_eq!(
@@ -5923,7 +6060,10 @@ mod tests {
         )
         .expect_err("unreachable peer must fail loudly");
         assert!(!err.message.is_empty());
-        assert!(vault.session.is_none(), "must not unlock blank repo on failure");
+        assert!(
+            vault.session.is_none(),
+            "must not unlock blank repo on failure"
+        );
         assert!(!target_dir.path().join(REPO_DIR_NAME).exists());
     }
 
@@ -5966,7 +6106,9 @@ mod tests {
         let bob_id = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
         let bob_sk = hex_decode_32(&bob_id.recovery_key_hex).expect("bob sk");
         let probe = AlphaP2pNode::start_blocking(Some(bob_sk), None).expect("probe");
-        let queried_pid = probe.query_peer_project_id(&alice_ticket).expect("query pid");
+        let queried_pid = probe
+            .query_peer_project_id(&alice_ticket)
+            .expect("query pid");
         probe.shutdown();
         assert_eq!(hex_encode(&queried_pid), alice_st.project_id_hex);
 
@@ -6089,9 +6231,13 @@ mod tests {
         );
 
         // Verify KDF salt persisted in bob's keystore.bin matches alice's keystore.bin
-        let ks_a = fs::read(alice_dir.path().join(REPO_DIR_NAME).join("keystore.bin")).expect("ks_a");
+        let ks_a =
+            fs::read(alice_dir.path().join(REPO_DIR_NAME).join("keystore.bin")).expect("ks_a");
         let ks_b = fs::read(bob_dir.path().join(REPO_DIR_NAME).join("keystore.bin")).expect("ks_b");
-        assert_eq!(&ks_a[17..17 + KEYSTORE_SALT_LEN], &ks_b[17..17 + KEYSTORE_SALT_LEN]);
+        assert_eq!(
+            &ks_a[17..17 + KEYSTORE_SALT_LEN],
+            &ks_b[17..17 + KEYSTORE_SALT_LEN]
+        );
 
         // Verify future unlocks of bob_dir with the same passphrase work
         bob_vault.lock();
@@ -6153,7 +6299,8 @@ mod tests {
         );
 
         // 3. Clicking Push twice on Peer B with no new commit is idempotent (seq stays 1)
-        let push_noop = push_to_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob noop push");
+        let push_noop =
+            push_to_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob noop push");
         assert_eq!(push_noop.seq, 1);
         assert_eq!(push_noop.applied_entries, 0);
         assert_eq!(push_noop.uploaded_chunks, 0);
@@ -6198,7 +6345,8 @@ mod tests {
         let alice_push = push_to_p2p_peer_inner(&mut alice_vault, &bob_ticket).expect("alice push");
         assert_eq!(alice_push.seq, 3);
 
-        let bob_pull2 = pull_from_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob pull 2");
+        let bob_pull2 =
+            pull_from_p2p_peer_inner(&mut bob_vault, &alice_ticket).expect("bob pull 2");
         assert_eq!(bob_pull2.seq, 3);
         assert_eq!(
             fs::read(bob_dir.path().join("hello.txt")).expect("bob updated hello"),

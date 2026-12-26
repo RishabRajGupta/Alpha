@@ -2,7 +2,7 @@
 # Single source of truth for the Alpha CI gates. The GitHub workflow calls this
 # script, and so do the guardrail self-tests, so what CI runs is what we test.
 #
-# Usage: scripts/ci.sh <fmt|clippy|test|deny|audit|wasm|wasm-test|all>
+# Usage: scripts/ci.sh <fmt|clippy|test|deny|audit|wasm|wasm-test|desktop|all>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -41,6 +41,13 @@ case "${1:-all}" in
   sbom)      bash scripts/generate-sbom.sh ;;
   wasm)      wasm_build ;;
   wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-vcs -p alpha-refs -p alpha-proto -p alpha-mls -p alpha-authority -p alpha-collab -p alpha-gov -p alpha-ffi ;;
+  desktop)
+    npm --prefix apps/alpha-desktop run build
+    cargo fmt --manifest-path apps/alpha-desktop/src-tauri/Cargo.toml --check
+    cargo check --manifest-path apps/alpha-desktop/src-tauri/Cargo.toml
+    cargo clippy --manifest-path apps/alpha-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+    cargo test --manifest-path apps/alpha-desktop/src-tauri/Cargo.toml
+    ;;
   parity)    bash scripts/check-core-parity.sh ;;
   fuzz)      bash scripts/check-fuzz-targets.sh ;;
   no-panics) bash scripts/check-no-panics.sh ;;
@@ -56,6 +63,7 @@ case "${1:-all}" in
     "$0" sbom
     "$0" wasm
     "$0" wasm-test
+    "$0" desktop
     ;;
   *) echo "unknown gate: $1" >&2; exit 2 ;;
 esac
