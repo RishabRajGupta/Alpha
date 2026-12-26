@@ -337,3 +337,125 @@ fn local_repo_encryption_at_rest_crash_residue_gc_and_alphabundle_roundtrip() {
         CheckedOutEntry::Symlink { .. } => panic!("expected file"),
     }
 }
+
+#[test]
+fn epoch_rotation_invite_wrapping_and_legacy_policy_compat() {
+    use alpha_crypto::{ed25519_sign_domain, SUITE_ID_V1};
+    use alpha_format::{encode_canonical, CborValue};
+    use alpha_store::policy::PolicyManifest;
+    use alpha_store::UnlockedKeyStore;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rng = XorRng(0xCAFE_BABE);
+    let (owner_id, _) = alpha_crypto::generate_identity(&mut rng).expect("owner id");
+    let (joiner_id, _) = alpha_crypto::generate_identity(&mut rng).expect("joiner id");
+
+    let mut repo = LocalRepo::init_with_identity(dir.path(), &mut rng, &owner_id, 1, true)
+        .expect("init with identity");
+    assert_eq!(repo.current_epoch().expect("epoch"), 0);
+    let ek0 = repo.epoch_keys(0).expect("ek0");
+
+    // Rotate epoch 0 -> 1
+    let new_ep = repo
+        .rotate_epoch(&mut rng, Some(&owner_id), None)
+        .expect("rotate");
+    assert_eq!(new_ep, 1);
+    drop(repo);
+
+    // Reopen and verify both epoch 0 and epoch 1 exist
+    let reopened = LocalRepo::open_with_identity(dir.path(), &mut rng, &owner_id).expect("reopen");
+    assert_eq!(reopened.current_epoch().expect("epoch"), 1);
+    let ek0_again = reopened.epoch_keys(0).expect("ek0 again");
+    let ek1 = reopened.epoch_keys(1).expect("ek1");
+    assert_eq!(
+        ek0.dedup_secret.expose_secret(),
+        ek0_again.dedup_secret.expose_secret()
+    );
+    assert_ne!(
+        ek0.dedup_secret.expose_secret(),
+        ek1.dedup_secret.expose_secret()
+    );
+
+    // Invite wrapping with include_history = false vs true, and AAD binding
+    let aad = b"alpha-invite-aad-v1";
+    let sealed_cur_only = reopened
+        .keystore()
+        .seal_epochs_for_invite(
+            &mut rng,
+            &joiner_id.signing_public,
+            &joiner_id.agreement_public,
+            aad,
+            false,
+        )
+        .expect("seal cur only");
+    assert!(
+        UnlockedKeyStore::open_epochs_from_invite(&joiner_id, &sealed_cur_only, b"wrong-aad")
+            .is_err()
+    );
+    assert!(UnlockedKeyStore::open_epochs_from_invite(&owner_id, &sealed_cur_only, aad).is_err());
+    let cur_map = UnlockedKeyStore::open_epochs_from_invite(&joiner_id, &sealed_cur_only, aad)
+        .expect("open cur");
+    assert_eq!(cur_map.len(), 1);
+    assert!(cur_map.contains_key(&1));
+
+    let sealed_all = reopened
+        .keystore()
+        .seal_epochs_for_invite(
+            &mut rng,
+            &joiner_id.signing_public,
+            &joiner_id.agreement_public,
+            aad,
+            true,
+        )
+        .expect("seal all");
+    let all_map =
+        UnlockedKeyStore::open_epochs_from_invite(&joiner_id, &sealed_all, aad).expect("open all");
+    assert_eq!(all_map.len(), 2);
+    assert!(all_map.contains_key(&0));
+    assert!(all_map.contains_key(&1));
+
+    // Legacy PolicyManifest CBOR (no key 5 prev_hash) must still decode and verify
+    let owner_hex: String = owner_id
+        .signing_public
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let legacy_body = encode_canonical(&CborValue::Map(vec![
+        (CborValue::Unsigned(0), CborValue::Unsigned(1)),
+        (
+            CborValue::Unsigned(1),
+            CborValue::Array(vec![CborValue::Map(vec![
+                (CborValue::Unsigned(0), CborValue::Text(owner_hex.clone())),
+                (CborValue::Unsigned(1), CborValue::Text("Owner".into())),
+                (CborValue::Unsigned(2), CborValue::Unsigned(4)),
+                (CborValue::Unsigned(3), CborValue::Array(vec![])),
+                (
+                    CborValue::Unsigned(4),
+                    CborValue::Array(vec![CborValue::Text("*".into())]),
+                ),
+                (CborValue::Unsigned(5), CborValue::Text(owner_hex.clone())),
+                (CborValue::Unsigned(6), CborValue::Unsigned(1000)),
+            ])]),
+        ),
+        (CborValue::Unsigned(2), CborValue::Array(vec![])),
+        (CborValue::Unsigned(3), CborValue::Array(vec![])),
+        (CborValue::Unsigned(4), CborValue::Text(owner_hex)),
+    ]))
+    .expect("legacy body");
+    let sig = ed25519_sign_domain(
+        SUITE_ID_V1,
+        "alpha/v1/policy-manifest",
+        &owner_id.signing_secret,
+        &legacy_body,
+    )
+    .expect("sign");
+    let legacy_cbor = encode_canonical(&CborValue::Map(vec![
+        (CborValue::Unsigned(0), CborValue::Bytes(legacy_body)),
+        (CborValue::Unsigned(1), CborValue::Bytes(sig.to_vec())),
+    ]))
+    .expect("legacy cbor");
+    let decoded_legacy =
+        PolicyManifest::from_cbor_bytes(&legacy_cbor).expect("decode legacy policy");
+    assert_eq!(decoded_legacy.version, 1);
+    assert_eq!(decoded_legacy.prev_hash, [0u8; 32]);
+}
