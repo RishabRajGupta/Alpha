@@ -655,6 +655,36 @@ fn scan_dir_rec(
     Ok(())
 }
 
+fn safe_worktree_target(root: &Path, rel_path: &str) -> Result<PathBuf, ApiError> {
+    let rel = validate_safe_rel_path(rel_path)?;
+    let canon_root = fs::canonicalize(root)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let mut cur = canon_root.clone();
+    for comp in rel.components() {
+        let std::path::Component::Normal(part) = comp else {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: invalid path component",
+            ));
+        };
+        cur.push(part);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(ApiError::from_msg(
+                    "ALPHA-E-STORE-001: symlinked path component blocked",
+                ));
+            }
+            let canon_cur = fs::canonicalize(&cur)
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+            if !canon_cur.starts_with(&canon_root) {
+                return Err(ApiError::from_msg(
+                    "ALPHA-E-STORE-001: path escapes repository root",
+                ));
+            }
+        }
+    }
+    Ok(canon_root.join(rel))
+}
+
 fn materialize_snapshot(
     repo: &LocalRepo,
     root: &Path,
@@ -672,15 +702,17 @@ fn materialize_snapshot(
         }
         None => BTreeMap::new(),
     };
+    let canon_root = fs::canonicalize(root)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
 
     for old_path in prev_entries.keys() {
         if !next_entries.contains_key(old_path) {
-            let target = root.join(old_path);
+            let target = safe_worktree_target(&canon_root, old_path)?;
             if target.exists() {
                 let _ = fs::remove_file(&target);
                 let mut dir = target.parent();
                 while let Some(d) = dir {
-                    if d == root || d.file_name().is_some_and(|n| n == REPO_DIR_NAME) {
+                    if d == canon_root || d.file_name().is_some_and(|n| n == REPO_DIR_NAME) {
                         break;
                     }
                     if fs::remove_dir(d).is_err() {
@@ -695,7 +727,7 @@ fn materialize_snapshot(
     for (rel, entry) in next_entries {
         if let CheckedOutEntry::File { data, .. } = entry {
             let next_bytes = data.expose_plaintext();
-            let target = root.join(&rel);
+            let target = safe_worktree_target(&canon_root, &rel)?;
             let unchanged = target.exists()
                 && matches!(
                     prev_entries.get(&rel),
@@ -5186,13 +5218,24 @@ async fn repo_open_file(
 }
 
 fn validate_safe_rel_path(rel_path: &str) -> Result<PathBuf, ApiError> {
-    let clean = rel_path.trim().replace('\\', "/");
+    let clean = rel_path.trim();
     if clean.is_empty() {
         return Err(ApiError::from_msg(
             "ALPHA-E-STORE-001: path cannot be empty",
         ));
     }
-    let rel = Path::new(&clean);
+    if clean.contains('\\') || clean.starts_with('/') {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: invalid path separator or absolute path",
+        ));
+    }
+    let bytes = clean.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: drive-prefixed paths are not allowed",
+        ));
+    }
+    let rel = Path::new(clean);
     if rel.is_absolute() {
         return Err(ApiError::from_msg(
             "ALPHA-E-STORE-001: absolute paths are not allowed",
@@ -5201,9 +5244,10 @@ fn validate_safe_rel_path(rel_path: &str) -> Result<PathBuf, ApiError> {
     for comp in rel.components() {
         match comp {
             std::path::Component::Normal(part) => {
-                if part.to_string_lossy().eq_ignore_ascii_case(REPO_DIR_NAME) {
+                let s = part.to_string_lossy();
+                if s == "." || s == ".." || s.eq_ignore_ascii_case(REPO_DIR_NAME) {
                     return Err(ApiError::from_msg(
-                        "ALPHA-E-STORE-001: cannot modify .alpha directory",
+                        "ALPHA-E-STORE-001: cannot access .alpha or traversal path",
                     ));
                 }
             }
@@ -5215,6 +5259,27 @@ fn validate_safe_rel_path(rel_path: &str) -> Result<PathBuf, ApiError> {
         }
     }
     Ok(rel.to_path_buf())
+}
+
+fn resolve_existing_safe_path(repo_path: &Path, rel_path: &str) -> Result<PathBuf, ApiError> {
+    let rel = validate_safe_rel_path(rel_path)?;
+    let root = fs::canonicalize(repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let target = fs::canonicalize(root.join(&rel))
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let suffix = target
+        .strip_prefix(&root)
+        .map_err(|_| ApiError::from_msg("ALPHA-E-STORE-001: path escapes repository root"))?;
+    for comp in suffix.components() {
+        if let std::path::Component::Normal(part) = comp
+            && part.to_string_lossy().eq_ignore_ascii_case(REPO_DIR_NAME)
+        {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: cannot read/write inside .alpha",
+            ));
+        }
+    }
+    Ok(target)
 }
 
 #[tauri::command]
@@ -5294,14 +5359,34 @@ async fn repo_delete_file(app: tauri::AppHandle, rel_path: String) -> Result<(),
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
-#[tauri::command]
-async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<String, ApiError> {
-    let clean = rel_path.trim().to_string();
-    if clean.is_empty() || clean.starts_with(".alpha") || clean.contains("/.alpha") {
+fn repo_read_file_in_root(repo_path: &Path, rel_path: &str) -> Result<String, ApiError> {
+    let target = resolve_existing_safe_path(repo_path, rel_path)?;
+    let meta =
+        fs::metadata(&target).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    if meta.len() > 512 * 1024 {
         return Err(ApiError::from_msg(
-            "ALPHA-E-STORE-001: cannot read/write inside .alpha",
+            "ALPHA-E-STORE-001: file exceeds 512 KB inline editor limit",
         ));
     }
+    let bytes =
+        fs::read(&target).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    String::from_utf8(bytes)
+        .map_err(|_| ApiError::from_msg("ALPHA-E-STORE-001: binary file cannot be edited inline"))
+}
+
+fn repo_write_file_in_root(
+    repo_path: &Path,
+    rel_path: &str,
+    content: &str,
+) -> Result<(), ApiError> {
+    let target = resolve_existing_safe_path(repo_path, rel_path)?;
+    fs::write(&target, content.as_bytes())
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
+}
+
+#[tauri::command]
+async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<String, ApiError> {
+    let _ = validate_safe_rel_path(&rel_path)?;
     let repo_path = {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
@@ -5309,31 +5394,9 @@ async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<Strin
             .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
         require_session(&mut vault)?.repo_path.clone()
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        let root = fs::canonicalize(&repo_path)
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        let target = fs::canonicalize(root.join(&clean))
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        if !target.starts_with(&root) {
-            return Err(ApiError::from_msg(
-                "ALPHA-E-STORE-001: path escapes repository root",
-            ));
-        }
-        let meta = fs::metadata(&target)
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        if meta.len() > 512 * 1024 {
-            return Err(ApiError::from_msg(
-                "ALPHA-E-STORE-001: file exceeds 512 KB inline editor limit",
-            ));
-        }
-        let bytes =
-            fs::read(&target).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        String::from_utf8(bytes).map_err(|_| {
-            ApiError::from_msg("ALPHA-E-STORE-001: binary file cannot be edited inline")
-        })
-    })
-    .await
-    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+    tauri::async_runtime::spawn_blocking(move || repo_read_file_in_root(&repo_path, &rel_path))
+        .await
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -5342,12 +5405,7 @@ async fn repo_write_file(
     rel_path: String,
     content: String,
 ) -> Result<(), ApiError> {
-    let clean = rel_path.trim().to_string();
-    if clean.is_empty() || clean.starts_with(".alpha") || clean.contains("/.alpha") {
-        return Err(ApiError::from_msg(
-            "ALPHA-E-STORE-001: cannot read/write inside .alpha",
-        ));
-    }
+    let _ = validate_safe_rel_path(&rel_path)?;
     let repo_path = {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
@@ -5356,17 +5414,7 @@ async fn repo_write_file(
         require_session(&mut vault)?.repo_path.clone()
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let root = fs::canonicalize(&repo_path)
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        let target = fs::canonicalize(root.join(&clean))
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        if !target.starts_with(&root) {
-            return Err(ApiError::from_msg(
-                "ALPHA-E-STORE-001: path escapes repository root",
-            ));
-        }
-        fs::write(&target, content.as_bytes())
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
+        repo_write_file_in_root(&repo_path, &rel_path, &content)
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -6509,5 +6557,48 @@ mod tests {
         assert_eq!(cr.approvals_count, 1);
         let audit = audit_verify_inner(&mut vault).expect("audit");
         assert!(audit.verified);
+    }
+
+    #[test]
+    fn repo_read_write_rejects_case_variant_alpha_and_traversal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join(".alpha")).expect("mkdir");
+        fs::write(dir.path().join(".alpha/keystore.bin"), b"secret").expect("write");
+        fs::write(dir.path().join("ok.txt"), b"hello").expect("write ok");
+
+        for bad in [
+            ".alpha/keystore.bin",
+            ".ALPHA/keystore.bin",
+            ".Alpha/keystore.bin",
+            "sub/../.alpha/keystore.bin",
+            "..\\escape.txt",
+            "C:\\escape.txt",
+        ] {
+            assert!(
+                repo_read_file_in_root(dir.path(), bad).is_err(),
+                "expected read rejection for {bad}"
+            );
+            assert!(
+                repo_write_file_in_root(dir.path(), bad, "pwn").is_err(),
+                "expected write rejection for {bad}"
+            );
+        }
+        assert_eq!(
+            repo_read_file_in_root(dir.path(), "ok.txt").expect("ok read"),
+            "hello"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_worktree_target_blocks_symlinked_parent_escape() {
+        let root = tempfile::tempdir().expect("root");
+        let outside = tempfile::tempdir().expect("outside");
+        std::os::unix::fs::symlink(outside.path(), root.path().join("escape_dir"))
+            .expect("symlink");
+
+        let err = safe_worktree_target(root.path(), "escape_dir/pwn.txt")
+            .expect_err("symlinked parent must be rejected");
+        assert!(err.message.contains("symlink"));
     }
 }

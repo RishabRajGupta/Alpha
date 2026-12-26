@@ -421,7 +421,16 @@ pub struct TreeEntry {
 impl TreeEntry {
     fn validate(&self) -> Result<(), FormatError> {
         validate_nfc_name(&self.name)?;
-        if self.name.is_empty() || self.name.as_bytes().contains(&0) {
+        let bytes = self.name.as_bytes();
+        if self.name.is_empty()
+            || bytes.contains(&0)
+            || self.name == "."
+            || self.name == ".."
+            || self.name.contains('/')
+            || self.name.contains('\\')
+            || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+            || self.name.eq_ignore_ascii_case(".alpha")
+        {
             return Err(FormatError::SchemaInvariantViolation);
         }
         if (self.mode & !0x0001) != 0 {
@@ -1802,5 +1811,40 @@ impl Object {
     pub fn object_id(&self) -> Result<ObjectId, FormatError> {
         let bytes = self.encode_canonical_body()?;
         Ok(ObjectId::from_canonical_body_bytes(&bytes))
+    }
+}
+
+#[cfg(test)]
+mod tree_traversal_tests {
+    use super::*;
+
+    #[test]
+    fn tree_entry_rejects_traversal_separators_drives_and_alpha_dir() {
+        let hostile_names = [
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "/",
+            "\\",
+            "C:secret",
+            "d:foo",
+            "C:\\Windows\\System32",
+            ".alpha",
+            ".ALPHA",
+            ".AlPhA",
+        ];
+        for name in hostile_names {
+            let cbor = CborValue::Array(vec![
+                CborValue::Text(name.into()),
+                CborValue::Unsigned(0),
+                CborValue::Unsigned(TreeEntryKind::Blob as u8 as u64),
+                cbor_bytes_32(&[0x11u8; 32]),
+            ]);
+            assert!(
+                TreeEntry::from_cbor(cbor).is_err(),
+                "TreeEntry::from_cbor must reject hostile name: {name:?}"
+            );
+        }
     }
 }

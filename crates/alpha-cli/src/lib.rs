@@ -933,6 +933,61 @@ fn cmd_branch(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     }
 }
 
+fn safe_worktree_target(worktree: &Path, rel_path: &str) -> Result<PathBuf, CliFailure> {
+    let clean = rel_path.trim();
+    if clean.is_empty() || clean.contains('\\') || clean.starts_with('/') {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-STORE-001: unsafe worktree path".into(),
+        ));
+    }
+    let bytes = clean.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-STORE-001: drive-prefixed worktree path".into(),
+        ));
+    }
+    let rel = Path::new(clean);
+    if rel.is_absolute() {
+        return Err(CliFailure::Msg(
+            "ALPHA-E-STORE-001: absolute worktree path".into(),
+        ));
+    }
+    let canon_root = fs::canonicalize(worktree).map_err(|_| StoreError::Io)?;
+    let mut cur = canon_root.clone();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                if s == "." || s == ".." || s.eq_ignore_ascii_case(REPO_DIR_NAME) {
+                    return Err(CliFailure::Msg(
+                        "ALPHA-E-STORE-001: invalid or .alpha worktree path component".into(),
+                    ));
+                }
+                cur.push(part);
+                if let Ok(meta) = fs::symlink_metadata(&cur) {
+                    if meta.file_type().is_symlink() {
+                        return Err(CliFailure::Msg(
+                            "ALPHA-E-STORE-001: symlinked path component in worktree".into(),
+                        ));
+                    }
+                    let canon_cur = fs::canonicalize(&cur).map_err(|_| StoreError::Io)?;
+                    if !canon_cur.starts_with(&canon_root) {
+                        return Err(CliFailure::Msg(
+                            "ALPHA-E-STORE-001: worktree path escapes repository root".into(),
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(CliFailure::Msg(
+                    "ALPHA-E-STORE-001: invalid worktree path component".into(),
+                ));
+            }
+        }
+    }
+    Ok(canon_root.join(rel))
+}
+
 fn materialize_snapshot_to_worktree(
     repo: &LocalRepo,
     worktree: &Path,
@@ -940,17 +995,19 @@ fn materialize_snapshot_to_worktree(
     target_snap: ObjectId,
 ) -> Result<(), CliFailure> {
     let checked = checkout_snapshot(repo, &target_snap)?;
+    let canon_root = fs::canonicalize(worktree).map_err(|_| StoreError::Io)?;
 
     if let Some(old_id) = old_snap {
         if let Ok(old_signed) = load_verified_snapshot(repo, &old_id) {
             if let Ok(old_flat) = alpha_vcs::flatten_tree(repo, &old_signed.body.tree_id) {
                 for old_path in old_flat.keys() {
                     if !checked.contains_key(old_path) {
-                        let p = worktree.join(old_path);
+                        let p = safe_worktree_target(&canon_root, old_path)?;
                         let _ = fs::remove_file(&p);
                         let mut dir = p.parent();
                         while let Some(d) = dir {
-                            if d == worktree || d.file_name().is_some_and(|n| n == REPO_DIR_NAME) {
+                            if d == canon_root || d.file_name().is_some_and(|n| n == REPO_DIR_NAME)
+                            {
                                 break;
                             }
                             if fs::remove_dir(d).is_err() {
@@ -965,7 +1022,7 @@ fn materialize_snapshot_to_worktree(
     }
 
     for (rel, entry) in checked {
-        let dest = worktree.join(&rel);
+        let dest = safe_worktree_target(&canon_root, &rel)?;
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|_| StoreError::Io)?;
         }
@@ -3861,5 +3918,38 @@ fn cmd_policy(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
             Ok(EXIT_OK)
         }
         _ => Err(CliFailure::Usage("usage: alpha policy <protect|show>")),
+    }
+}
+
+#[cfg(test)]
+mod worktree_safety_tests {
+    use super::safe_worktree_target;
+
+    #[test]
+    fn safe_worktree_target_rejects_traversal_and_alpha_variants() {
+        let root = tempfile::tempdir().expect("root");
+        for bad in [
+            "../evil",
+            "a\\b",
+            "/etc/passwd",
+            "C:evil.txt",
+            ".alpha/keystore.bin",
+            ".ALPHA/config.cbor",
+        ] {
+            assert!(
+                safe_worktree_target(root.path(), bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+        assert!(safe_worktree_target(root.path(), "src/main.rs").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_worktree_target_rejects_symlinked_parent_escape() {
+        let root = tempfile::tempdir().expect("root");
+        let outside = tempfile::tempdir().expect("outside");
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).expect("symlink");
+        assert!(safe_worktree_target(root.path(), "link/pwn.txt").is_err());
     }
 }
