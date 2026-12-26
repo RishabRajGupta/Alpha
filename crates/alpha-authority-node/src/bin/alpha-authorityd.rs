@@ -141,6 +141,13 @@ async fn main() {
                     continue;
                 }
             };
+            if seq == 1 {
+                let _ = node
+                    .propose_command(alpha_authority::AuthorityCommand::SetTrustedAuthors {
+                        authors: vec![ed25519_public_key(&author_sk)],
+                    })
+                    .await;
+            }
             match node
                 .propose_quorum_ref_update(entry, None, &[&signer])
                 .await
