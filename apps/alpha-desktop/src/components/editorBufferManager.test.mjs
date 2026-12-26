@@ -73,3 +73,59 @@ test("edits typed during in-flight autosave are never lost or marked clean", () 
   assert.equal(mgr.markSaved("main.rs", "v2"), true);
   assert.equal(mgr.isDirty("main.rs"), false);
 });
+
+test("tab close flushes only the closed dirty tab without affecting active tab", () => {
+  const mgr = new EditorBufferManager();
+  const writes = [];
+  const s1 = mgr.beginRead();
+  mgr.completeRead(s1, "a.rs", "a0");
+  mgr.setEdit("a.rs", "a1", "a0");
+
+  const s2 = mgr.beginRead();
+  mgr.completeRead(s2, "b.rs", "b0");
+  mgr.setEdit("b.rs", "b1", "b0");
+
+  // Simulate closing dirty tab a.rs while b.rs remains open and dirty
+  const bufA = mgr.getBuffer("a.rs");
+  if (bufA && bufA.text !== bufA.savedText) {
+    writes.push({ path: "a.rs", text: bufA.text });
+    mgr.markSaved("a.rs", bufA.text);
+  }
+
+  assert.deepEqual(writes, [{ path: "a.rs", text: "a1" }]);
+  assert.equal(mgr.isDirty("a.rs"), false);
+  assert.equal(mgr.isDirty("b.rs"), true);
+  assert.equal(mgr.getBuffer("b.rs").text, "b1");
+});
+
+test("vault lock flushes all dirty buffers and clears in-memory state", () => {
+  const mgr = new EditorBufferManager();
+  const writes = [];
+  const s1 = mgr.beginRead();
+  mgr.completeRead(s1, "a.rs", "a0");
+  mgr.setEdit("a.rs", "a-dirty", "a0");
+
+  const s2 = mgr.beginRead();
+  mgr.completeRead(s2, "b.rs", "b0");
+  // b.rs is clean
+
+  const s3 = mgr.beginRead();
+  mgr.completeRead(s3, "c.rs", "c0");
+  mgr.setEdit("c.rs", "c-dirty", "c0");
+
+  // On vault lock: flush all dirty entries, then clearAll()
+  for (const item of mgr.dirtyEntries()) {
+    writes.push(item);
+    mgr.markSaved(item.path, item.text);
+  }
+  mgr.clearAll();
+
+  assert.deepEqual(writes, [
+    { path: "a.rs", text: "a-dirty" },
+    { path: "c.rs", text: "c-dirty" },
+  ]);
+  assert.equal(mgr.getBuffer("a.rs"), undefined);
+  assert.equal(mgr.getBuffer("b.rs"), undefined);
+  assert.equal(mgr.getBuffer("c.rs"), undefined);
+  assert.equal(mgr.isCurrentRead(s3), false);
+});

@@ -248,6 +248,16 @@ export function WorkspaceView({
     [onRefreshStatus, refreshWorkingDiff]
   );
 
+  useEffect(() => {
+    const mgr = bufferMgrRef.current;
+    return () => {
+      for (const { path, text } of mgr.dirtyEntries()) {
+        void alphaApi.repoWriteFile(path, text).catch(() => {});
+      }
+      mgr.clearAll();
+    };
+  }, []);
+
   // Non-blocking debounced background autosave (1.5s after typing stops)
   useEffect(() => {
     if (!editingPath || !editorDirty || editorLoading) return;

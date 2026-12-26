@@ -44,4 +44,21 @@ export class EditorBufferManager {
     // Only report clean if no newer edit happened while the write was in flight.
     return buf.text === writtenContent;
   }
+
+  /** Returns all currently dirty `(path, text)` pairs for flushing on tab close or vault lock. */
+  dirtyEntries(): Array<{ path: string; text: string }> {
+    const out: Array<{ path: string; text: string }> = [];
+    for (const [path, buf] of Object.entries(this.buffers)) {
+      if (buf.text !== buf.savedText) {
+        out.push({ path, text: buf.text });
+      }
+    }
+    return out;
+  }
+
+  /** Clears all in-memory buffers on vault lock so no secrets/plaintext remain in memory. */
+  clearAll(): void {
+    this.buffers = {};
+    this.readSeq += 1;
+  }
 }
