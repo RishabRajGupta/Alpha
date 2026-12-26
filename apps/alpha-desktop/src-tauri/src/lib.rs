@@ -379,6 +379,50 @@ impl SessionVault {
     }
 }
 
+struct SessionReadContext {
+    repo_path: PathBuf,
+    passphrase: Zeroizing<Vec<u8>>,
+    identity_seed: Option<[u8; 32]>,
+    storage_entries: Vec<StorageNodeEntry>,
+    last_verified_ok: Option<bool>,
+    last_verified_ms: Option<u64>,
+}
+
+fn extract_session_read_context(vault: &SessionVault) -> Result<SessionReadContext, ApiError> {
+    let s = vault
+        .session
+        .as_ref()
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-AUTH-001: vault is locked"))?;
+    let identity_seed = if LocalRepo::is_identity_wrapped(&s.repo_path) {
+        read_global_identity_key(vault, Some(&s.repo_path))
+    } else {
+        None
+    };
+    Ok(SessionReadContext {
+        repo_path: s.repo_path.clone(),
+        passphrase: s.passphrase.clone(),
+        identity_seed,
+        storage_entries: s.storage_entries.clone(),
+        last_verified_ok: s.last_verified_ok,
+        last_verified_ms: s.last_verified_ms,
+    })
+}
+
+fn open_repo_for_read_context(ctx: &SessionReadContext) -> Result<LocalRepo, ApiError> {
+    let mut rng = OsRng;
+    if LocalRepo::is_identity_wrapped(&ctx.repo_path) {
+        let seed = ctx.identity_seed.ok_or_else(|| {
+            ApiError::from_msg("ALPHA-E-AUTH-001: device identity unavailable for unlock")
+        })?;
+        let id = alpha_crypto::identity_from_seed(&seed);
+        LocalRepo::open_with_identity(&ctx.repo_path, &mut rng, &id)
+            .map_err(|e| ApiError::from_msg(e.to_string()))
+    } else {
+        LocalRepo::open(&ctx.repo_path, &mut rng, &ctx.passphrase)
+            .map_err(|e| ApiError::from_msg(e.to_string()))
+    }
+}
+
 fn global_alpha_dir(vault: &SessionVault) -> PathBuf {
     if let Some(ref custom) = vault.identity_dir_override {
         return custom.clone();
@@ -806,31 +850,44 @@ fn materialize_snapshot(
 }
 
 fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
-    let ek = s
-        .repo
+    build_status_dto_from_parts(
+        &s.repo,
+        &s.repo_path,
+        &s.storage_entries,
+        s.last_verified_ok,
+        s.last_verified_ms,
+    )
+}
+
+fn build_status_dto_from_parts(
+    repo: &LocalRepo,
+    repo_path: &Path,
+    storage_entries: &[StorageNodeEntry],
+    last_verified_ok: Option<bool>,
+    last_verified_ms: Option<u64>,
+) -> Result<RepoStatusDto, ApiError> {
+    let ek = repo
         .active_epoch_keys()
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let (active_branch, head_oid) = match read_head(&s.repo) {
+    let (active_branch, head_oid) = match read_head(repo) {
         Ok(HeadTarget::Ref(ref_id)) => {
-            let ct = s
-                .repo
+            let ct = repo
                 .get_ref_meta_ciphertext(&ref_id)
                 .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            let meta = open_ref_meta(&ek.metadata_key, s.repo.project_id(), &ref_id, &ct)
+            let meta = open_ref_meta(&ek.metadata_key, repo.project_id(), &ref_id, &ct)
                 .map_err(|e| ApiError::from_msg(e.to_string()))?;
             (meta.name.clone(), sm.head(&ref_id).map(|(_, oid)| oid))
         }
         Ok(HeadTarget::Detached(oid)) => ("detached".to_string(), Some(oid)),
         Err(_) => {
             if let Some((&ref_id, &(_, oid))) = sm.heads().iter().next() {
-                let name = s
-                    .repo
+                let name = repo
                     .get_ref_meta_ciphertext(&ref_id)
                     .ok()
                     .and_then(|ct| {
-                        open_ref_meta(&ek.metadata_key, s.repo.project_id(), &ref_id, &ct).ok()
+                        open_ref_meta(&ek.metadata_key, repo.project_id(), &ref_id, &ct).ok()
                     })
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| "main".to_string());
@@ -842,11 +899,10 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
     };
 
     // Compute workspace changes against head tree
-    let ws = scan_worktree(&s.repo_path)?;
-    let changes = compute_workspace_changes(&s.repo, head_oid, &ws)?;
+    let ws = scan_worktree(repo_path)?;
+    let changes = compute_workspace_changes(repo, head_oid, &ws)?;
 
-    let repo_name = s
-        .repo_path
+    let repo_name = repo_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "alpha-repo".to_string());
@@ -856,16 +912,15 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
         .map(|h| h[..12].to_string())
         .unwrap_or_else(|| "unborn".to_string());
 
-    let (object_count, chunk_count) = s.repo.counters();
-    let my_role = s
-        .repo
+    let (object_count, chunk_count) = repo.counters();
+    let my_role = repo
         .keystore()
         .get_identity_keys()
         .ok()
         .and_then(|id| {
             let nid = hex_encode(&id.signing_public);
             alpha_store::load_or_init_policy(
-                &s.repo.alpha_dir(),
+                &repo.alpha_dir(),
                 &nid,
                 &id.signing_secret,
                 unix_now_ms(),
@@ -877,18 +932,18 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
 
     Ok(RepoStatusDto {
         unlocked: true,
-        repo_path: s.repo_path.to_string_lossy().into_owned(),
+        repo_path: repo_path.to_string_lossy().into_owned(),
         repo_name,
-        project_id_hex: hex_encode(s.repo.project_id()),
+        project_id_hex: hex_encode(repo.project_id()),
         active_branch,
         head_hash,
         head_short,
-        durability: durability_dto_for_session(s),
+        durability: durability_dto_with_entries(repo, storage_entries),
         changes,
         object_count,
         chunk_count,
-        last_verified_ok: s.last_verified_ok,
-        last_verified_ms: s.last_verified_ms,
+        last_verified_ok,
+        last_verified_ms,
         my_role,
     })
 }
@@ -1414,21 +1469,25 @@ pub fn repo_log_inner(
 ) -> Result<Vec<SnapshotDto>, ApiError> {
     let s = require_session(vault)?;
     absorb_pending_incoming(s)?;
-    let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
+    repo_log_from_repo(&s.repo, limit)
+}
+
+fn repo_log_from_repo(repo: &LocalRepo, limit: usize) -> Result<Vec<SnapshotDto>, ApiError> {
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let head = match read_head(&s.repo)? {
+    let head = match read_head(repo)? {
         HeadTarget::Ref(id) => sm.head(&id).map(|(_, oid)| oid),
         HeadTarget::Detached(oid) => Some(oid),
     };
     let Some(head_oid) = head else {
         return Ok(Vec::new());
     };
-    let ids = traverse_snapshot_ancestors(&s.repo, &head_oid)
+    let ids = traverse_snapshot_ancestors(repo, &head_oid)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let mut out = Vec::new();
     for oid in ids.into_iter().take(limit.max(1)) {
         let snap =
-            load_verified_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
+            load_verified_snapshot(repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
         let full = hex_encode(oid.as_bytes());
         out.push(SnapshotDto {
             short_id: full[..12].to_string(),
@@ -1447,37 +1506,51 @@ pub fn repo_log_inner(
     Ok(out)
 }
 
-pub fn repo_verify_inner(vault: &mut SessionVault) -> Result<VerifyReportDto, ApiError> {
-    let s = require_session(vault)?;
+fn repo_verify_from_repo<F>(repo: &LocalRepo, mut on_progress: F) -> Result<VerifyReportDto, ApiError>
+where
+    F: FnMut(u8),
+{
     let now_ms = OsClock.now_ms();
-    let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
+    on_progress(10);
+    let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let mut visited = BTreeSet::new();
+    let mut to_verify = BTreeSet::new();
     for (_, oid) in sm.heads().values() {
-        for anc in traverse_snapshot_ancestors(&s.repo, oid)
+        for anc in traverse_snapshot_ancestors(repo, oid)
             .map_err(|e| ApiError::from_msg(e.to_string()))?
         {
-            if visited.insert(anc) {
-                let _ = load_verified_snapshot(&s.repo, &anc)
-                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
-                let _ = checkout_snapshot(&s.repo, &anc)
-                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
-            }
+            to_verify.insert(anc);
         }
     }
-    let reflog_entries = s
-        .repo
+    let total = to_verify.len().max(1);
+    let mut verified_count = 0usize;
+    for anc in &to_verify {
+        let _ =
+            load_verified_snapshot(repo, anc).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let _ = checkout_snapshot(repo, anc).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        verified_count += 1;
+        let pct = 15 + ((verified_count * 80) / total) as u8;
+        on_progress(pct.min(95));
+    }
+    let reflog_entries = repo
         .list_reflog_bytes()
         .map_err(|e| ApiError::from_msg(e.to_string()))?
         .len();
-    s.last_verified_ok = Some(true);
-    s.last_verified_ms = Some(now_ms);
+    on_progress(100);
     Ok(VerifyReportDto {
         ok: true,
-        snapshots_verified: visited.len(),
+        snapshots_verified: verified_count,
         reflog_entries,
         timestamp_ms: now_ms,
     })
+}
+
+pub fn repo_verify_inner(vault: &mut SessionVault) -> Result<VerifyReportDto, ApiError> {
+    let s = require_session(vault)?;
+    let report = repo_verify_from_repo(&s.repo, |_| {})?;
+    s.last_verified_ok = Some(true);
+    s.last_verified_ms = Some(report.timestamp_ms);
+    Ok(report)
 }
 
 pub fn repo_branch_list_inner(vault: &mut SessionVault) -> Result<Vec<BranchDto>, ApiError> {
@@ -2747,11 +2820,28 @@ fn repo_lock(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<(), ApiErro
 #[tauri::command]
 async fn repo_status(app: tauri::AppHandle) -> Result<RepoStatusDto, ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Mutex<SessionVault>>();
-        let mut vault = state
-            .lock()
-            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-        repo_status_inner(&mut vault)
+        let ctx = {
+            let state = app.state::<Mutex<SessionVault>>();
+            let mut vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            let s = require_session(&mut vault)?;
+            if s.p2p_node
+                .as_ref()
+                .is_some_and(|n| n.has_pending_incoming())
+            {
+                absorb_pending_incoming(s)?;
+            }
+            extract_session_read_context(&vault)?
+        };
+        let repo = open_repo_for_read_context(&ctx)?;
+        build_status_dto_from_parts(
+            &repo,
+            &ctx.repo_path,
+            &ctx.storage_entries,
+            ctx.last_verified_ok,
+            ctx.last_verified_ms,
+        )
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -2943,11 +3033,15 @@ async fn repo_snapshot(app: tauri::AppHandle, message: String) -> Result<Snapsho
 #[tauri::command]
 async fn repo_log(app: tauri::AppHandle, limit: usize) -> Result<Vec<SnapshotDto>, ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Mutex<SessionVault>>();
-        let mut vault = state
-            .lock()
-            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-        repo_log_inner(&mut vault, limit)
+        let ctx = {
+            let state = app.state::<Mutex<SessionVault>>();
+            let vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            extract_session_read_context(&vault)?
+        };
+        let repo = open_repo_for_read_context(&ctx)?;
+        repo_log_from_repo(&repo, limit)
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -2955,12 +3049,43 @@ async fn repo_log(app: tauri::AppHandle, limit: usize) -> Result<Vec<SnapshotDto
 
 #[tauri::command]
 async fn repo_verify(app: tauri::AppHandle) -> Result<VerifyReportDto, ApiError> {
+    let app_for_task = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Mutex<SessionVault>>();
-        let mut vault = state
-            .lock()
-            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-        repo_verify_inner(&mut vault)
+        let ctx = {
+            let state = app_for_task.state::<Mutex<SessionVault>>();
+            let vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            extract_session_read_context(&vault)?
+        };
+        let repo = open_repo_for_read_context(&ctx)?;
+        let report = repo_verify_from_repo(&repo, |pct| {
+            let (st, ph) = if pct >= 100 {
+                ("synced", "synced")
+            } else {
+                ("verifying", "verifying")
+            };
+            let _ = app_for_task.emit(
+                "alpha://sync-status",
+                SyncStatusEvent {
+                    state: st.to_string(),
+                    phase: ph.to_string(),
+                    progress_pct: pct,
+                    last_synced_at: if pct >= 100 { Some(unix_now_ms()) } else { None },
+                    behind_count: 0,
+                    updated: false,
+                    error: None,
+                },
+            );
+        })?;
+        if let Ok(mut vault) = app_for_task.state::<Mutex<SessionVault>>().lock()
+            && let Some(ref mut s) = vault.session
+            && s.repo_path == ctx.repo_path
+        {
+            s.last_verified_ok = Some(true);
+            s.last_verified_ms = Some(report.timestamp_ms);
+        }
+        Ok(report)
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -4454,16 +4579,34 @@ pub fn repo_snapshot_inspect_inner(
     oid_hex: &str,
 ) -> Result<SnapshotInspectDto, ApiError> {
     let s = require_session(vault)?;
+    repo_snapshot_inspect_from_repo(
+        &s.repo,
+        &s.repo_path,
+        &s.storage_entries,
+        s.last_verified_ok,
+        s.last_verified_ms,
+        oid_hex,
+    )
+}
+
+fn repo_snapshot_inspect_from_repo(
+    repo: &LocalRepo,
+    repo_path: &Path,
+    storage_entries: &[StorageNodeEntry],
+    last_verified_ok: Option<bool>,
+    last_verified_ms: Option<u64>,
+    oid_hex: &str,
+) -> Result<SnapshotInspectDto, ApiError> {
     let raw = hex_decode_32(oid_hex.trim())?;
     let oid = ObjectId::from(raw);
     let snap =
-        load_verified_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        load_verified_snapshot(repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let next_entries =
-        checkout_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        checkout_snapshot(repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let parent_oid = snap.body.parents.first().copied();
     let prev_entries = match parent_oid {
         Some(pid) => {
-            checkout_snapshot(&s.repo, &pid).map_err(|e| ApiError::from_msg(e.to_string()))?
+            checkout_snapshot(repo, &pid).map_err(|e| ApiError::from_msg(e.to_string()))?
         }
         None => BTreeMap::new(),
     };
@@ -4524,9 +4667,15 @@ pub fn repo_snapshot_inspect_inner(
         }
     }
 
-    let branch = build_status_dto(s)
-        .map(|st| st.active_branch)
-        .unwrap_or_else(|_| "main".to_string());
+    let branch = build_status_dto_from_parts(
+        repo,
+        repo_path,
+        storage_entries,
+        last_verified_ok,
+        last_verified_ms,
+    )
+    .map(|st| st.active_branch)
+    .unwrap_or_else(|_| "main".to_string());
     let full_oid = hex_encode(oid.as_bytes());
     Ok(SnapshotInspectDto {
         short_id: full_oid[..12].to_string(),
@@ -4694,11 +4843,22 @@ async fn repo_snapshot_inspect(
     oid: String,
 ) -> Result<SnapshotInspectDto, ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Mutex<SessionVault>>();
-        let mut vault = state
-            .lock()
-            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-        repo_snapshot_inspect_inner(&mut vault, &oid)
+        let ctx = {
+            let state = app.state::<Mutex<SessionVault>>();
+            let vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            extract_session_read_context(&vault)?
+        };
+        let repo = open_repo_for_read_context(&ctx)?;
+        repo_snapshot_inspect_from_repo(
+            &repo,
+            &ctx.repo_path,
+            &ctx.storage_entries,
+            ctx.last_verified_ok,
+            ctx.last_verified_ms,
+            &oid,
+        )
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -5294,25 +5454,28 @@ fn compute_line_diff(old_bytes: &[u8], new_bytes: &[u8]) -> (usize, usize, Vec<D
 #[tauri::command]
 async fn repo_working_diff(app: tauri::AppHandle) -> Result<WorkingDiffDto, ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Mutex<SessionVault>>();
-        let mut vault = state
-            .lock()
-            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-        let s = require_session(&mut vault)?;
-        let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
+        let ctx = {
+            let state = app.state::<Mutex<SessionVault>>();
+            let vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            extract_session_read_context(&vault)?
+        };
+        let repo = open_repo_for_read_context(&ctx)?;
+        let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let head_oid = match read_head(&s.repo) {
+        let head_oid = match read_head(&repo) {
             Ok(HeadTarget::Ref(ref_id)) => sm.head(&ref_id).map(|(_, oid)| oid),
             Ok(HeadTarget::Detached(oid)) => Some(oid),
             Err(_) => sm.heads().values().next().map(|(_, oid)| *oid),
         };
         let committed = match head_oid {
             Some(oid) => {
-                checkout_snapshot(&s.repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?
+                checkout_snapshot(&repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?
             }
             None => BTreeMap::new(),
         };
-        let ws = scan_worktree(&s.repo_path)?;
+        let ws = scan_worktree(&ctx.repo_path)?;
 
         let mut total_additions = 0usize;
         let mut total_deletions = 0usize;

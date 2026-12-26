@@ -13,7 +13,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { alphaApi } from "../api/tauri";
+import { alphaApi, normalizeError } from "../api/tauri";
 import type { FileTreeNode, RepoStatus, SnapshotInspect, SnapshotItem, WorkingDiff } from "../types/alpha";
 import {
   alphaSyntaxHighlightExtension,
@@ -90,6 +90,7 @@ export function WorkspaceView({
   const [leftTab, setLeftTab] = useState<"files" | "changes">("files");
   const [tree, setTree] = useState<FileTreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [createKind, setCreateKind] = useState<"file" | "dir" | null>(null);
@@ -198,11 +199,12 @@ export function WorkspaceView({
 
   const loadTree = useCallback(async () => {
     setTreeLoading(true);
+    setTreeError(null);
     try {
       const nodes = await alphaApi.repoListTree();
       setTree(nodes);
-    } catch {
-      setTree([]);
+    } catch (err) {
+      setTreeError(normalizeError(err).message);
     } finally {
       setTreeLoading(false);
     }
@@ -685,6 +687,13 @@ export function WorkspaceView({
             treeLoading && tree.length === 0 ? (
               <div style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>
                 Loading files…
+              </div>
+            ) : treeError && tree.length === 0 ? (
+              <div style={{ padding: 14, fontSize: 12, color: "var(--status-red)", display: "flex", flexDirection: "column", gap: 8 }}>
+                <span>{treeError}</span>
+                <button type="button" className="btn btn-secondary btn-sm" style={{ alignSelf: "flex-start" }} onClick={() => void loadTree()}>
+                  Retry
+                </button>
               </div>
             ) : filteredFlat ? (
               filteredFlat.length === 0 ? (

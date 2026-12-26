@@ -766,3 +766,106 @@ fn large_file_diff_uses_similar_and_oversize_returns_no_fake_counts() {
     assert_eq!(h_lines.len(), 1);
     assert_eq!(h_lines[0].text, "Diff too large to show");
 }
+
+#[test]
+fn profile_repo_operations_timing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+    let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true)
+        .expect("init");
+    for d in 0..5 {
+        let sub = dir.path().join(format!("mod_{d}"));
+        fs::create_dir_all(&sub).expect("mkdir");
+        for f in 0..20 {
+            fs::write(
+                sub.join(format!("file_{f}.rs")),
+                format!("pub fn f_{d}_{f}() -> usize {{ {d} + {f} }}\n").repeat(20),
+            )
+            .expect("write");
+        }
+        let _ = repo_snapshot_inner(&mut vault, &format!("snap {d}")).expect("snap");
+    }
+    fs::write(dir.path().join("mod_0/file_0.rs"), "pub fn changed() {}\n").expect("edit");
+
+    let t0 = std::time::Instant::now();
+    let st = repo_status_inner(&mut vault).expect("status");
+    let status_ms = t0.elapsed().as_millis();
+    assert_eq!(st.changes.len(), 1);
+
+    let t1 = std::time::Instant::now();
+    let log = repo_log_inner(&mut vault, 50).expect("log");
+    let log_ms = t1.elapsed().as_millis();
+    assert_eq!(log.len(), 5);
+
+    let t2 = std::time::Instant::now();
+    let rep = repo_verify_inner(&mut vault).expect("verify");
+    let verify_ms = t2.elapsed().as_millis();
+    assert!(rep.ok);
+
+    eprintln!(
+        "[PROFILE] status={}ms log={}ms verify={}ms (snapshots={})",
+        status_ms, log_ms, verify_ms, rep.snapshots_verified
+    );
+}
+
+#[test]
+fn lock_free_read_context_holds_mutex_under_5ms() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let vault = Mutex::new(SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    });
+    {
+        let mut g = vault.lock().expect("lock");
+        let _ = repo_init_inner(&mut g, &dir.path().to_string_lossy(), "pw", 1, true)
+            .expect("init");
+        fs::write(dir.path().join("a.txt"), b"hello\n").expect("write");
+        let _ = repo_snapshot_inner(&mut g, "snap 1").expect("snap");
+    }
+
+    let t_lock = std::time::Instant::now();
+    let ctx = {
+        let g = vault.lock().expect("lock");
+        extract_session_read_context(&g).expect("ctx")
+    };
+    let lock_hold_us = t_lock.elapsed().as_micros();
+
+    // Heavy verify + status + log run completely outside the vault mutex.
+    let repo = open_repo_for_read_context(&ctx).expect("open");
+    let mut pcts = Vec::new();
+    let rep = repo_verify_from_repo(&repo, |p| pcts.push(p)).expect("verify");
+    assert!(rep.ok);
+    assert_eq!(pcts.first().copied(), Some(10));
+    assert_eq!(pcts.last().copied(), Some(100));
+    let st = build_status_dto_from_parts(
+        &repo,
+        &ctx.repo_path,
+        &ctx.storage_entries,
+        ctx.last_verified_ok,
+        ctx.last_verified_ms,
+    )
+    .expect("status");
+    assert_eq!(st.active_branch, "main");
+    let log = repo_log_from_repo(&repo, 10).expect("log");
+    assert_eq!(log.len(), 1);
+    assert!(
+        lock_hold_us < 5000,
+        "expected mutex hold < 5ms, got {lock_hold_us}us"
+    );
+    eprintln!("[PROFILE-AFTER] mutex_hold={}us", lock_hold_us);
+}

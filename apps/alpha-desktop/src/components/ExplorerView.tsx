@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { alphaApi } from "../api/tauri";
+import { alphaApi, normalizeError } from "../api/tauri";
 import type { FileTreeNode, RepoStatus } from "../types/alpha";
 
 interface Props {
@@ -382,6 +382,7 @@ function FileTreeBranch({
 export function ExplorerView({ status, onCopy, onNotify }: Props) {
   const [tree, setTree] = useState<FileTreeNode[]>([]);
   const [loading, setLoading] = useState(true);
+  const [treeError, setTreeError] = useState<string | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [fileFilter, setFileFilter] = useState("");
   const [filesViewMode, setFilesViewMode] = useState<"tree" | "map">("tree");
@@ -389,15 +390,20 @@ export function ExplorerView({ status, onCopy, onNotify }: Props) {
 
   const loadTree = useCallback(async () => {
     setLoading(true);
+    setTreeError(null);
     try {
       const nodes = await alphaApi.repoListTree();
       setTree(nodes);
-    } catch {
-      setTree([]);
+    } catch (err) {
+      const msg = normalizeError(err).message;
+      setTreeError(msg);
+      if (onNotify) {
+        onNotify("error", "Could not load file tree", msg);
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onNotify]);
 
   useEffect(() => {
     void loadTree();
@@ -413,7 +419,7 @@ export function ExplorerView({ status, onCopy, onNotify }: Props) {
       }
     } catch (err) {
       if (onNotify) {
-        onNotify("error", "Could not open file", String(err));
+        onNotify("error", "Could not open file", normalizeError(err).message);
       }
     }
   };
@@ -426,7 +432,7 @@ export function ExplorerView({ status, onCopy, onNotify }: Props) {
       }
     } catch (err) {
       if (onNotify) {
-        onNotify("error", "Could not reveal file", String(err));
+        onNotify("error", "Could not reveal file", normalizeError(err).message);
       }
     }
   };
@@ -486,7 +492,39 @@ export function ExplorerView({ status, onCopy, onNotify }: Props) {
 
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <div style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: "auto" }}>
-          {filteredTree.length === 0 ? (
+          {treeError && tree.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                padding: "8px 16px",
+                background: "var(--status-red-bg)",
+                borderBottom: "1px solid var(--status-red-border)",
+                fontSize: 12,
+                color: "var(--status-red)",
+              }}
+            >
+              <span className="truncate">{treeError}</span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadTree()}>
+                Retry
+              </button>
+            </div>
+          )}
+          {loading && tree.length === 0 ? (
+            <div className="empty-state" style={{ height: "100%" }}>
+              Loading repository files…
+            </div>
+          ) : treeError && tree.length === 0 ? (
+            <div className="empty-state" style={{ height: "100%" }}>
+              <div style={{ color: "var(--status-red)", fontWeight: 500 }}>Could not load files</div>
+              <div className="muted" style={{ fontSize: 12, maxWidth: 420 }}>{treeError}</div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadTree()}>
+                Retry
+              </button>
+            </div>
+          ) : filteredTree.length === 0 ? (
             <div style={{ padding: 28, fontSize: 12, color: "var(--text-muted)", textAlign: "center" }}>
               {fileFilter ? "No matching files." : "No files in working directory."}
             </div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { alphaApi } from "../api/tauri";
+import { alphaApi, normalizeError } from "../api/tauri";
 import type { DependencyGraph, DepNode } from "../types/alpha";
 
 interface Props {
@@ -33,6 +33,7 @@ function groupColor(_group: string, _groups: string[]): string {
 export function DependenciesView({ onCopy, onNotify }: Props) {
   const [graph, setGraph] = useState<DependencyGraph | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
@@ -42,12 +43,15 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
 
   const loadGraph = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const g = await alphaApi.repoDependencyGraph();
       setGraph(g);
       setSelectedId((prev) => (prev && g.nodes.some((n) => n.id === prev) ? prev : null));
     } catch (err) {
-      onNotify("error", "Failed to analyze dependencies", String(err));
+      const msg = normalizeError(err).message;
+      setError(msg);
+      onNotify("error", "Failed to analyze dependencies", msg);
     } finally {
       setLoading(false);
     }
@@ -155,7 +159,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
         onNotify("warning", res.message, relPath);
       }
     } catch (err) {
-      onNotify("error", "Could not open file", String(err));
+      onNotify("error", "Could not open file", normalizeError(err).message);
     }
   };
 
@@ -248,9 +252,17 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
             }
           }}
         >
-          {loading ? (
+          {loading && !graph ? (
             <div className="empty-state" style={{ height: "100%" }}>
               Scanning static imports across workspace…
+            </div>
+          ) : error && !graph ? (
+            <div className="empty-state" style={{ height: "100%" }}>
+              <div style={{ color: "var(--status-red)", fontWeight: 500 }}>Failed to analyze dependencies</div>
+              <div className="muted" style={{ fontSize: 12, maxWidth: 420 }}>{error}</div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadGraph()}>
+                Retry
+              </button>
             </div>
           ) : !graph || graph.nodes.length === 0 ? (
             <div className="empty-state" style={{ height: "100%" }}>
