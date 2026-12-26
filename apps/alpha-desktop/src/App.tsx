@@ -627,6 +627,7 @@ export function App() {
                 snapshots={snapshots}
                 busy={busy}
                 onRefresh={() => void refreshAll().catch((e) => handleError("Refresh failed", e))}
+                onRefreshStatus={() => void alphaApi.repoStatus().then(setStatus).catch(() => {})}
                 onCopy={copyText}
                 onWarn={(title, detail) => pushToast({ kind: "warning", title, detail })}
                 onCommitSnapshot={async (message) => {
@@ -978,7 +979,21 @@ export function App() {
             onClick={() => setUnlockCelebration(null)}
           >
             <div className="commit-badge-wrap">
+              <span className="commit-orb-glow unlock-orb-glow" />
               <span className="commit-ring-ripple unlock-ring-ripple" />
+              <span className="commit-ring-ripple-2 unlock-ring-ripple-2" />
+              {[0, 45, 90, 135, 180, 225, 270, 315].map((deg, idx) => (
+                <span
+                  key={deg}
+                  className="celebration-spark"
+                  style={
+                    {
+                      "--ang": `${deg}deg`,
+                      background: idx % 2 === 0 ? "#818cf8" : "#38bdf8",
+                    } as React.CSSProperties
+                  }
+                />
+              ))}
               <svg className="unlock-circle-svg" viewBox="0 0 64 64">
                 <circle className="unlock-circle-bg" cx="32" cy="32" r="28" />
                 <rect
@@ -987,24 +1002,31 @@ export function App() {
                   width="20"
                   height="14"
                   rx="3.5"
-                  fill="rgba(165, 180, 252, 0.2)"
-                  stroke="#c7d2fe"
+                  fill="rgba(165, 180, 252, 0.24)"
+                  stroke="#e0e7ff"
                   strokeWidth="2"
                 />
+                <circle cx="32" cy="37" r="2" fill="#e0e7ff" />
                 <path
                   className="unlock-shackle"
                   d="M26 30v-5.5a6 6 0 0 1 12 0V27"
                   fill="none"
-                  stroke="#c7d2fe"
-                  strokeWidth="2.2"
+                  stroke="#e0e7ff"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                 />
               </svg>
             </div>
-            <div style={{ fontSize: 16, fontWeight: 600, color: "#ffffff", letterSpacing: "-0.015em" }}>
-              Unlocked
-            </div>
-            <div className="pill mono" style={{ fontSize: 12, color: "#c7d2fe", borderColor: "rgba(129, 140, 248, 0.35)", background: "rgba(99, 102, 241, 0.14)" }}>
+            <div className="celebration-title">Unlocked</div>
+            <div
+              className="pill mono celebration-meta"
+              style={{
+                fontSize: 12.5,
+                color: "#e0e7ff",
+                borderColor: "rgba(129, 140, 248, 0.42)",
+                background: "rgba(99, 102, 241, 0.18)",
+              }}
+            >
               {unlockCelebration.repoName} · {unlockCelebration.branch}
             </div>
           </div>
@@ -1020,19 +1042,34 @@ export function App() {
         >
           <div className="commit-celebration-card" onClick={() => setCommitCelebration(null)}>
             <div className="commit-badge-wrap">
+              <span className="commit-orb-glow" />
               <span className="commit-ring-ripple" />
+              <span className="commit-ring-ripple-2" />
+              {[0, 45, 90, 135, 180, 225, 270, 315].map((deg, idx) => (
+                <span
+                  key={deg}
+                  className="celebration-spark"
+                  style={
+                    {
+                      "--ang": `${deg}deg`,
+                      background: idx % 2 === 0 ? "#34d399" : "#a5b4fc",
+                    } as React.CSSProperties
+                  }
+                />
+              ))}
               <svg className="commit-circle-svg" viewBox="0 0 64 64">
                 <circle className="commit-circle-bg" cx="32" cy="32" r="28" />
                 <path className="commit-check-path" d="M20 33.5 28.5 42 44 24.5" />
               </svg>
             </div>
-            <div style={{ fontSize: 16, fontWeight: 600, color: "#ffffff", letterSpacing: "-0.015em" }}>
-              Committed
-            </div>
-            <div className="truncate" style={{ maxWidth: 300, fontSize: 13, color: "var(--text-secondary)" }}>
+            <div className="celebration-title">Committed</div>
+            <div
+              className="truncate celebration-meta"
+              style={{ maxWidth: 310, fontSize: 13.5, color: "var(--text-secondary)" }}
+            >
               {commitCelebration.message}
             </div>
-            <div className="pill pill-emerald mono" style={{ fontSize: 12 }}>
+            <div className="pill pill-emerald mono celebration-meta" style={{ fontSize: 12.5 }}>
               {commitCelebration.branch} · @{commitCelebration.shortId}
             </div>
           </div>
