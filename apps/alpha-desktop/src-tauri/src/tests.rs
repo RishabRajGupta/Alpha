@@ -780,8 +780,8 @@ fn profile_repo_operations_timing() {
         }),
         identity_dir_override: Some(id_dir.path().to_path_buf()),
     };
-    let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true)
-        .expect("init");
+    let _ =
+        repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true).expect("init");
     for d in 0..5 {
         let sub = dir.path().join(format!("mod_{d}"));
         fs::create_dir_all(&sub).expect("mkdir");
@@ -832,8 +832,8 @@ fn lock_free_read_context_holds_mutex_under_5ms() {
     });
     {
         let mut g = vault.lock().expect("lock");
-        let _ = repo_init_inner(&mut g, &dir.path().to_string_lossy(), "pw", 1, true)
-            .expect("init");
+        let _ =
+            repo_init_inner(&mut g, &dir.path().to_string_lossy(), "pw", 1, true).expect("init");
         fs::write(dir.path().join("a.txt"), b"hello\n").expect("write");
         let _ = repo_snapshot_inner(&mut g, "snap 1").expect("snap");
     }

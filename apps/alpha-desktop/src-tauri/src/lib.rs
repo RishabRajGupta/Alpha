@@ -1506,7 +1506,10 @@ fn repo_log_from_repo(repo: &LocalRepo, limit: usize) -> Result<Vec<SnapshotDto>
     Ok(out)
 }
 
-fn repo_verify_from_repo<F>(repo: &LocalRepo, mut on_progress: F) -> Result<VerifyReportDto, ApiError>
+fn repo_verify_from_repo<F>(
+    repo: &LocalRepo,
+    mut on_progress: F,
+) -> Result<VerifyReportDto, ApiError>
 where
     F: FnMut(u8),
 {
@@ -1516,8 +1519,8 @@ where
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let mut to_verify = BTreeSet::new();
     for (_, oid) in sm.heads().values() {
-        for anc in traverse_snapshot_ancestors(repo, oid)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?
+        for anc in
+            traverse_snapshot_ancestors(repo, oid).map_err(|e| ApiError::from_msg(e.to_string()))?
         {
             to_verify.insert(anc);
         }
@@ -1525,8 +1528,7 @@ where
     let total = to_verify.len().max(1);
     let mut verified_count = 0usize;
     for anc in &to_verify {
-        let _ =
-            load_verified_snapshot(repo, anc).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let _ = load_verified_snapshot(repo, anc).map_err(|e| ApiError::from_msg(e.to_string()))?;
         let _ = checkout_snapshot(repo, anc).map_err(|e| ApiError::from_msg(e.to_string()))?;
         verified_count += 1;
         let pct = 15 + ((verified_count * 80) / total) as u8;
@@ -3071,7 +3073,11 @@ async fn repo_verify(app: tauri::AppHandle) -> Result<VerifyReportDto, ApiError>
                     state: st.to_string(),
                     phase: ph.to_string(),
                     progress_pct: pct,
-                    last_synced_at: if pct >= 100 { Some(unix_now_ms()) } else { None },
+                    last_synced_at: if pct >= 100 {
+                        Some(unix_now_ms())
+                    } else {
+                        None
+                    },
                     behind_count: 0,
                     updated: false,
                     error: None,
@@ -4599,8 +4605,7 @@ fn repo_snapshot_inspect_from_repo(
 ) -> Result<SnapshotInspectDto, ApiError> {
     let raw = hex_decode_32(oid_hex.trim())?;
     let oid = ObjectId::from(raw);
-    let snap =
-        load_verified_snapshot(repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let snap = load_verified_snapshot(repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let next_entries =
         checkout_snapshot(repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let parent_oid = snap.body.parents.first().copied();
