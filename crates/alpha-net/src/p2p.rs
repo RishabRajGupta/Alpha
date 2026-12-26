@@ -194,6 +194,7 @@ struct StoredInviteRecord {
 pub struct RedeemedInvite {
     pub project_id: [u8; 16],
     pub inviter_node_id: [u8; 32],
+    pub inviter_ticket: String,
     pub authority_pk: [u8; 32],
     pub epochs: BTreeMap<u64, EpochSecret>,
     pub policy: Option<PolicyManifest>,
@@ -1089,6 +1090,31 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                 }
                             }
                             SyncMessage::DirectoryQuery {
+                                project_id,
+                                chunk_ids,
+                            } if *project_id == [0u8; 16] && chunk_ids.is_empty() => {
+                                let msg = match guard
+                                    .alpha_dir
+                                    .as_deref()
+                                    .and_then(|ad| LocalRepo::read_project_id(ad).ok())
+                                {
+                                    Some(pid) => {
+                                        let mut padded = [0u8; 32];
+                                        padded[..16].copy_from_slice(&pid);
+                                        SyncMessage::DirectoryAnswer {
+                                            holdings: vec![([0u8; 32], vec![padded])],
+                                        }
+                                    }
+                                    None => SyncMessage::Error {
+                                        code: WireErrorCode::NotFound,
+                                        detail: "no repository configured on peer".to_string(),
+                                    },
+                                };
+                                SyncEnvelope::new(env.request_id, msg)
+                                    .encode_frame()
+                                    .unwrap_or_default()
+                            }
+                            SyncMessage::DirectoryQuery {
                                 project_id: _,
                                 chunk_ids,
                             } if chunk_ids == &[[0xFEu8; 32]] => {
@@ -1413,7 +1439,7 @@ impl AlphaP2pNode {
                 }
             }
         }
-        guard.authority.set_trusted_authors(authors);
+        guard.authority.add_trusted_authors(authors);
 
         let local_entries = repo.list_reflog_bytes()?;
         if local_entries.is_empty() {
@@ -2038,9 +2064,11 @@ impl AlphaP2pNode {
                 let epochs =
                     UnlockedKeyStore::open_epochs_from_invite(joiner_identity, sealed_epochs, &aad)
                         .map_err(|_| NetError::RemoteRejected(WireErrorCode::NotAuthorized))?;
+                let inviter_ticket = encode_ticket(&inv.inviter_addr, &authority_pk, &peer_cert)?;
                 Ok(RedeemedInvite {
                     project_id,
                     inviter_node_id: inv.inviter_node_id,
+                    inviter_ticket,
                     authority_pk,
                     epochs,
                     policy,

@@ -869,6 +869,11 @@ impl<C: Clock> AuthorityGroup<C> {
         self.trusted_authors = authors.into_iter().collect();
     }
 
+    /// Appends authorized author public keys without removing existing trusted authors.
+    pub fn add_trusted_authors(&mut self, authors: Vec<[u8; 32]>) {
+        self.trusted_authors.extend(authors);
+    }
+
     /// Verifies and registers a `NodeCert` signed by `authority_root_pk`.
     pub fn register_node_cert(
         &mut self,

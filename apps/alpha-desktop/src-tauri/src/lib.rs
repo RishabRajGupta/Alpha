@@ -37,7 +37,7 @@ use alpha_refs::{
 };
 use alpha_store::{
     DurabilityState, KEYSTORE_SALT_LEN, KeychainIdentityStore, LocalRepo, PersistedReplica,
-    ProjectIndexEntry, ProjectIndexStore, REPO_DIR_NAME, UnlockedKeyStore,
+    ProjectIndexEntry, ProjectIndexStore, REPO_DIR_NAME,
 };
 use alpha_vcs::{
     AlphaIgnore, CheckedOutEntry, ObjectStore, WorkspaceEntry, build_tree_from_workspace,
@@ -894,6 +894,12 @@ fn ensure_cluster(s: &mut UnlockedSession, now_ms: u64) -> Result<(), ApiError> 
     let (auth_sk, auth_pk) = ed25519_generate(&mut rng);
     let mut authority = AuthorityGroup::new(FixedClock(now_ms), root_pk, vec![auth_sk], 1)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let id_keys = s
+        .repo
+        .keystore()
+        .get_identity_keys()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    authority.set_trusted_authors(vec![id_keys.signing_public]);
     let mut nodes = BTreeMap::new();
     let mut certs = BTreeMap::new();
     for entry in &s.storage_entries {
@@ -940,25 +946,13 @@ pub fn repo_init_inner(
     repo_init_with_project_id_inner(vault, path, passphrase, r_min, accept_single_copy, None)
 }
 
-fn seed_p2p_node(node: &AlphaP2pNode, repo: &LocalRepo, passphrase: &[u8], params: Argon2idParams) {
+fn seed_p2p_node(
+    node: &AlphaP2pNode,
+    repo: &LocalRepo,
+    _passphrase: &[u8],
+    _params: Argon2idParams,
+) {
     let _ = node.seed_from_repo(repo);
-    let salt_opt = fs::read(repo.alpha_dir().join("keystore.bin"))
-        .ok()
-        .and_then(|bytes| {
-            if bytes.len() >= 17 + KEYSTORE_SALT_LEN {
-                let mut salt = [0u8; KEYSTORE_SALT_LEN];
-                salt.copy_from_slice(&bytes[17..17 + KEYSTORE_SALT_LEN]);
-                Some(salt)
-            } else {
-                None
-            }
-        });
-    if let Ok(env) = repo
-        .keystore()
-        .seal_epoch0_for_join(&mut OsRng, passphrase, params, salt_opt)
-    {
-        node.set_join_epoch0_envelope(env);
-    }
 }
 
 pub fn repo_init_with_project_id_inner(
@@ -1263,7 +1257,7 @@ pub fn repo_snapshot_inner(
         manifest_chunk_ids,
         manifest_ptr_ct,
         replica_receipts_digest: [0u8; 32],
-        epoch: 0,
+        epoch: s.repo.current_epoch().unwrap_or(0),
         ancestry_attestation: None,
     };
     let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)
@@ -1457,7 +1451,7 @@ pub fn repo_branch_create_inner(
         manifest_chunk_ids: Vec::new(),
         manifest_ptr_ct: Vec::new(),
         replica_receipts_digest: [0u8; 32],
-        epoch: 0,
+        epoch: s.repo.current_epoch().unwrap_or(0),
         ancestry_attestation: None,
     };
     let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)
@@ -1624,7 +1618,7 @@ pub fn repo_merge_inner(
         manifest_chunk_ids,
         manifest_ptr_ct,
         replica_receipts_digest: [0u8; 32],
-        epoch: 0,
+        epoch: s.repo.current_epoch().unwrap_or(0),
         ancestry_attestation: None,
     };
     let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)
@@ -2776,7 +2770,7 @@ async fn repo_snapshot(app: tauri::AppHandle, message: String) -> Result<Snapsho
                     manifest_chunk_ids,
                     manifest_ptr_ct,
                     replica_receipts_digest: [0u8; 32],
-                    epoch: 0,
+                    epoch: repo.current_epoch().unwrap_or(0),
                     ancestry_attestation: None,
                 };
                 let signed = SignedObject::sign(SUITE_ID_V1, &id_keys.signing_secret, entry)
@@ -3383,6 +3377,110 @@ fn adopt_pulled_ref(
     Ok(Some(oid))
 }
 
+pub fn p2p_create_invite_inner(
+    vault: &mut SessionVault,
+    bound_joiner_node_id: &str,
+    role: &str,
+    include_history: bool,
+    ttl_secs: u64,
+) -> Result<String, ApiError> {
+    let clean_hex = bound_joiner_node_id
+        .trim()
+        .strip_prefix("alpha-id:")
+        .unwrap_or(bound_joiner_node_id.trim());
+    let joiner_bytes: [u8; 32] = hex_decode_32(clean_hex).map_err(|_| {
+        ApiError::from_msg("ALPHA-E-NET-004: invalid joiner alpha-id (expected 64 hex chars)")
+    })?;
+    let parsed_role = match role.trim().to_ascii_lowercase().as_str() {
+        "reader" => alpha_store::Role::Reader,
+        "writer" => alpha_store::Role::Writer,
+        "lead" => alpha_store::Role::Lead,
+        "owner" => alpha_store::Role::Owner,
+        _ => {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-013: role must be reader, writer, lead, or owner",
+            ));
+        }
+    };
+    let s = require_session(vault)?;
+    let pid = *s.repo.project_id();
+    let node = s
+        .p2p_node
+        .as_ref()
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-001: embedded P2P node not active"))?;
+    node.seed_from_repo(&s.repo)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    node.create_invite(
+        pid,
+        joiner_bytes,
+        parsed_role,
+        include_history,
+        ttl_secs.saturating_mul(1000),
+    )
+    .map_err(|e| ApiError::from_msg(e.to_string()))
+}
+
+pub fn repo_rotate_epoch_inner(vault: &mut SessionVault) -> Result<u64, ApiError> {
+    let params = vault.argon_params.unwrap_or_default();
+    let id_opt =
+        read_global_identity_key(vault, None).map(|seed| alpha_crypto::identity_from_seed(&seed));
+    let s = require_session(vault)?;
+    let new_ep = s
+        .repo
+        .rotate_epoch(
+            &mut OsRng,
+            id_opt.as_ref(),
+            if s.passphrase.is_empty() {
+                None
+            } else {
+                Some((s.passphrase.as_slice(), params))
+            },
+        )
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if let Some(ref node) = s.p2p_node {
+        let _ = node.seed_from_repo(&s.repo);
+    }
+    Ok(new_ep)
+}
+
+#[tauri::command]
+async fn p2p_create_invite(
+    app: tauri::AppHandle,
+    bound_joiner_node_id: String,
+    role: String,
+    include_history: bool,
+    ttl_secs: u64,
+) -> Result<String, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        p2p_create_invite_inner(
+            &mut vault,
+            &bound_joiner_node_id,
+            &role,
+            include_history,
+            ttl_secs,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_rotate_epoch(app: tauri::AppHandle) -> Result<u64, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_rotate_epoch_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
 pub fn join_repo_by_ticket_inner(
     vault: &mut SessionVault,
     ticket: &str,
@@ -3394,66 +3492,80 @@ pub fn join_repo_by_ticket_inner(
             "ALPHA-E-NET-004: P2P identity required — create or import an identity first",
         )
     })?;
-    let own_pk = ed25519_public_key(&SecretKey::from_bytes(own_sk));
+    let joiner_id = alpha_crypto::identity_from_seed(&own_sk);
     let clean_ticket =
         sanitize_replica_input(ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let decoded =
-        decode_peer_target(&clean_ticket).map_err(|e| ApiError::from_msg(e.to_string()))?;
-    if decoded.node_id == own_pk {
+    if !clean_ticket.starts_with("alpha-invite-v1:") {
         return Err(ApiError::from_msg(
-            "ALPHA-E-NET-003: cannot join your own node identity",
+            "ALPHA-E-NET-102: joining requires a one-time alpha-invite-v1: token from the repo owner",
         ));
     }
 
     let target = PathBuf::from(target_dir.trim());
     let newly_initialized = !target.join(REPO_DIR_NAME).exists();
-    if newly_initialized {
+    let inviter_target = if newly_initialized {
         let probe = AlphaP2pNode::start_blocking(Some(own_sk), None)
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let join_info = probe.query_peer_join_info(&clean_ticket);
+        let redeemed_res = probe.redeem_invite(&clean_ticket, &joiner_id);
         probe.shutdown();
-        let (remote_pid, sealed_epoch0) =
-            join_info.map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let (epoch0_override, salt_override) = match sealed_epoch0 {
-            Some(bytes) => {
-                let salt_opt = if bytes.len() >= 17 + KEYSTORE_SALT_LEN {
-                    let mut salt = [0u8; KEYSTORE_SALT_LEN];
-                    salt.copy_from_slice(&bytes[17..17 + KEYSTORE_SALT_LEN]);
-                    Some(salt)
-                } else {
-                    None
-                };
-                let ks = UnlockedKeyStore::open_from_bytes(passphrase.as_bytes(), &bytes)
-                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
-                let epoch0 = ks
-                    .get_epoch_secret(0)
-                    .map_err(|e| ApiError::from_msg(e.to_string()))?;
-                (Some(epoch0), salt_opt)
-            }
-            None => (None, None),
-        };
+        let redeemed = redeemed_res.map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let epoch_zero_or_first = redeemed
+            .epochs
+            .iter()
+            .next()
+            .map(|(_, s)| s.duplicate())
+            .ok_or_else(|| ApiError::from_msg("ALPHA-E-NET-102: invite contained no epoch key"))?;
         let _ = repo_init_with_project_id_and_epoch_inner(
             vault,
             target_dir.trim(),
             passphrase,
             1,
             true,
-            Some(remote_pid),
-            epoch0_override,
-            salt_override,
+            Some(redeemed.project_id),
+            Some(epoch_zero_or_first),
+            None,
         )?;
+        if let Some(ref pol) = redeemed.policy {
+            if let Ok(pb) = pol.to_cbor_bytes() {
+                let _ = fs::write(
+                    target
+                        .join(REPO_DIR_NAME)
+                        .join(alpha_store::policy::POLICY_FILE_NAME),
+                    pb,
+                );
+            }
+            if let Some(ref s) = vault.session
+                && let Some(ref node) = s.p2p_node
+            {
+                node.set_policy(pol.clone());
+            }
+        }
+        if let Some(ref s) = vault.session
+            && let Some(ref node) = s.p2p_node
+        {
+            node.allow_peer(redeemed.inviter_node_id);
+        }
+        redeemed.inviter_ticket
     } else {
         let _ = repo_unlock_inner(vault, target_dir.trim(), passphrase)?;
-    }
+        let inv = alpha_net::p2p::decode_invite_v1(&clean_ticket)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let inviter_hex: String = inv
+            .inviter_node_id
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("alpha-id:{inviter_hex}")
+    };
 
-    if let Err(err) = storage_add_inner(vault, "p2p-host", "p2p-peer", Some(&clean_ticket)) {
+    if let Err(err) = storage_add_inner(vault, "p2p-host", "p2p-peer", Some(&inviter_target)) {
         if newly_initialized {
             vault.lock();
             let _ = fs::remove_dir_all(target.join(REPO_DIR_NAME));
         }
         return Err(err);
     }
-    if let Err(err) = pull_from_p2p_peer_inner(vault, &clean_ticket) {
+    if let Err(err) = pull_from_p2p_peer_inner(vault, &inviter_target) {
         if newly_initialized {
             vault.lock();
             let _ = fs::remove_dir_all(target.join(REPO_DIR_NAME));
@@ -5569,7 +5681,23 @@ async fn policy_remove_member(
     state: tauri::State<'_, Mutex<SessionVault>>,
     node_id: String,
 ) -> Result<PolicyDto, ApiError> {
-    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    // Rotate epoch key first; block member removal if rotation fails.
+    let (alpha_dir, nid, sk) = {
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        let _ = repo_rotate_epoch_inner(&mut vault)?;
+        if let Some(ref s) = vault.session
+            && let Some(ref node) = s.p2p_node
+        {
+            let clean = node_id.strip_prefix("alpha-id:").unwrap_or(&node_id);
+            if let Ok(pk) = hex_decode_32(clean) {
+                node.disallow_peer(pk);
+            }
+        }
+        drop(vault);
+        extract_policy_ctx(&state)?
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
             .map_err(|e| ApiError::from_msg(e.to_string()))?;
@@ -6014,6 +6142,8 @@ pub fn run() {
             policy_create_team,
             policy_add_team_member,
             policy_protect_branch,
+            p2p_create_invite,
+            repo_rotate_epoch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alpha desktop application");
@@ -6196,7 +6326,6 @@ mod tests {
             AlphaP2pNode::start_blocking(Some([0x55u8; 32]), Some(dead_dir.path().to_path_buf()))
                 .expect("dead node");
         let dead_ticket = dead_node.ticket().expect("ticket");
-        dead_node.shutdown();
 
         let target_dir = tempfile::tempdir().expect("target");
         let id_dir = tempfile::tempdir().expect("id_dir");
@@ -6209,11 +6338,33 @@ mod tests {
             }),
             identity_dir_override: Some(id_dir.path().to_path_buf()),
         };
-        let _ = create_or_import_identity_inner(&mut vault, None).expect("create id");
+        let bob_id = create_or_import_identity_inner(&mut vault, None).expect("create id");
+        let bob_pk = hex_decode_32(bob_id.node_id.strip_prefix("alpha-id:").unwrap()).unwrap();
+
+        // Legacy ticket without invite must be rejected (no fallback)
+        let legacy_err = join_repo_by_ticket_inner(
+            &mut vault,
+            &dead_ticket,
+            &target_dir.path().to_string_lossy(),
+            "pw",
+        )
+        .expect_err("legacy ticket join must be rejected");
+        assert!(legacy_err.message.contains("alpha-invite-v1:"));
+
+        let dead_invite = dead_node
+            .create_invite(
+                [0x11u8; 16],
+                bob_pk,
+                alpha_store::Role::Writer,
+                true,
+                60_000,
+            )
+            .expect("dead invite");
+        dead_node.shutdown();
 
         let err = join_repo_by_ticket_inner(
             &mut vault,
-            &dead_ticket,
+            &dead_invite,
             &target_dir.path().to_string_lossy(),
             "pw",
         )
@@ -6255,7 +6406,7 @@ mod tests {
             .expect("ticket")
             .ticket;
 
-        // Also verify query_peer_project_id returns Alice's exact project_id
+        // Also verify query_peer_project_id requires allowlist & returns Alice's exact project_id
         let bob_id_dir = tempfile::tempdir().expect("bob_id");
         let mut bob_vault = SessionVault {
             session: None,
@@ -6264,14 +6415,21 @@ mod tests {
         };
         let bob_id = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
         let bob_sk = hex_decode_32(&bob_id.recovery_key_hex).expect("bob sk");
+        let bob_pk = ed25519_public_key(&SecretKey::from_bytes(bob_sk));
         let probe = AlphaP2pNode::start_blocking(Some(bob_sk), None).expect("probe");
+        assert!(probe.query_peer_project_id(&alice_ticket).is_err());
+        if let Some(ref s) = alice_vault.session
+            && let Some(ref node) = s.p2p_node
+        {
+            node.allow_peer(bob_pk);
+        }
         let queried_pid = probe
             .query_peer_project_id(&alice_ticket)
             .expect("query pid");
         probe.shutdown();
         assert_eq!(hex_encode(&queried_pid), alice_st.project_id_hex);
 
-        // Push Alice's snapshot to a shared peer host, then have Bob join and materialize
+        // Push Alice's snapshot to a shared peer host, then have Bob join via invite and materialize
         let host_dir = tempfile::tempdir().expect("host");
         let host_node =
             AlphaP2pNode::start_blocking(Some([0x66u8; 32]), Some(host_dir.path().to_path_buf()))
@@ -6279,6 +6437,16 @@ mod tests {
         let host_ticket = host_node.ticket().expect("host ticket");
         {
             let s = alice_vault.session.as_ref().expect("alice session");
+            let alice_node_id = s.p2p_node.as_ref().expect("alice node").node_id();
+            let alice_repo_author = s
+                .repo
+                .keystore()
+                .get_identity_keys()
+                .expect("id")
+                .signing_public;
+            host_node.allow_peer(alice_node_id);
+            host_node.allow_peer(bob_pk);
+            host_node.set_trusted_authors(vec![alice_repo_author]);
             let sm =
                 RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo).expect("sm");
             let head = match read_head(&s.repo).expect("head") {
@@ -6291,28 +6459,13 @@ mod tests {
                 .expect("push to host");
         }
 
-        // Seed Bob's folder via bundle (for shared epoch key) and join via host_ticket
         let bob_dir = tempfile::tempdir().expect("bob");
-        {
-            let s = alice_vault.session.as_mut().expect("alice session");
-            let mut rng = OsRng;
-            let bundle = s.repo.export_bundle(&mut rng).expect("bundle");
-            let e0 = s.repo.keystore().get_epoch_secret(0).expect("e0");
-            let id_keys = s.repo.keystore().get_identity_keys().expect("id");
-            let _ = LocalRepo::import_bundle_into(
-                bob_dir.path(),
-                &mut rng,
-                b"pw",
-                argon,
-                e0,
-                id_keys,
-                &bundle,
-            )
-            .expect("import");
-        }
+        let alice_invite =
+            p2p_create_invite_inner(&mut alice_vault, &bob_id.node_id, "writer", true, 60)
+                .expect("alice invite");
         let bob_st = join_repo_by_ticket_inner(
             &mut bob_vault,
-            &host_ticket,
+            &alice_invite,
             &bob_dir.path().to_string_lossy(),
             "pw",
         )
@@ -6352,9 +6505,6 @@ mod tests {
         // Commit locally with ZERO external storage replicas and NO prior push
         fs::write(alice_dir.path().join("direct.txt"), b"direct p2p commit\n").expect("write");
         let _snap = repo_snapshot_inner(&mut alice_vault, "local only").expect("snap");
-        let alice_ticket = get_p2p_ticket_inner(&mut alice_vault)
-            .expect("ticket")
-            .ticket;
 
         let bob_dir = tempfile::tempdir().expect("bob");
         let bob_id_dir = tempfile::tempdir().expect("bob_id");
@@ -6363,22 +6513,15 @@ mod tests {
             argon_params: Some(argon),
             identity_dir_override: Some(bob_id_dir.path().to_path_buf()),
         };
-        let _ = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+        let bob_id = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+        let alice_invite =
+            p2p_create_invite_inner(&mut alice_vault, &bob_id.node_id, "writer", true, 60)
+                .expect("invite");
 
-        // Wrong passphrase must fail loudly without creating .alpha/
-        let bad_join = join_repo_by_ticket_inner(
-            &mut bob_vault,
-            &alice_ticket,
-            &bob_dir.path().to_string_lossy(),
-            "wrong-pw",
-        );
-        assert!(bad_join.is_err());
-        assert!(!bob_dir.path().join(REPO_DIR_NAME).exists());
-
-        // Matching passphrase joins empty folder, derives same EpochKeys, and materializes file
+        // Join empty folder via invite, unwrap epoch key with Bob's identity, and materialize file
         let bob_st = join_repo_by_ticket_inner(
             &mut bob_vault,
-            &alice_ticket,
+            &alice_invite,
             &bob_dir.path().to_string_lossy(),
             "pw",
         )
@@ -6389,16 +6532,7 @@ mod tests {
             b"direct p2p commit\n"
         );
 
-        // Verify KDF salt persisted in bob's keystore.bin matches alice's keystore.bin
-        let ks_a =
-            fs::read(alice_dir.path().join(REPO_DIR_NAME).join("keystore.bin")).expect("ks_a");
-        let ks_b = fs::read(bob_dir.path().join(REPO_DIR_NAME).join("keystore.bin")).expect("ks_b");
-        assert_eq!(
-            &ks_a[17..17 + KEYSTORE_SALT_LEN],
-            &ks_b[17..17 + KEYSTORE_SALT_LEN]
-        );
-
-        // Verify future unlocks of bob_dir with the same passphrase work
+        // Verify future unlocks of bob_dir via keychain identity work
         bob_vault.lock();
         let reopened = repo_unlock_inner(&mut bob_vault, &bob_dir.path().to_string_lossy(), "pw")
             .expect("reopen bob");
@@ -6432,11 +6566,11 @@ mod tests {
         // 1. Peer A commits hello.txt
         fs::write(alice_dir.path().join("hello.txt"), b"from A\n").expect("write1");
         let _ = repo_snapshot_inner(&mut alice_vault, "commit 1").expect("snap1");
-        let alice_ticket = get_p2p_ticket_inner(&mut alice_vault)
-            .expect("alice ticket")
-            .ticket;
+        let alice_p2p = get_p2p_ticket_inner(&mut alice_vault).expect("alice ticket");
+        let alice_ticket = alice_p2p.ticket;
+        let alice_pk = hex_decode_32(alice_p2p.node_id.strip_prefix("alpha-id:").unwrap()).unwrap();
 
-        // 2. Peer B joins & materializes hello.txt
+        // 2. Peer B joins via invite & materializes hello.txt
         let bob_dir = tempfile::tempdir().expect("bob");
         let bob_id_dir = tempfile::tempdir().expect("bob_id");
         let mut bob_vault = SessionVault {
@@ -6444,14 +6578,60 @@ mod tests {
             argon_params: Some(argon),
             identity_dir_override: Some(bob_id_dir.path().to_path_buf()),
         };
-        let _ = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+        let bob_id = create_or_import_identity_inner(&mut bob_vault, None).expect("bob id");
+        let alice_invite =
+            p2p_create_invite_inner(&mut alice_vault, &bob_id.node_id, "writer", true, 60)
+                .expect("alice invite");
         let _ = join_repo_by_ticket_inner(
             &mut bob_vault,
-            &alice_ticket,
+            &alice_invite,
             &bob_dir.path().to_string_lossy(),
             "pw",
         )
         .expect("bob join");
+        if let Some(ref s) = bob_vault.session
+            && let Some(ref node) = s.p2p_node
+        {
+            node.allow_peer(alice_pk);
+            let alice_repo_author = alice_vault
+                .session
+                .as_ref()
+                .unwrap()
+                .repo
+                .keystore()
+                .get_identity_keys()
+                .unwrap()
+                .signing_public;
+            node.set_trusted_authors(vec![
+                alice_repo_author,
+                s.repo
+                    .keystore()
+                    .get_identity_keys()
+                    .unwrap()
+                    .signing_public,
+            ]);
+        }
+        if let Some(ref s) = alice_vault.session
+            && let Some(ref node) = s.p2p_node
+        {
+            let bob_repo_author = bob_vault
+                .session
+                .as_ref()
+                .unwrap()
+                .repo
+                .keystore()
+                .get_identity_keys()
+                .unwrap()
+                .signing_public;
+            node.set_trusted_authors(vec![
+                s.repo
+                    .keystore()
+                    .get_identity_keys()
+                    .unwrap()
+                    .signing_public,
+                bob_repo_author,
+            ]);
+        }
         assert_eq!(
             fs::read(bob_dir.path().join("hello.txt")).expect("bob hello"),
             b"from A\n"
