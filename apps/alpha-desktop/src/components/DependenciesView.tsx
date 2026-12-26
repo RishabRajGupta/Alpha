@@ -36,6 +36,17 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"imports" | "direct" | "blast">("imports");
+  const [expandedDetailId, setExpandedDetailId] = useState<string | null>(null);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("alpha.codeMapInspectorWidth"));
+      return Number.isFinite(saved) && saved >= 220 && saved <= 560 ? saved : 300;
+    } catch {
+      return 300;
+    }
+  });
+  const [resizingInspector, setResizingInspector] = useState(false);
   const [filter, setFilter] = useState("");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -60,6 +71,36 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
   useEffect(() => {
     void loadGraph();
   }, [loadGraph]);
+
+  useEffect(() => {
+    if (!resizingInspector) return;
+    document.documentElement.classList.add("is-resizing");
+    window.getSelection()?.removeAllRanges();
+    const onMove = (e: MouseEvent) => {
+      const next = Math.max(220, Math.min(560, Math.round(window.innerWidth - e.clientX)));
+      setInspectorWidth(next);
+    };
+    const onUp = () => setResizingInspector(false);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      document.documentElement.classList.remove("is-resizing");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [resizingInspector]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("alpha.codeMapInspectorWidth", String(inspectorWidth));
+    } catch {
+      // ignore storage errors
+    }
+  }, [inspectorWidth]);
+
+  useEffect(() => {
+    setExpandedDetailId(null);
+  }, [selectedId, inspectorTab]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -524,10 +565,23 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
           )}
         </div>
 
+        {/* Sliding Resize Handle for Right-hand Inspector */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title="Drag to resize Inspector"
+          className={`split-resizer ${resizingInspector ? "dragging" : ""}`}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            window.getSelection()?.removeAllRanges();
+            setResizingInspector(true);
+          }}
+        />
+
         {/* Right-hand Inspector */}
         <aside
           style={{
-            width: 280,
+            width: inspectorWidth,
             flexShrink: 0,
             borderLeft: "1px solid var(--border-hairline)",
             background: "var(--bg-chrome)",
@@ -550,7 +604,17 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
               </button>
             )}
           </div>
-          <div className="pane-scroll" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              overflowY: "auto",
+              padding: 12,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
             {!selectedNode ? (
               <div className="empty-state" style={{ padding: "28px 10px", fontSize: 12 }}>
                 Select a module node in the graph to inspect imports, dependents, and transitive blast radius.
@@ -559,7 +623,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
               <>
                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                    <span className="mono truncate" style={{ fontSize: 12, fontWeight: 600 }} title={selectedNode.id}>
+                    <span className="mono truncate" style={{ fontSize: 12.5, fontWeight: 600 }} title={selectedNode.id}>
                       {selectedNode.name}
                     </span>
                     {selectedNode.inCycle && <span className="pill pill-rose">Cycle</span>}
@@ -570,27 +634,53 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                 </div>
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
-                  <div style={{ padding: "6px 8px", borderRadius: 6, background: "var(--bg-input)", border: "1px solid var(--border-hairline)" }}>
-                    <div className="field-label">Imports</div>
-                    <div className="mono" style={{ fontSize: 14, fontWeight: 600 }}>{selectedNode.importsCount}</div>
-                  </div>
-                  <div style={{ padding: "6px 8px", borderRadius: 6, background: "var(--bg-input)", border: "1px solid var(--border-hairline)" }}>
-                    <div className="field-label">Direct</div>
-                    <div className="mono" style={{ fontSize: 14, fontWeight: 600 }}>{selectedNode.dependentsCount}</div>
-                  </div>
-                  <div style={{ padding: "6px 8px", borderRadius: 6, background: "var(--bg-input)", border: "1px solid var(--border-hairline)" }}>
-                    <div className="field-label">Blast</div>
-                    <div className="mono" style={{ fontSize: 14, fontWeight: 600, color: selectedNode.blastRadius.length > 0 ? "var(--amber)" : undefined }}>
-                      {selectedNode.blastRadius.length}
-                    </div>
-                  </div>
+                  {(
+                    [
+                      { id: "imports", label: "Imports", count: directImports.size },
+                      { id: "direct", label: "Direct", count: directDependents.size },
+                      { id: "blast", label: "Blast", count: selectedNode.blastRadius.length },
+                    ] as const
+                  ).map((item) => {
+                    const active = inspectorTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setInspectorTab(item.id)}
+                        style={{
+                          padding: "6px 8px",
+                          borderRadius: 6,
+                          textAlign: "left",
+                          background: active ? "var(--accent-bg)" : "var(--bg-input)",
+                          border: active
+                            ? "1px solid rgba(99, 102, 241, 0.45)"
+                            : "1px solid var(--border-hairline)",
+                        }}
+                      >
+                        <div className="field-label">{item.label}</div>
+                        <div
+                          className="mono"
+                          style={{
+                            fontSize: 14,
+                            fontWeight: 600,
+                            color:
+                              item.id === "blast" && item.count > 0
+                                ? "var(--amber-text)"
+                                : "var(--text-primary)",
+                          }}
+                        >
+                          {item.count}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div style={{ display: "flex", gap: 6 }}>
                   <button
                     type="button"
                     className="btn btn-primary"
-                    style={{ flex: 1, padding: "5px 8px", fontSize: 11 }}
+                    style={{ flex: 1, padding: "5px 8px", fontSize: 11.5 }}
                     onClick={() => void handleOpenFile(selectedNode.id)}
                   >
                     Open File
@@ -598,44 +688,135 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    style={{ padding: "5px 8px", fontSize: 11 }}
+                    style={{ padding: "5px 8px", fontSize: 11.5 }}
                     onClick={() => onCopy(selectedNode.id, "Module Path")}
                   >
                     Copy Path
                   </button>
                 </div>
 
-                <div>
-                  <div className="field-label" style={{ marginBottom: 6 }}>
-                    Blast Radius ({selectedNode.blastRadius.length})
-                  </div>
-                  {selectedNode.blastRadius.length === 0 ? (
-                    <div className="muted" style={{ fontSize: 11 }}>
-                      No transitive dependents (leaf module).
+                {(() => {
+                  const listIds =
+                    inspectorTab === "imports"
+                      ? Array.from(directImports).sort()
+                      : inspectorTab === "direct"
+                        ? Array.from(directDependents).sort()
+                        : [...selectedNode.blastRadius].sort();
+                  const sectionTitle =
+                    inspectorTab === "imports"
+                      ? `Imports (${listIds.length})`
+                      : inspectorTab === "direct"
+                        ? `Direct Dependents (${listIds.length})`
+                        : `Blast Radius (${listIds.length})`;
+                  const emptyText =
+                    inspectorTab === "imports"
+                      ? "No outgoing static imports."
+                      : inspectorTab === "direct"
+                        ? "No direct dependents."
+                        : "No transitive dependents (leaf module).";
+
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div className="field-label">{sectionTitle}</div>
+                      {listIds.length === 0 ? (
+                        <div className="muted" style={{ fontSize: 11.5 }}>
+                          {emptyText}
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                          {listIds.map((depId) => {
+                            const depNode = graph?.nodes.find((n) => n.id === depId);
+                            const isExpanded = expandedDetailId === depId;
+                            return (
+                              <div
+                                key={depId}
+                                style={{
+                                  borderRadius: 6,
+                                  border: isExpanded
+                                    ? "1px solid rgba(99, 102, 241, 0.35)"
+                                    : "1px solid var(--border-hairline)",
+                                  background: isExpanded ? "rgba(99, 102, 241, 0.08)" : "var(--bg-elevated)",
+                                  overflow: "hidden",
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  className="compact-row"
+                                  style={{
+                                    width: "100%",
+                                    justifyContent: "space-between",
+                                    padding: "5px 8px",
+                                    textAlign: "left",
+                                    gap: 6,
+                                  }}
+                                  onClick={() =>
+                                    setExpandedDetailId((prev) => (prev === depId ? null : depId))
+                                  }
+                                  title={depId}
+                                >
+                                  <span className="mono truncate" style={{ fontSize: 11.5, flex: 1 }}>
+                                    {depNode?.name ?? depId.split("/").pop() ?? depId}
+                                  </span>
+                                  <span className="mono shrink-0" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                    {isExpanded ? "▾" : "▸"}
+                                  </span>
+                                </button>
+                                {isExpanded && (
+                                  <div
+                                    style={{
+                                      padding: "6px 8px 8px",
+                                      borderTop: "1px solid var(--border-hairline)",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: 6,
+                                      fontSize: 11,
+                                    }}
+                                  >
+                                    <div className="mono break-anywhere" style={{ color: "var(--text-secondary)" }}>
+                                      {depId}
+                                    </div>
+                                    {depNode && (
+                                      <div className="mono" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
+                                        {depNode.group} · {depNode.importsCount} imp · {depNode.dependentsCount} dir · {depNode.blastRadius.length} blast
+                                        {depNode.inCycle ? " · cycle" : ""}
+                                      </div>
+                                    )}
+                                    <div style={{ display: "flex", gap: 6 }}>
+                                      <button
+                                        type="button"
+                                        className="btn btn-primary btn-sm"
+                                        style={{ padding: "2px 8px", fontSize: 10.5 }}
+                                        onClick={() => setSelectedId(depId)}
+                                      >
+                                        Focus
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary btn-sm"
+                                        style={{ padding: "2px 8px", fontSize: 10.5 }}
+                                        onClick={() => void handleOpenFile(depId)}
+                                      >
+                                        Open
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary btn-sm"
+                                        style={{ padding: "2px 8px", fontSize: 10.5 }}
+                                        onClick={() => onCopy(depId, "Module Path")}
+                                      >
+                                        Copy
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                      {selectedNode.blastRadius.map((dep) => (
-                        <button
-                          key={dep}
-                          type="button"
-                          className="compact-row"
-                          style={{
-                            width: "100%",
-                            justifyContent: "space-between",
-                            padding: "4px 6px",
-                            borderRadius: 4,
-                            textAlign: "left",
-                          }}
-                          onClick={() => setSelectedId(dep)}
-                          title={dep}
-                        >
-                          <span className="mono truncate" style={{ fontSize: 11 }}>{dep}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                  );
+                })()}
               </>
             )}
           </div>
