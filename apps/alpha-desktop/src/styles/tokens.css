@@ -1,21 +1,30 @@
 :root {
   /* Surface Hierarchy (Linear / Raycast / Arc / Zed) */
+  --bg-chrome-solid: #0d0e13;
   --bg-chrome: rgba(9, 9, 11, 0.88);
   --bg-canvas: #09090b;
   --bg-elevated: rgba(255, 255, 255, 0.025);
   --bg-hover: rgba(255, 255, 255, 0.045);
   --bg-input: rgba(255, 255, 255, 0.035);
-  --border-hairline: rgba(255, 255, 255, 0.06);
-  --border-strong: rgba(255, 255, 255, 0.13);
-  --ring-active: rgba(99, 102, 241, 0.4);
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --ring-active: rgba(99, 102, 241, 0.42);
   --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
-  /* Text Hierarchy (Apple Sonoma/Sequoia contrast) */
+  /* 8px Spacing Grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Text Hierarchy (WCAG AA on #09090b) */
   --text-primary: #f4f4f5;
   --text-secondary: #b4b4be;
   --text-muted: #868692;
 
-  /* Semantic Status Palette */
+  /* Semantic Status Palette (status-only) */
   --emerald-text: #10b981;
   --emerald-bg: rgba(16, 185, 129, 0.12);
   --emerald-border: rgba(16, 185, 129, 0.25);
@@ -27,19 +36,23 @@
   --rose-text: #f43f5e;
   --rose-bg: rgba(244, 63, 94, 0.12);
   --rose-border: rgba(244, 63, 94, 0.25);
+  --status-red: var(--rose-text);
+  --status-red-bg: var(--rose-bg);
+  --status-red-border: var(--rose-border);
 
   /* Primary Accent */
   --accent: #6366f1;
   --accent-hover: #4f46e5;
   --accent-bg: rgba(99, 102, 241, 0.14);
 
-  /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  /* Typography (local system only, no remote fonts) */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
 
   /* Motion & Radius (Apple squircles) */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --transition: 150ms var(--ease-out);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --transition: 160ms var(--ease-out);
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
@@ -124,7 +137,8 @@ button:focus-visible {
 .app-shell {
   display: flex;
   height: 100vh;
-  min-width: 900px;
+  width: 100%;
+  min-width: 0;
   overflow: hidden;
   background: var(--bg-canvas);
 }
@@ -133,9 +147,7 @@ button:focus-visible {
 .left-rail {
   width: 242px;
   flex-shrink: 0;
-  background: var(--bg-chrome);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  background: var(--bg-chrome-solid);
   border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
@@ -1618,4 +1630,24 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .break-anywhere {
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+@supports (backdrop-filter: blur(20px)) {
+  .left-rail,
+  .top-bar {
+    background: var(--bg-chrome);
+    backdrop-filter: blur(20px) saturate(140%);
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
