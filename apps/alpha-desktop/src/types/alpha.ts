@@ -238,6 +238,15 @@ export interface SyncStatusEvent {
   error?: string | null;
 }
 
+export interface TrashItem {
+  id: string;
+  originalPath: string;
+  name: string;
+  isDir: boolean;
+  sizeBytes: number;
+  deletedAtMs: number;
+}
+
 export interface SnapshotDiffFile {
   path: string;
   status: "added" | "modified" | "deleted";

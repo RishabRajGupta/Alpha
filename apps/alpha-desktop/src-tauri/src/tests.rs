@@ -907,3 +907,45 @@ use crate::{
         extract_import_targets("crates/alpha-store/src/sub/helper.rs", helper_src, &all);
     assert!(helper_targets.contains(&"crates/alpha-store/src/policy.rs".to_string()));
 }
+
+#[test]
+fn recycle_bin_moves_restores_and_purges_safely() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let nested = dir.path().join("src");
+    fs::create_dir_all(&nested).expect("mkdir");
+    let file_path = nested.join("note.txt");
+    fs::write(&file_path, b"important content").expect("write");
+
+    let item = repo_delete_file_in_root(dir.path(), "src/note.txt").expect("move to trash");
+    assert!(!file_path.exists());
+    assert_eq!(item.original_path, "src/note.txt");
+    assert_eq!(item.name, "note.txt");
+
+    let listed = repo_trash_list_in_root(dir.path()).expect("list trash");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, item.id);
+
+    let restored = repo_trash_restore_in_root(dir.path(), &item.id).expect("restore");
+    assert_eq!(restored, "src/note.txt");
+    assert_eq!(fs::read(&file_path).expect("read"), b"important content");
+    assert!(
+        repo_trash_list_in_root(dir.path())
+            .expect("empty")
+            .is_empty()
+    );
+
+    // Delete again and permanently purge
+    let item2 = repo_delete_file_in_root(dir.path(), "src/note.txt").expect("move again");
+    let purged = repo_trash_purge_in_root(dir.path(), Some(&item2.id)).expect("purge");
+    assert_eq!(purged, 1);
+    assert!(!file_path.exists());
+    assert!(
+        repo_trash_list_in_root(dir.path())
+            .expect("empty")
+            .is_empty()
+    );
+
+    // Path traversal / .alpha rejected
+    assert!(repo_delete_file_in_root(dir.path(), "../outside.txt").is_err());
+    assert!(repo_trash_restore_in_root(dir.path(), "../bad").is_err());
+}

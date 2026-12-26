@@ -14,7 +14,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "../api/tauri";
-import type { FileTreeNode, RepoStatus, SnapshotInspect, SnapshotItem, WorkingDiff } from "../types/alpha";
+import type { FileTreeNode, RepoStatus, SnapshotInspect, SnapshotItem, TrashItem, WorkingDiff } from "../types/alpha";
 import {
   alphaSyntaxHighlightExtension,
   buildAlphaEditorTheme,
@@ -87,10 +87,12 @@ export function WorkspaceView({
   onCopy,
   onWarn,
 }: Props) {
-  const [leftTab, setLeftTab] = useState<"files" | "changes">("files");
+  const [leftTab, setLeftTab] = useState<"files" | "changes" | "trash">("files");
   const [tree, setTree] = useState<FileTreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeError, setTreeError] = useState<string | null>(null);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [createKind, setCreateKind] = useState<"file" | "dir" | null>(null);
@@ -210,9 +212,19 @@ export function WorkspaceView({
     }
   }, []);
 
+  const loadTrash = useCallback(async () => {
+    try {
+      const items = await alphaApi.repoTrashList();
+      setTrashItems(items);
+    } catch {
+      // keep prior trash list on transient error
+    }
+  }, []);
+
   useEffect(() => {
     void loadTree();
-  }, [loadTree, status.repoPath]);
+    void loadTrash();
+  }, [loadTree, loadTrash, status.repoPath]);
 
   const refreshWorkingDiff = useCallback(async () => {
     setWorkingDiffLoading(true);
@@ -360,6 +372,8 @@ export function WorkspaceView({
 
   useEffect(() => {
     if (!draggingRow) return;
+    document.documentElement.classList.add("is-resizing");
+    window.getSelection()?.removeAllRanges();
     const onMove = (e: MouseEvent) => {
       const el = rightPaneRef.current;
       if (!el) return;
@@ -372,6 +386,7 @@ export function WorkspaceView({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
+      document.documentElement.classList.remove("is-resizing");
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -515,8 +530,15 @@ export function WorkspaceView({
     }
   };
 
-  const handleDeletePath = async (relPath: string, e: React.MouseEvent) => {
+  const handleDeletePath = (relPath: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    setPendingDeletePath(relPath);
+  };
+
+  const confirmDeletePath = async () => {
+    const relPath = pendingDeletePath;
+    if (!relPath) return;
+    setPendingDeletePath(null);
     try {
       await alphaApi.repoDeleteFile(relPath);
       if (editingPath === relPath || editingPath?.startsWith(`${relPath}/`)) {
@@ -524,15 +546,31 @@ export function WorkspaceView({
         setEditorText("");
         setEditorSavedText("");
       }
-      await loadTree();
+      await Promise.all([loadTree(), loadTrash()]);
       onRefreshStatus?.();
       void refreshWorkingDiff();
     } catch (err) {
-      const msg =
-        err && typeof err === "object" && "message" in err
-          ? String((err as { message: string }).message)
-          : String(err);
-      onWarn?.("Delete failed", msg);
+      onWarn?.("Delete failed", normalizeError(err).message);
+    }
+  };
+
+  const handleRestoreTrash = async (trashId: string) => {
+    try {
+      await alphaApi.repoTrashRestore(trashId);
+      await Promise.all([loadTree(), loadTrash()]);
+      onRefreshStatus?.();
+      void refreshWorkingDiff();
+    } catch (err) {
+      onWarn?.("Restore failed", normalizeError(err).message);
+    }
+  };
+
+  const handlePurgeTrash = async (trashId?: string) => {
+    try {
+      await alphaApi.repoTrashPurge(trashId);
+      await loadTrash();
+    } catch (err) {
+      onWarn?.("Purge failed", normalizeError(err).message);
     }
   };
 
@@ -630,6 +668,17 @@ export function WorkspaceView({
             >
               Uncommitted ({status.changes.length})
             </button>
+            <button
+              type="button"
+              className={leftTab === "trash" ? "active" : ""}
+              onClick={() => {
+                setLeftTab("trash");
+                void loadTrash();
+              }}
+              title="Recycle Bin"
+            >
+              Trash ({trashItems.length})
+            </button>
           </div>
         </div>
 
@@ -721,6 +770,61 @@ export function WorkspaceView({
             ) : (
               renderTreeNodes(tree)
             )
+          ) : leftTab === "trash" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 500 }}>
+                  Recycle Bin
+                </span>
+                {trashItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handlePurgeTrash()}
+                  >
+                    Empty Bin
+                  </button>
+                )}
+              </div>
+              {trashItems.length === 0 ? (
+                <div style={{ padding: 16, textAlign: "center", fontSize: 12.5, color: "var(--text-muted)" }}>
+                  Recycle Bin is empty. Deleted files appear here so you can restore them anytime.
+                </div>
+              ) : (
+                trashItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="compact-row"
+                    style={{ flexDirection: "column", alignItems: "stretch", gap: 6, padding: "8px 6px" }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                      <span className="mono truncate" style={{ fontSize: 12.5, fontWeight: 500 }} title={item.originalPath}>
+                        {item.originalPath}
+                      </span>
+                      <span className="mono shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {item.sizeBytes} B
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void handlePurgeTrash(item.id)}
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void handleRestoreTrash(item.id)}
+                      >
+                        Restore
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           ) : status.changes.length === 0 ? (
             <div style={{ padding: 16, textAlign: "center", fontSize: 13, color: "var(--text-muted)" }}>
               No uncommitted changes
@@ -1314,6 +1418,56 @@ export function WorkspaceView({
         )}
 
         </aside>
+      )}
+
+      {pendingDeletePath && (
+        <div
+          className="modal-backdrop"
+          style={{ paddingTop: 0, alignItems: "center" }}
+          onClick={() => setPendingDeletePath(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm move to Recycle Bin"
+            style={{
+              width: "min(420px, 90vw)",
+              background: "rgba(18, 19, 24, 0.97)",
+              backdropFilter: "blur(24px) saturate(140%)",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "var(--radius-lg)",
+              padding: 20,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.75)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Move file to Recycle Bin?</div>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              <span className="mono" style={{ color: "var(--text-primary)" }}>{pendingDeletePath}</span>{" "}
+              will be moved to the Recycle Bin inside this repository. You can restore it anytime from the{" "}
+              <strong>Trash</strong> tab.
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setPendingDeletePath(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void confirmDeletePath()}
+              >
+                Move to Recycle Bin
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {reviewOpen && (

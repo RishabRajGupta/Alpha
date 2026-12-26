@@ -128,7 +128,10 @@ export const alphaApi = {
   repoOpenFile: (relPath: string) => call<OpenFileResult>("repo_open_file", { relPath }),
   repoCreateFile: (relPath: string, isDir: boolean) =>
     call<void>("repo_create_file", { relPath, isDir }),
-  repoDeleteFile: (relPath: string) => call<void>("repo_delete_file", { relPath }),
+  repoDeleteFile: (relPath: string) => call<import("../types/alpha").TrashItem>("repo_delete_file", { relPath }),
+  repoTrashList: () => call<import("../types/alpha").TrashItem[]>("repo_trash_list"),
+  repoTrashRestore: (trashId: string) => call<string>("repo_trash_restore", { trashId }),
+  repoTrashPurge: (trashId?: string) => call<number>("repo_trash_purge", { trashId: trashId ?? null }),
   repoReadFile: (relPath: string) => call<string>("repo_read_file", { relPath }),
   repoWriteFile: (relPath: string, content: string) =>
     call<void>("repo_write_file", { relPath, content }),

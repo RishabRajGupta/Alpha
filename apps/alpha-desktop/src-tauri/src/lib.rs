@@ -5769,9 +5769,259 @@ async fn repo_create_file(
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
+#[derive(Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItemDto {
+    pub id: String,
+    pub original_path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub deleted_at_ms: u64,
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(path) {
+        for entry in rd.flatten() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
+fn trash_dir_for_root(root: &Path) -> PathBuf {
+    root.join(REPO_DIR_NAME).join("trash")
+}
+
+fn validate_trash_id(trash_id: &str) -> Result<&str, ApiError> {
+    let trimmed = trash_id.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(ApiError::from_msg("ALPHA-E-STORE-001: invalid trash id"));
+    }
+    Ok(trimmed)
+}
+
+pub fn repo_delete_file_in_root(
+    repo_path: &Path,
+    rel_path: &str,
+) -> Result<TrashItemDto, ApiError> {
+    let rel = validate_safe_rel_path(rel_path)?;
+    let root = fs::canonicalize(repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let target = fs::canonicalize(root.join(&rel))
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    if !target.starts_with(&root) || target == root {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: path escapes repository root",
+        ));
+    }
+    let is_dir = target.is_dir();
+    let size_bytes = dir_size_bytes(&target);
+    let now_ms = unix_now_ms();
+    let trash_dir = trash_dir_for_root(&root);
+    fs::create_dir_all(&trash_dir)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+
+    let mut seq = 0u32;
+    let id = loop {
+        let candidate = format!("{now_ms}-{seq}");
+        if !trash_dir.join(format!("{candidate}.meta.json")).exists() {
+            break candidate;
+        }
+        seq = seq.saturating_add(1);
+    };
+
+    let normalized_rel = rel.to_string_lossy().replace('\\', "/");
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| normalized_rel.clone());
+    let dto = TrashItemDto {
+        id: id.clone(),
+        original_path: normalized_rel,
+        name,
+        is_dir,
+        size_bytes,
+        deleted_at_ms: now_ms,
+    };
+
+    let payload_path = trash_dir.join(format!("{id}.payload"));
+    fs::rename(&target, &payload_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+
+    let meta_bytes = serde_json::to_vec_pretty(&dto)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-FORMAT-001: {e}")))?;
+    if let Err(e) = fs::write(trash_dir.join(format!("{id}.meta.json")), meta_bytes) {
+        let _ = fs::rename(&payload_path, &target);
+        return Err(ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")));
+    }
+    Ok(dto)
+}
+
+pub fn repo_trash_list_in_root(repo_path: &Path) -> Result<Vec<TrashItemDto>, ApiError> {
+    let trash_dir = trash_dir_for_root(repo_path);
+    if !trash_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    let rd = fs::read_dir(&trash_dir)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".meta.json"))
+            && let Ok(bytes) = fs::read(&p)
+            && let Ok(dto) = serde_json::from_slice::<TrashItemDto>(&bytes)
+            && trash_dir.join(format!("{}.payload", dto.id)).exists()
+        {
+            items.push(dto);
+        }
+    }
+    items.sort_by(|a, b| {
+        b.deleted_at_ms
+            .cmp(&a.deleted_at_ms)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(items)
+}
+
+pub fn repo_trash_restore_in_root(repo_path: &Path, trash_id: &str) -> Result<String, ApiError> {
+    let id = validate_trash_id(trash_id)?;
+    let root = fs::canonicalize(repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let trash_dir = trash_dir_for_root(&root);
+    let meta_path = trash_dir.join(format!("{id}.meta.json"));
+    let payload_path = trash_dir.join(format!("{id}.payload"));
+    if !meta_path.exists() || !payload_path.exists() {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: recycle bin item not found",
+        ));
+    }
+    let meta_bytes =
+        fs::read(&meta_path).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let dto: TrashItemDto = serde_json::from_slice(&meta_bytes)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-FORMAT-001: {e}")))?;
+    let rel = validate_safe_rel_path(&dto.original_path)?;
+    let dest = root.join(&rel);
+    if dest.exists() {
+        return Err(ApiError::from_msg(format!(
+            "ALPHA-E-STORE-001: cannot restore — '{}' already exists",
+            dto.original_path
+        )));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    }
+    fs::rename(&payload_path, &dest)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let _ = fs::remove_file(&meta_path);
+    Ok(dto.original_path)
+}
+
+pub fn repo_trash_purge_in_root(
+    repo_path: &Path,
+    trash_id: Option<&str>,
+) -> Result<usize, ApiError> {
+    let trash_dir = trash_dir_for_root(repo_path);
+    if !trash_dir.exists() {
+        return Ok(0);
+    }
+    match trash_id {
+        Some(raw_id) => {
+            let id = validate_trash_id(raw_id)?;
+            let meta_path = trash_dir.join(format!("{id}.meta.json"));
+            let payload_path = trash_dir.join(format!("{id}.payload"));
+            let mut removed = 0usize;
+            if payload_path.exists() {
+                if payload_path.is_dir() {
+                    fs::remove_dir_all(&payload_path)
+                        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+                } else {
+                    fs::remove_file(&payload_path)
+                        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+                }
+                removed = 1;
+            }
+            if meta_path.exists() {
+                let _ = fs::remove_file(&meta_path);
+                removed = 1;
+            }
+            Ok(removed)
+        }
+        None => {
+            let items = repo_trash_list_in_root(repo_path)?;
+            let count = items.len();
+            for item in items {
+                let _ = repo_trash_purge_in_root(repo_path, Some(&item.id))?;
+            }
+            Ok(count)
+        }
+    }
+}
+
 #[tauri::command]
-async fn repo_delete_file(app: tauri::AppHandle, rel_path: String) -> Result<(), ApiError> {
-    let rel = validate_safe_rel_path(&rel_path)?;
+async fn repo_delete_file(
+    app: tauri::AppHandle,
+    rel_path: String,
+) -> Result<TrashItemDto, ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || repo_delete_file_in_root(&repo_path, &rel_path))
+        .await
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_trash_list(app: tauri::AppHandle) -> Result<Vec<TrashItemDto>, ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || repo_trash_list_in_root(&repo_path))
+        .await
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_trash_restore(app: tauri::AppHandle, trash_id: String) -> Result<String, ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || repo_trash_restore_in_root(&repo_path, &trash_id))
+        .await
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_trash_purge(
+    app: tauri::AppHandle,
+    trash_id: Option<String>,
+) -> Result<usize, ApiError> {
     let repo_path = {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
@@ -5780,22 +6030,7 @@ async fn repo_delete_file(app: tauri::AppHandle, rel_path: String) -> Result<(),
         require_session(&mut vault)?.repo_path.clone()
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let root = fs::canonicalize(&repo_path)
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        let target = fs::canonicalize(root.join(&rel))
-            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-        if !target.starts_with(&root) || target == root {
-            return Err(ApiError::from_msg(
-                "ALPHA-E-STORE-001: path escapes repository root",
-            ));
-        }
-        if target.is_dir() {
-            fs::remove_dir_all(&target)
-                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
-        } else {
-            fs::remove_file(&target)
-                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
-        }
+        repo_trash_purge_in_root(&repo_path, trash_id.as_deref())
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -6461,6 +6696,9 @@ pub fn run() {
             repo_open_file,
             repo_create_file,
             repo_delete_file,
+            repo_trash_list,
+            repo_trash_restore,
+            repo_trash_purge,
             repo_read_file,
             repo_write_file,
             repo_working_diff,

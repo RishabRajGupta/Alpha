@@ -1676,6 +1676,13 @@ input[type="range"]::-webkit-slider-thumb:hover {
   word-break: break-word;
 }
 
+html.is-resizing,
+html.is-resizing * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: col-resize !important;
+}
+
 @supports (backdrop-filter: blur(20px)) {
   .left-rail,
   .top-bar {
