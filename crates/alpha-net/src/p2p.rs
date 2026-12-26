@@ -567,10 +567,10 @@ pub fn validate_node_cert(
     if revoked.contains(&cert.body.node_id) {
         return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
     }
-    if let Some(expected) = expected_node_id
-        && (cert.body.node_id != *expected || cert.signer_public_key != *expected)
-    {
-        return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+    if let Some(expected) = expected_node_id {
+        if cert.body.node_id != *expected || cert.signer_public_key != *expected {
+            return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+        }
     }
     Ok(())
 }
