@@ -551,6 +551,14 @@ fn hex_decode_32(s: &str) -> Result<[u8; 32], ApiError> {
 }
 
 fn durability_dto(repo: &LocalRepo) -> DurabilityDto {
+    durability_dto_with_entries(repo, &[])
+}
+
+fn durability_dto_for_session(s: &UnlockedSession) -> DurabilityDto {
+    durability_dto_with_entries(&s.repo, &s.storage_entries)
+}
+
+fn durability_dto_with_entries(repo: &LocalRepo, entries: &[StorageNodeEntry]) -> DurabilityDto {
     let has_snapshots = fs::read_dir(repo.alpha_dir().join("objects"))
         .map(|mut d| d.next().is_some())
         .unwrap_or(false);
@@ -563,6 +571,27 @@ fn durability_dto(repo: &LocalRepo) -> DurabilityDto {
             eligible_replicas: 0,
             single_copy_risk_accepted: d.single_copy_risk_accepted,
             label: "Pending · No Snapshots".to_string(),
+        };
+    }
+    let has_real_remote = entries.iter().any(|n| n.url.is_some());
+    if entries.is_empty() {
+        return DurabilityDto {
+            state: "SingleCopyAmber".to_string(),
+            exit_code: 9,
+            r_min: d.r_min,
+            eligible_replicas: 0,
+            single_copy_risk_accepted: d.single_copy_risk_accepted,
+            label: "Local Only · 0 servers".to_string(),
+        };
+    }
+    if !has_real_remote {
+        return DurabilityDto {
+            state: "SingleCopyAmber".to_string(),
+            exit_code: 9,
+            r_min: d.r_min,
+            eligible_replicas: 0,
+            single_copy_risk_accepted: d.single_copy_risk_accepted,
+            label: "Simulated · Unverified".to_string(),
         };
     }
     let state = d.state();
@@ -854,7 +883,7 @@ fn build_status_dto(s: &UnlockedSession) -> Result<RepoStatusDto, ApiError> {
         active_branch,
         head_hash,
         head_short,
-        durability: durability_dto(&s.repo),
+        durability: durability_dto_for_session(s),
         changes,
         object_count,
         chunk_count,
@@ -2240,7 +2269,7 @@ pub fn sync_reconcile_inner(vault: &mut SessionVault) -> Result<SyncResultDto, A
             seq: sm.last_seq(),
             applied_entries: 0,
             uploaded_chunks: 0,
-            durability: durability_dto(&s.repo),
+            durability: durability_dto_for_session(s),
             summary: format!("Reconcile: {desc}"),
         });
     }
@@ -2249,7 +2278,7 @@ pub fn sync_reconcile_inner(vault: &mut SessionVault) -> Result<SyncResultDto, A
         seq: 0,
         applied_entries: 0,
         uploaded_chunks: 0,
-        durability: durability_dto(&s.repo),
+        durability: durability_dto_for_session(s),
         summary: "No snapshots to reconcile yet".to_string(),
     })
 }
@@ -3329,7 +3358,7 @@ pub fn push_to_p2p_peer_inner(
         seq: report.seq,
         applied_entries: if up_to_date { 0 } else { 1 },
         uploaded_chunks: report.uploaded_chunks,
-        durability: durability_dto(&s.repo),
+        durability: durability_dto_for_session(s),
         summary: if up_to_date {
             format!("Already up to date (seq={}, P2P iroh)", report.seq)
         } else {
@@ -3371,7 +3400,7 @@ pub fn pull_from_p2p_peer_inner(
         seq: report.last_seq,
         applied_entries: total_applied,
         uploaded_chunks: 0,
-        durability: durability_dto(&s.repo),
+        durability: durability_dto_for_session(s),
         summary: format!(
             "Pulled {} entries (P2P iroh, seq={})",
             total_applied, report.last_seq

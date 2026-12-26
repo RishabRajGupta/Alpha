@@ -47,11 +47,22 @@ export function ReplicasSyncView({
   const [importKey, setImportKey] = useState("");
   const [showImport, setShowImport] = useState(false);
 
-  const pct = Math.min(100, Math.round((durability.eligibleReplicas / Math.max(1, durability.rMin)) * 100));
-  const isHealthy = durability.state === "Healthy";
+  const hasServers = nodes.length > 0;
+  const pct = hasServers
+    ? Math.min(100, Math.round((durability.eligibleReplicas / Math.max(1, durability.rMin)) * 100))
+    : 0;
+  const isHealthy = hasServers && durability.state === "Healthy" && durability.eligibleReplicas > 0;
   const isRed = durability.state === "AtRisk";
   const barColor = isHealthy ? "var(--emerald-text)" : isRed ? "#ef4444" : "var(--amber-text)";
-  const badgeLabel = isHealthy ? "Protected" : isRed ? "At risk, Under-Replicated" : "Single copy";
+  const badgeLabel = !hasServers
+    ? "Local Only"
+    : isHealthy
+      ? "Protected"
+      : isRed
+        ? "At risk, Under-Replicated"
+        : durability.label.includes("Simulated")
+          ? "Simulated"
+          : "Single copy";
 
   const submitNode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,7 +201,9 @@ export function ReplicasSyncView({
               </span>
             </div>
             <p className="card-subtitle truncate">
-              {durability.eligibleReplicas} of {durability.rMin} distinct failure-domain replicas verified
+              {!hasServers
+                ? `0 servers configured — stored on this device only (target: ${durability.rMin})`
+                : `${durability.eligibleReplicas} of ${durability.rMin} remote failure-domain replicas verified`}
             </p>
           </div>
           <div style={{ display: "flex", gap: 8 }} className="shrink-0">

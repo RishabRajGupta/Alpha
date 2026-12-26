@@ -714,3 +714,26 @@ fn export_identity_key_requires_confirmation_and_passphrase_reauth() {
         .expect("reauth export");
     assert_eq!(exported, created.recovery_key_hex);
 }
+
+#[test]
+fn zero_servers_never_reports_protected_or_verified() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+    let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true)
+        .expect("init");
+    fs::write(dir.path().join("a.txt"), b"hello\n").expect("write");
+    let _ = repo_snapshot_inner(&mut vault, "first").expect("snap");
+    let st = repo_status_inner(&mut vault).expect("status");
+    assert_ne!(st.durability.state, "Healthy");
+    assert_eq!(st.durability.eligible_replicas, 0);
+    assert!(st.durability.label.contains("0 servers"));
+}
