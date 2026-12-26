@@ -39,3 +39,17 @@ See `docs/decisions/0032-phase-numbering-map.md` (`ADR-0032`) for the phase numb
 - **`F3-6` Full Chaos Suite (`chaos_f1_5.rs`):** **MET** — All 8 v1.1 §12.2 chaos scenarios un-ignored and passing deterministically.
 - **`F3-7` Benchmarks (`docs/benchmarks/f3-benchmarks.md`):** **MET** — Criterion benchmarks for 10 MB/100 MB/1 GB, R=3/5, and 5/25/100 peers compared vs `f1-baseline.md`.
 - **`F3-8` Phase 2 Exit Scenario (`crates/alpha-cli/tests/phase2_exit.rs`):** **MET** — 5-node Team-tier network across 3 failure domains covering CLI push, drain, offline-origin clone, scrub/quarantine, and `Under-Replicated` refusal.
+
+## Security Hardening & Stage 2 (`hardening` branch)
+- **Phase 0 leftovers:** **MET** — Added `.github/workflows/ci.yml` `desktop` job (`scripts/ci.sh desktop`) and `refreshWorkingDiff()` on manual save in `WorkspaceView.tsx`.
+- **Phase 1 #5 & #6:** **MET** — Hardened `TreeEntry::validate`, `safe_worktree_target` (symlinked parent escape + traversal + case-insensitive `.alpha` checks in `alpha-cli` & `alpha-desktop`), and `repo_read_file`/`repo_write_file`.
+- **Task 1 (Phase 1 #3 & #4):** **MET** — Replaced unauthenticated epoch-0 join & `blake3("alpha-p2p-auth-key-v1")` with random, single-use, expiring, joiner-bound `alpha-invite-v1:` invites (atomic check-and-mark-used in `.alpha/invites.cbor`), mutual `NodeCert`/peer verification, AAD-bound `seal_epochs_for_invite`, deny-by-default `allowed_peers` & `trusted_authors`, role-based `PutChunk`/`ProposeRefUpdate` checks, hash-chained `PolicyManifest` anti-rollback, `LocalRepo::rotate_epoch` (removing hardcoded `epoch: 0`), and member removal gated on epoch rotation. *(Note: `alpha-mls` group integration into `p2p.rs` remains out of scope.)*
+- **Task 2:** **MET** — Replaced `blake3("label::domain")` replica keys with random `OsRng` Ed25519 keys persisted in `.alpha/replica_keys.cbor`.
+- **Task 3:** **MET** — Removed fake durability bumps on `storage_add`/`storage_verify`; simulated in-process replicas stay labeled `"Simulated · Unverified"` until verified remote `ReplicaReceipt`s exist.
+- **Task 4:** **MET** — Migrated `identity.key` / `node_key.bin` into `KeychainIdentityStore` with automatic scrubbing of plaintext key files.
+- **Task 5 & 6:** **MET** — Enforced strict Tauri CSP (`tauri.conf.json`), added confirmation + passphrase re-authentication before exporting identity keys, and replaced `cmd /C start` on Windows with `tauri_plugin_opener::open_path`.
+- **Task 7:** **MET** — Split `apps/alpha-desktop/src-tauri/src/tests.rs` out of `lib.rs` and propagated `audit_chain` & policy write errors.
+- **Task 8:** **MET** — Added `README.md` and updated `apps/alpha-desktop` metadata to `v1.0.0` (pending `LICENSE` and repo cleanup decisions).
+- **Task 9:** **MET** — Audited `PutChunk` limits, `alpha-server`, `alpha-cli`, and `invites.cbor` into `docs/audit.md`.
+- **Task 10:** **MET** — Fixed missing syntax colors with VS Code Dark+ `Prec.highest` highlighting, added C/C++, Go, Java, TOML, YAML, Shell, file tabs, status bar, word wrap, font size, folding, comment toggle, multi-cursor, go-to-line, find/replace, and race-safe per-path autosave.
+- **Task 11:** **MET** — Added Full / Icons-Only / Hidden sidebar modes, drag-to-resize, `⌘B`, Command Palette entries, and `localStorage` persistence.
