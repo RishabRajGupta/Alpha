@@ -7,7 +7,7 @@ import { ExplorerView } from "./components/ExplorerView";
 import { GovernanceAuditView } from "./components/GovernanceAuditView";
 import { IdentityModal } from "./components/IdentityModal";
 import { InboxGrantsView } from "./components/InboxGrantsView";
-import { LeftRail } from "./components/LeftRail";
+import { LeftRail, type SidebarMode } from "./components/LeftRail";
 import { ReplicasSyncView } from "./components/ReplicasSyncView";
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
@@ -59,6 +59,46 @@ export function App() {
   const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
   const [status, setStatus] = useState<RepoStatus | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("workspace");
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
+    try {
+      const raw = localStorage.getItem("alpha.sidebarMode");
+      if (raw === "full" || raw === "icons" || raw === "hidden") return raw;
+    } catch {
+      // ignore
+    }
+    return "full";
+  });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("alpha.sidebarWidth"));
+      if (Number.isFinite(n) && n >= 190 && n <= 380) return n;
+    } catch {
+      // ignore
+    }
+    return 242;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("alpha.sidebarMode", sidebarMode);
+    } catch {
+      // ignore
+    }
+  }, [sidebarMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("alpha.sidebarWidth", String(sidebarWidth));
+    } catch {
+      // ignore
+    }
+  }, [sidebarWidth]);
+
+  const cycleSidebarMode = useCallback(() => {
+    setSidebarMode((prev) =>
+      prev === "full" ? "icons" : prev === "icons" ? "hidden" : "full"
+    );
+  }, []);
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [nodes, setNodes] = useState<StorageNodeItem[]>([]);
@@ -349,6 +389,9 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        cycleSidebarMode();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
         e.preventDefault();
         void handleLock();
@@ -374,7 +417,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleLock, status]);
+  }, [cycleSidebarMode, handleLock, status]);
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const base: PaletteAction[] = [
@@ -412,6 +455,31 @@ export function App() {
         hint: "Change Request quorums & Audit Chain",
         shortcut: "⌘5",
         run: () => setActiveTab("governance"),
+      },
+      {
+        id: "sidebar-toggle",
+        label: "Sidebar: Cycle Mode (Full / Icons / Hidden)",
+        hint: "Toggle left sidebar layout",
+        shortcut: "⌘B",
+        run: () => cycleSidebarMode(),
+      },
+      {
+        id: "sidebar-full",
+        label: "Sidebar: Full Mode",
+        hint: "Show full sidebar with labels",
+        run: () => setSidebarMode("full"),
+      },
+      {
+        id: "sidebar-icons",
+        label: "Sidebar: Icons Only",
+        hint: "Collapse sidebar to compact icons",
+        run: () => setSidebarMode("icons"),
+      },
+      {
+        id: "sidebar-hidden",
+        label: "Sidebar: Hide",
+        hint: "Hide sidebar completely",
+        run: () => setSidebarMode("hidden"),
       },
       {
         id: "tab-deps",
@@ -509,6 +577,10 @@ export function App() {
         branches={branches}
         activeTab={activeTab}
         verifying={verifying}
+        mode={sidebarMode}
+        width={sidebarWidth}
+        onChangeMode={setSidebarMode}
+        onResizeWidth={setSidebarWidth}
         onSelectTab={setActiveTab}
         onLock={() => void handleLock()}
         onSwitchBranch={(name) => {
@@ -549,6 +621,8 @@ export function App() {
         <TopBar
           status={status}
           syncStatus={syncStatus}
+          sidebarMode={sidebarMode}
+          onCycleSidebar={cycleSidebarMode}
           onAddReplica={() => setActiveTab("replicas")}
           onOpenPalette={() => setPaletteOpen(true)}
         />

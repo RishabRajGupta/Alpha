@@ -1,13 +1,23 @@
 import type { RepoStatus, SyncStatusEvent } from "../types/alpha";
+import type { SidebarMode } from "./LeftRail";
 
 interface Props {
   status: RepoStatus;
   syncStatus: SyncStatusEvent;
+  sidebarMode?: SidebarMode;
+  onCycleSidebar?: () => void;
   onAddReplica: () => void;
   onOpenPalette: () => void;
 }
 
-export function TopBar({ status, syncStatus, onAddReplica, onOpenPalette }: Props) {
+export function TopBar({
+  status,
+  syncStatus,
+  sidebarMode,
+  onCycleSidebar,
+  onAddReplica,
+  onOpenPalette,
+}: Props) {
   const isHealthy = status.durability.state === "Healthy";
   const isActive =
     syncStatus.state === "pulling" ||
@@ -36,6 +46,17 @@ export function TopBar({ status, syncStatus, onAddReplica, onOpenPalette }: Prop
   return (
     <header className="top-bar">
       <div className="breadcrumb truncate" style={{ minWidth: 0 }}>
+        {onCycleSidebar && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm shrink-0"
+            title={`Toggle Sidebar (⌘B) — current: ${sidebarMode ?? "full"}`}
+            onClick={onCycleSidebar}
+            style={{ padding: "3px 7px", marginRight: 4 }}
+          >
+            ☰
+          </button>
+        )}
         <span className="truncate" style={{ fontWeight: 600 }}>
           {status.repoName}
         </span>

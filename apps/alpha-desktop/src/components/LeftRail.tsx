@@ -1,11 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { BranchItem, RepoStatus, TabId } from "../types/alpha";
+
+export type SidebarMode = "full" | "icons" | "hidden";
 
 interface Props {
   status: RepoStatus;
   branches: BranchItem[];
   activeTab: TabId;
   verifying: boolean;
+  mode: SidebarMode;
+  width: number;
+  onChangeMode: (mode: SidebarMode) => void;
+  onResizeWidth: (width: number) => void;
   onSelectTab: (tab: TabId) => void;
   onLock: () => void;
   onSwitchBranch: (name: string) => void;
@@ -88,6 +94,10 @@ export function LeftRail({
   branches,
   activeTab,
   verifying,
+  mode,
+  width,
+  onChangeMode,
+  onResizeWidth,
   onSelectTab,
   onLock,
   onSwitchBranch,
@@ -97,6 +107,104 @@ export function LeftRail({
 }: Props) {
   const [creating, setCreating] = useState(false);
   const [newBranch, setNewBranch] = useState("");
+  const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    if (!dragging) return;
+    const onMove = (e: MouseEvent) => {
+      if (e.clientX < 110) {
+        onChangeMode("icons");
+      } else {
+        if (mode !== "full") onChangeMode("full");
+        onResizeWidth(Math.max(190, Math.min(380, Math.round(e.clientX))));
+      }
+    };
+    const onUp = () => setDragging(false);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [dragging, mode, onChangeMode, onResizeWidth]);
+
+  if (mode === "hidden") {
+    return null;
+  }
+
+  if (mode === "icons") {
+    return (
+      <aside
+        className="left-rail"
+        style={{
+          width: 64,
+          minWidth: 64,
+          padding: "14px 8px",
+          alignItems: "center",
+          position: "relative",
+        }}
+      >
+        <button
+          type="button"
+          className="lock-btn"
+          title="Expand Sidebar (⌘B)"
+          onClick={() => onChangeMode("full")}
+          style={{ width: 40, height: 34, padding: 0, display: "grid", placeItems: "center" }}
+        >
+          »
+        </button>
+        <nav className="nav-group" aria-label="Primary navigation" style={{ alignItems: "center", width: "100%" }}>
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              title={`${item.label} (${item.kbd})`}
+              className={`nav-item ${activeTab === item.id ? "active" : ""}`}
+              onClick={() => onSelectTab(item.id)}
+              style={{ justifyContent: "center", padding: "10px 0", width: 44 }}
+            >
+              <NavIcon id={item.id} />
+            </button>
+          ))}
+        </nav>
+        <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 8, alignItems: "center" }}>
+          <button
+            type="button"
+            className="lock-btn"
+            title="Device Identity"
+            onClick={onOpenIdentityModal}
+            style={{ width: 40, padding: "6px 0", textAlign: "center", fontSize: 11 }}
+          >
+            ID
+          </button>
+          <button
+            type="button"
+            className="lock-btn"
+            title="Lock Vault (⌘L)"
+            onClick={onLock}
+            style={{ width: 40, padding: "6px 0", textAlign: "center", fontSize: 11 }}
+          >
+            ⌘L
+          </button>
+        </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title="Drag to resize sidebar"
+          onMouseDown={() => setDragging(true)}
+          style={{
+            position: "absolute",
+            top: 0,
+            right: -3,
+            width: 6,
+            height: "100%",
+            cursor: "col-resize",
+            zIndex: 10,
+          }}
+        />
+      </aside>
+    );
+  }
 
   const submitBranch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,7 +215,10 @@ export function LeftRail({
   };
 
   return (
-    <aside className="left-rail">
+    <aside
+      className="left-rail"
+      style={{ width, minWidth: width, position: "relative" }}
+    >
       <div className="vault-card">
         <div className="vault-card-head">
           <div className="vault-title truncate" title={status.repoPath}>
@@ -296,6 +407,22 @@ export function LeftRail({
           </button>
         </div>
       </div>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        title="Drag to resize sidebar"
+        onMouseDown={() => setDragging(true)}
+        style={{
+          position: "absolute",
+          top: 0,
+          right: -3,
+          width: 6,
+          height: "100%",
+          cursor: "col-resize",
+          zIndex: 10,
+          background: dragging ? "rgba(99, 102, 241, 0.35)" : "transparent",
+        }}
+      />
     </aside>
   );
 }
