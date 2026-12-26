@@ -1039,7 +1039,7 @@ input[type="range"]::-webkit-slider-thumb:hover {
   flex-direction: column;
   gap: 20px;
   box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  animation: unlockEnter 360ms var(--ease-out) both;
+  animation: unlockEnter 240ms var(--ease-out) both;
 }
 
 @keyframes unlockEnter {
@@ -1321,37 +1321,39 @@ input[type="range"]::-webkit-slider-thumb:hover {
   }
 }
 
-/* Playful, Refined Celebration Animations (Committed & Unlocked) */
+/* Playful, Non-Blocking Celebration Feedback (Committed & Unlocked) */
 .commit-celebration-backdrop {
   position: fixed;
-  inset: 0;
+  top: 54px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 260;
+  pointer-events: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(6, 7, 10, 0.56);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   animation: viewEnter 180ms var(--ease-out) both;
 }
 
 .commit-celebration-card {
   position: relative;
-  min-width: 300px;
-  max-width: 390px;
-  padding: 32px 36px;
-  border-radius: 24px;
-  background: radial-gradient(circle at 50% 18%, rgba(16, 185, 129, 0.22), transparent 62%),
-    rgba(16, 18, 24, 0.92);
-  border: 1px solid rgba(52, 211, 153, 0.38);
-  box-shadow: 0 32px 84px rgba(0, 0, 0, 0.72), 0 0 64px rgba(16, 185, 129, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  pointer-events: auto;
+  min-width: 260px;
+  max-width: 360px;
+  padding: 18px 24px;
+  border-radius: var(--radius-lg);
+  background: radial-gradient(circle at 50% 18%, rgba(16, 185, 129, 0.2), transparent 65%),
+    rgba(16, 18, 24, 0.94);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1);
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 12px;
-  animation: springCardIn 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  gap: 8px;
+  animation: springCardIn 240ms var(--ease-spring) both;
 }
 
 .commit-badge-wrap {
