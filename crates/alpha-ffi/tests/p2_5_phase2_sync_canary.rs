@@ -100,12 +100,13 @@ fn wasm_sync_session_and_reflog_roundtrip() {
     let _ = &mut fill;
     let project_id = [0x42u8; 16];
     let now_ms = 1_766_000_000_000u64;
-    let (author_sk, _author_pk) = ed25519_generate(&mut r);
+    let (author_sk, author_pk) = ed25519_generate(&mut r);
     let mut root_bytes = [0u8; 32];
     r.fill(&mut root_bytes);
 
     let session = wasm_sync_session_create(now_ms, &root_bytes).expect("wasm sync session");
     assert_eq!(format!("{session:?}"), "[REDACTED]");
+    alpha_ffi::wasm::wasm_sync_session_allow_author(&session, &author_pk).expect("allow author");
 
     let entry = RefLogEntry {
         project_id,
