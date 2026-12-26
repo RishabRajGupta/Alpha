@@ -390,45 +390,52 @@ fn global_alpha_dir(vault: &SessionVault) -> PathBuf {
     home.join(REPO_DIR_NAME)
 }
 
+fn identity_store_for_vault(vault: &SessionVault) -> KeychainIdentityStore {
+    match vault.identity_dir_override {
+        Some(ref dir) => KeychainIdentityStore::with_fallback_dir(dir.clone()),
+        None => KeychainIdentityStore::default_store(),
+    }
+}
+
+fn scrub_legacy_key_file(path: &Path) {
+    if path.exists() {
+        let _ = fs::write(path, [0u8; 32]);
+        let _ = fs::remove_file(path);
+    }
+}
+
 fn read_global_identity_key(vault: &SessionVault, repo_path: Option<&Path>) -> Option<[u8; 32]> {
+    let store = identity_store_for_vault(vault);
     let dir = global_alpha_dir(vault);
-    let primary = dir.join("identity.key");
-    if let Ok(bytes) = fs::read(&primary)
-        && let Ok(arr) = <[u8; 32]>::try_from(bytes)
-    {
-        return Some(arr);
+    if let Ok(Some(sk)) = store.load_seed() {
+        scrub_legacy_key_file(&dir.join("identity.key"));
+        return Some(*sk.expose_secret());
     }
-    // Seamless migration fallback from ~/.alpha/node_key.bin or <repo>/.alpha/node_key.bin
-    let legacy_global = dir.join("node_key.bin");
-    if let Ok(bytes) = fs::read(&legacy_global)
-        && let Ok(arr) = <[u8; 32]>::try_from(bytes)
+    for legacy_path in [
+        Some(dir.join("identity.key")),
+        Some(dir.join("node_key.bin")),
+        repo_path.map(|rp| rp.join(REPO_DIR_NAME).join("node_key.bin")),
+    ]
+    .into_iter()
+    .flatten()
     {
-        let _ = save_global_identity_key(&dir, &arr);
-        return Some(arr);
-    }
-    if let Some(rp) = repo_path {
-        let legacy_repo = rp.join(REPO_DIR_NAME).join("node_key.bin");
-        if let Ok(bytes) = fs::read(&legacy_repo)
+        if let Ok(bytes) = fs::read(&legacy_path)
             && let Ok(arr) = <[u8; 32]>::try_from(bytes)
+            && save_global_identity_key(vault, &arr).is_ok()
+            && store.load_seed().ok().flatten().is_some()
         {
-            let _ = save_global_identity_key(&dir, &arr);
+            scrub_legacy_key_file(&legacy_path);
             return Some(arr);
         }
     }
     None
 }
 
-fn save_global_identity_key(alpha_dir: &Path, sk: &[u8; 32]) -> Result<(), ApiError> {
-    fs::create_dir_all(alpha_dir)
-        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-    let path = alpha_dir.join("identity.key");
-    fs::write(&path, sk).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+fn save_global_identity_key(vault: &SessionVault, sk: &[u8; 32]) -> Result<(), ApiError> {
+    let store = identity_store_for_vault(vault);
+    store
+        .save_seed(sk)
+        .map_err(|e| ApiError::from_msg(e.to_string()))
 }
 
 fn start_p2p_if_identity(vault: &SessionVault, repo_path: &Path) -> Option<AlphaP2pNode> {
@@ -466,8 +473,7 @@ pub fn create_or_import_identity_inner(
             b
         }
     };
-    let dir = global_alpha_dir(vault);
-    save_global_identity_key(&dir, &sk_bytes)?;
+    save_global_identity_key(vault, &sk_bytes)?;
     let sk = SecretKey::from_bytes(sk_bytes);
     let pk = ed25519_public_key(&sk);
     if let Some(ref mut s) = vault.session
@@ -6866,5 +6872,28 @@ mod tests {
         let _ = repo_unlock_inner(&mut vault, &dir.path().to_string_lossy(), "pw").expect("unlock");
         let reloaded_pk = vault.session.as_ref().unwrap().storage_entries[0].node_pk;
         assert_eq!(reloaded_pk, actual_pk);
+    }
+
+    #[test]
+    fn identity_key_migrates_to_store_and_scrubs_plaintext_file() {
+        let id_dir = tempfile::tempdir().expect("id_dir");
+        let legacy_path = id_dir.path().join("identity.key");
+        let seed = [0x42u8; 32];
+        fs::write(&legacy_path, seed).expect("write legacy identity.key");
+
+        let vault = SessionVault {
+            session: None,
+            argon_params: None,
+            identity_dir_override: Some(id_dir.path().to_path_buf()),
+        };
+        let loaded = read_global_identity_key(&vault, None).expect("migrated key");
+        assert_eq!(loaded, seed);
+        assert!(
+            !legacy_path.exists(),
+            "plaintext identity.key must be scrubbed after migration"
+        );
+        // Verify subsequent read comes from KeychainIdentityStore
+        let loaded_again = read_global_identity_key(&vault, None).expect("re-read from store");
+        assert_eq!(loaded_again, seed);
     }
 }
