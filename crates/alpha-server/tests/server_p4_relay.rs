@@ -55,18 +55,35 @@ async fn live_tcp_multi_repo_sync_inbox_and_guest_share() {
     let alice_dir = tempfile::tempdir().expect("alice");
     let bob_dir = tempfile::tempdir().expect("bob");
 
+    let argon = Argon2idParams {
+        m_cost_kib: 4096,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    let mut rng_a = XorRng(0xA1FA_4001);
+    let mut rng_b = XorRng(0xB0B0_4002);
+    let pw = b"remote-relay-pw";
+
+    // Alice initializes LocalRepo and exports bundle for Bob
+    let mut alice =
+        LocalRepo::init(alice_dir.path(), &mut rng_a, pw, argon, 2, true).expect("alice init");
+    let ek = alice.active_epoch_keys().expect("ek");
+    let alice_id = alice.keystore().get_identity_keys().expect("alice id");
+
     let loop_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    let cfg1 = ServerConfig::from_data_dir(
+    let mut cfg1 = ServerConfig::from_data_dir(
         loop_addr,
         srv1_dir.path().to_path_buf(),
         "us-east-1".to_string(),
     );
+    cfg1.trusted_authors = vec![alice_id.signing_public];
     let mut cfg2 = ServerConfig::from_data_dir(
         loop_addr,
         srv2_dir.path().to_path_buf(),
         "eu-west-1".to_string(),
     );
     cfg2.auth_secret = cfg1.auth_secret.duplicate();
+    cfg2.trusted_authors = vec![alice_id.signing_public];
     let (addr1, _h1) = spawn_server(cfg1).await.expect("spawn srv1");
     let (addr2, _h2) = spawn_server(cfg2).await.expect("spawn srv2");
 
@@ -88,20 +105,6 @@ async fn live_tcp_multi_repo_sync_inbox_and_guest_share() {
         storage_urls.insert(nid1, url1.clone());
         storage_urls.insert(nid2, url2.clone());
 
-        let argon = Argon2idParams {
-            m_cost_kib: 4096,
-            t_cost: 1,
-            p_cost: 1,
-        };
-        let mut rng_a = XorRng(0xA1FA_4001);
-        let mut rng_b = XorRng(0xB0B0_4002);
-        let pw = b"remote-relay-pw";
-
-        // Alice initializes LocalRepo and exports bundle for Bob
-        let mut alice =
-            LocalRepo::init(alice_dir.path(), &mut rng_a, pw, argon, 2, true).expect("alice init");
-        let ek = alice.active_epoch_keys().expect("ek");
-        let alice_id = alice.keystore().get_identity_keys().expect("alice id");
         let project_id = *alice.project_id();
         let main_meta = create_named_ref(
             &mut rng_a,

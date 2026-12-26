@@ -31,6 +31,7 @@ pub struct ServerConfig {
     pub failure_domain: String,
     pub node_secret: SecretKey,
     pub auth_secret: SecretKey,
+    pub trusted_authors: Vec<[u8; 32]>,
 }
 
 impl ServerConfig {
@@ -46,6 +47,7 @@ impl ServerConfig {
             failure_domain,
             node_secret: SecretKey::from_bytes(node_seed),
             auth_secret: SecretKey::from_bytes(auth_seed),
+            trusted_authors: Vec::new(),
         }
     }
 }
@@ -171,6 +173,7 @@ fn build_state(cfg: &ServerConfig) -> Result<Arc<Mutex<RelayState>>, String> {
     let mut authority =
         AuthorityGroup::new(WallClock, auth_pk, vec![cfg.auth_secret.duplicate()], 1)
             .map_err(|e| e.to_string())?;
+    authority.set_trusted_authors(cfg.trusted_authors.clone());
 
     let cert = SignedObject::sign(
         SUITE_ID_V1,
