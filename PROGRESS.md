@@ -53,3 +53,17 @@ See `docs/decisions/0032-phase-numbering-map.md` (`ADR-0032`) for the phase numb
 - **Task 9:** **MET** — Audited `PutChunk` limits, `alpha-server`, `alpha-cli`, and `invites.cbor` into `docs/audit.md`.
 - **Task 10:** **MET** — Fixed missing syntax colors with VS Code Dark+ `Prec.highest` highlighting, added C/C++, Go, Java, TOML, YAML, Shell, file tabs, status bar, word wrap, font size, folding, comment toggle, multi-cursor, go-to-line, find/replace, and race-safe per-path autosave.
 - **Task 11:** **MET** — Added Full / Icons-Only / Hidden sidebar modes, drag-to-resize, `⌘B`, Command Palette entries, and `localStorage` persistence.
+
+## Desktop Bug Fixes & Native Mac UI Redesign (`redesign` branch)
+- **Stage 1 (Bugs 1–8):** **MET** —
+  1. `durability_dto_for_session` / `ReplicasSyncView.tsx`: 0 configured servers reports `"Local Only · 0 servers"` instead of `"Protected"`.
+  2. `compute_line_diff`: switched to `similar::TextDiff::from_lines` with `"Diff too large to show"` (>512 KB / >10,000 lines) and zero fake counts.
+  3. `ExplorerView.tsx`, `WorkspaceView.tsx`, `DependenciesView.tsx`: preserved prior state on load errors, replaced `String(err)` with `normalizeError(err).message`, and added explicit loading/error + Retry states.
+  4. `apps/alpha-desktop/src-tauri/src/lib.rs`: moved `repo_status`, `repo_verify`, `repo_log`, `repo_snapshot_inspect`, and `repo_working_diff` off `Mutex<SessionVault>` via `SessionReadContext` (`mutex_hold=58us`, down from `status=954ms` / `verify=2978ms`) with `alpha://sync-status` progress events.
+  5. `LeftRail.tsx`: prevented text selection during sidebar drag (`e.preventDefault()` + `document.body.style.userSelect = "none"`).
+  6. `tokens.css` / `WorkspaceView.tsx`: layered `.modal-backdrop` (`z-index: 220`) and `.commit-celebration-backdrop` (`z-index: 260`) cleanly above `.cm-panels` (`z-index: 8`).
+  7. `extract_import_targets` & `DependenciesView.tsx`: parsed Rust `pub mod`, `pub(crate) mod`, `use crate::{...}`, `use super::`, `use self::`, and `use alpha_<crate>::...` imports, plus bounding-box collision filtering for non-overlapping zoom-aware labels.
+  8. `crates/alpha-vcs/src/ignore.rs`: ignored `.DS_Store` at any depth by default.
+- **Stage 2 (Design System):** **MET** — Added `docs/design.md` and updated `tokens.css` (SF Pro / SF Mono, 8px grid, squircle radii, WCAG AA dark surfaces, indigo accent, status-only green/amber/red, translucent material with solid fallback, responsive `.app-shell`).
+- **Stage 3 (Screens):** **MET** — Native Mac drag-region `TopBar` with `verifying` progress, 5-tab `GovernanceAuditView` (`Members`, `Teams`, `Branch rules`, `Approvals`, `Activity`), step-by-step `ReplicasSyncView` & `InboxGrantsView` with `"Advanced"` disclosures, and dark-themed CodeMirror find/replace panels.
+- **Stage 4 (Motion):** **MET** — Crisp `160ms–240ms` `transform` + `opacity` animations, non-blocking top-center unlock/commit feedback, and `@media (prefers-reduced-motion: reduce)`.
