@@ -1319,7 +1319,7 @@ export function WorkspaceView({
       {reviewOpen && (
         <div
           className="modal-backdrop"
-          style={{ paddingTop: 0, alignItems: "center", zIndex: 95 }}
+          style={{ paddingTop: 0, alignItems: "center" }}
           onClick={() => setReviewOpen(false)}
         >
           <div

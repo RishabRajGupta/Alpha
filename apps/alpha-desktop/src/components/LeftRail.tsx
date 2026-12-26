@@ -111,6 +111,8 @@ export function LeftRail({
 
   useEffect(() => {
     if (!dragging) return;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
     const onMove = (e: MouseEvent) => {
       if (e.clientX < 110) {
         onChangeMode("icons");
@@ -123,6 +125,7 @@ export function LeftRail({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
+      document.body.style.userSelect = prevUserSelect;
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -191,7 +194,10 @@ export function LeftRail({
           role="separator"
           aria-orientation="vertical"
           title="Drag to resize sidebar"
-          onMouseDown={() => setDragging(true)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
           style={{
             position: "absolute",
             top: 0,
