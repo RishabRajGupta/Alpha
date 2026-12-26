@@ -728,12 +728,41 @@ fn zero_servers_never_reports_protected_or_verified() {
         }),
         identity_dir_override: Some(id_dir.path().to_path_buf()),
     };
-    let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true)
-        .expect("init");
+    let _ =
+        repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "pw", 1, true).expect("init");
     fs::write(dir.path().join("a.txt"), b"hello\n").expect("write");
     let _ = repo_snapshot_inner(&mut vault, "first").expect("snap");
     let st = repo_status_inner(&mut vault).expect("status");
     assert_ne!(st.durability.state, "Healthy");
     assert_eq!(st.durability.eligible_replicas, 0);
     assert!(st.durability.label.contains("0 servers"));
+}
+
+#[test]
+fn large_file_diff_uses_similar_and_oversize_returns_no_fake_counts() {
+    let mut old_lines = Vec::with_capacity(1200);
+    for i in 0..1200 {
+        old_lines.push(format!("line {i}"));
+    }
+    let mut new_lines = old_lines.clone();
+    new_lines[500] = "edited 500".to_string();
+    new_lines[900] = "edited 900".to_string();
+    let old_s = old_lines.join("\n");
+    let new_s = new_lines.join("\n");
+
+    let (adds, dels, hunks) = compute_line_diff(old_s.as_bytes(), new_s.as_bytes());
+    assert_eq!(adds, 2);
+    assert_eq!(dels, 2);
+    assert!(
+        hunks
+            .iter()
+            .any(|l| l.kind == "add" && l.text == "edited 500")
+    );
+
+    let huge = vec![b'a'; 600 * 1024];
+    let (h_adds, h_dels, h_lines) = compute_line_diff(&huge, b"small");
+    assert_eq!(h_adds, 0);
+    assert_eq!(h_dels, 0);
+    assert_eq!(h_lines.len(), 1);
+    assert_eq!(h_lines[0].text, "Diff too large to show");
 }

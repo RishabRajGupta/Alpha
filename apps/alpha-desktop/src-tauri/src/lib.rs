@@ -5176,50 +5176,32 @@ fn compute_line_diff(old_bytes: &[u8], new_bytes: &[u8]) -> (usize, usize, Vec<D
         }
     };
 
-    let a: Vec<&str> = if old_text.is_empty() {
-        Vec::new()
-    } else {
-        old_text.lines().collect()
-    };
-    let b: Vec<&str> = if new_text.is_empty() {
-        Vec::new()
-    } else {
-        new_text.lines().collect()
-    };
-
-    // Guard against huge files in O(N*M) LCS: cap at 800 lines per side, fallback to summary diff.
-    if a.len() * b.len() > 250_000 {
-        let mut lines = Vec::new();
-        for (i, line) in a.iter().enumerate().take(200) {
-            lines.push(DiffLineDto {
-                kind: "del".to_string(),
-                old_line: Some(i + 1),
-                new_line: None,
-                text: (*line).to_string(),
-            });
-        }
-        for (i, line) in b.iter().enumerate().take(200) {
-            lines.push(DiffLineDto {
-                kind: "add".to_string(),
+    if old_bytes.len() > 512 * 1024 || new_bytes.len() > 512 * 1024 {
+        return (
+            0,
+            0,
+            vec![DiffLineDto {
+                kind: "skip".to_string(),
                 old_line: None,
-                new_line: Some(i + 1),
-                text: (*line).to_string(),
-            });
-        }
-        return (b.len(), a.len(), lines);
+                new_line: None,
+                text: "Diff too large to show".to_string(),
+            }],
+        );
     }
 
-    let n = a.len();
-    let m = b.len();
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i][j] = if a[i] == b[j] {
-                1 + dp[i + 1][j + 1]
-            } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
-        }
+    let old_count = old_text.lines().count();
+    let new_count = new_text.lines().count();
+    if old_count > 10_000 || new_count > 10_000 {
+        return (
+            0,
+            0,
+            vec![DiffLineDto {
+                kind: "skip".to_string(),
+                old_line: None,
+                new_line: None,
+                text: "Diff too large to show".to_string(),
+            }],
+        );
     }
 
     #[derive(Clone)]
@@ -5229,59 +5211,38 @@ fn compute_line_diff(old_bytes: &[u8], new_bytes: &[u8]) -> (usize, usize, Vec<D
         new_line: Option<usize>,
         text: String,
     }
+    let diff = similar::TextDiff::from_lines(old_text, new_text);
     let mut ops = Vec::new();
-    let (mut i, mut j) = (0usize, 0usize);
     let mut additions = 0usize;
     let mut deletions = 0usize;
-    while i < n && j < m {
-        if a[i] == b[j] {
-            ops.push(RawOp {
+    for change in diff.iter_all_changes() {
+        let line = change.value().trim_end_matches(['\r', '\n']).to_string();
+        match change.tag() {
+            similar::ChangeTag::Equal => ops.push(RawOp {
                 kind: "ctx",
-                old_line: Some(i + 1),
-                new_line: Some(j + 1),
-                text: a[i].to_string(),
-            });
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            deletions += 1;
-            ops.push(RawOp {
-                kind: "del",
-                old_line: Some(i + 1),
-                new_line: None,
-                text: a[i].to_string(),
-            });
-            i += 1;
-        } else {
-            additions += 1;
-            ops.push(RawOp {
-                kind: "add",
-                old_line: None,
-                new_line: Some(j + 1),
-                text: b[j].to_string(),
-            });
-            j += 1;
+                old_line: change.old_index().map(|i| i + 1),
+                new_line: change.new_index().map(|i| i + 1),
+                text: line,
+            }),
+            similar::ChangeTag::Delete => {
+                deletions += 1;
+                ops.push(RawOp {
+                    kind: "del",
+                    old_line: change.old_index().map(|i| i + 1),
+                    new_line: None,
+                    text: line,
+                });
+            }
+            similar::ChangeTag::Insert => {
+                additions += 1;
+                ops.push(RawOp {
+                    kind: "add",
+                    old_line: None,
+                    new_line: change.new_index().map(|i| i + 1),
+                    text: line,
+                });
+            }
         }
-    }
-    while i < n {
-        deletions += 1;
-        ops.push(RawOp {
-            kind: "del",
-            old_line: Some(i + 1),
-            new_line: None,
-            text: a[i].to_string(),
-        });
-        i += 1;
-    }
-    while j < m {
-        additions += 1;
-        ops.push(RawOp {
-            kind: "add",
-            old_line: None,
-            new_line: Some(j + 1),
-            text: b[j].to_string(),
-        });
-        j += 1;
     }
 
     // Keep 3 lines of context around every change, collapsing long unchanged runs.
