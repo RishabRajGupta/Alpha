@@ -140,9 +140,11 @@ fn run_f2_6_cluster_chaos(seed: u64) {
     let mut g2 =
         AuthorityGroup::new_signer_less(SimClock::new(sim.now_ms), root_pk, pks.clone(), 2)
             .unwrap();
+    g2.set_trusted_authors(vec![ed25519_public_key(&author_sk)]);
     let mut g3 =
         AuthorityGroup::new_signer_less(SimClock::new(sim.now_ms), root_pk, pks.clone(), 2)
             .unwrap();
+    g3.set_trusted_authors(vec![ed25519_public_key(&author_sk)]);
     let e1 = make_signed_reflog(&author_sk, pid, 1, [0u8; 32], [0xA1u8; 32], sim.now_ms);
     let mut seq1 = SequencedRefLogEntry::new(e1.clone(), None);
     seq1.seq_sigs.push(s2.sign_reflog_seq(&e1, None).unwrap());
@@ -165,6 +167,7 @@ fn run_f2_6_cluster_chaos(seed: u64) {
     let mut g1 =
         AuthorityGroup::new_signer_less(SimClock::new(sim.now_ms), root_pk, pks.clone(), 2)
             .unwrap();
+    g1.set_trusted_authors(vec![ed25519_public_key(&author_sk)]);
     let e_min = make_signed_reflog(&author_sk, pid, 1, [0u8; 32], [0xB1u8; 32], sim.now_ms);
     let mut seq_min = SequencedRefLogEntry::new(e_min.clone(), None);
     seq_min
@@ -180,6 +183,7 @@ fn run_f2_6_cluster_chaos(seed: u64) {
     // 4. Clock skew outside 5-minute window (> 300,000 ms) rejected.
     let skewed_clk = SimClock::with_skew(sim.now_ms, 0);
     let mut g_skew = AuthorityGroup::new_signer_less(skewed_clk, root_pk, pks, 2).unwrap();
+    g_skew.set_trusted_authors(vec![ed25519_public_key(&author_sk)]);
     let e_skew = make_signed_reflog(
         &author_sk,
         pid,
