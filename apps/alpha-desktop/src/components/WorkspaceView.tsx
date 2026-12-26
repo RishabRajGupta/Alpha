@@ -77,6 +77,8 @@ export function WorkspaceView({
   const [treeLoading, setTreeLoading] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [createKind, setCreateKind] = useState<"file" | "dir" | null>(null);
+  const [newPath, setNewPath] = useState("");
 
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editorText, setEditorText] = useState("");
@@ -172,6 +174,7 @@ export function WorkspaceView({
           setEditorSavedText(content);
         }
         onRefreshStatus?.();
+      void refreshWorkingDiff();
       } catch {
         // silent background retry on next edit/manual save
       }
@@ -226,6 +229,7 @@ export function WorkspaceView({
         setEditorSavedText(text);
       }
       onRefreshStatus?.();
+      void refreshWorkingDiff();
     } catch (err) {
       const msg =
         err && typeof err === "object" && "message" in err
@@ -370,6 +374,51 @@ export function WorkspaceView({
     return flattenFiles(tree).filter((f) => f.path.toLowerCase().includes(q));
   }, [tree, fileQuery]);
 
+  const handleCreatePath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = newPath.trim();
+    if (!target || !createKind) return;
+    try {
+      await alphaApi.repoCreateFile(target, createKind === "dir");
+      const wasFile = createKind === "file";
+      setCreateKind(null);
+      setNewPath("");
+      await loadTree();
+      onRefreshStatus?.();
+      void refreshWorkingDiff();
+      if (wasFile) {
+        void openFile(target);
+      }
+    } catch (err) {
+      const msg =
+        err && typeof err === "object" && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      onWarn?.("Create failed", msg);
+    }
+  };
+
+  const handleDeletePath = async (relPath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await alphaApi.repoDeleteFile(relPath);
+      if (editingPath === relPath || editingPath?.startsWith(`${relPath}/`)) {
+        setEditingPath(null);
+        setEditorText("");
+        setEditorSavedText("");
+      }
+      await loadTree();
+      onRefreshStatus?.();
+      void refreshWorkingDiff();
+    } catch (err) {
+      const msg =
+        err && typeof err === "object" && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      onWarn?.("Delete failed", msg);
+    }
+  };
+
   const renderTreeNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode =>
     nodes.map((node) => {
       if (node.isDir) {
@@ -409,11 +458,24 @@ export function WorkspaceView({
             className="mono truncate"
             style={{
               fontSize: 12.5,
+              flex: 1,
               color: active ? "#ffffff" : "var(--text-primary)",
             }}
           >
             {node.name}
           </span>
+          <div className="row-actions shrink-0">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ height: 22, padding: "0 6px", fontSize: 11, color: "var(--rose-text)" }}
+              onClick={(e) => void handleDeletePath(node.path, e)}
+              title={`Delete ${node.path}`}
+              aria-label={`Delete ${node.name}`}
+            >
+              ×
+            </button>
+          </div>
         </div>
       );
     });
@@ -455,14 +517,51 @@ export function WorkspaceView({
         </div>
 
         {leftTab === "files" && (
-          <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border-hairline)" }}>
-            <input
-              className="input"
-              style={{ height: 30, fontSize: 12.5 }}
-              placeholder="Filter files…"
-              value={fileQuery}
-              onChange={(e) => setFileQuery(e.target.value)}
-            />
+          <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border-hairline)", display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input
+                className="input"
+                style={{ height: 30, fontSize: 12.5, flex: 1 }}
+                placeholder="Filter files…"
+                value={fileQuery}
+                onChange={(e) => setFileQuery(e.target.value)}
+              />
+              <button
+                type="button"
+                className="icon-btn shrink-0"
+                style={{ height: 30, width: 30, fontSize: 14 }}
+                onClick={() => setCreateKind((k) => (k === "file" ? null : "file"))}
+                title="New File"
+                aria-label="New File"
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="icon-btn shrink-0"
+                style={{ height: 30, width: 30, fontSize: 12 }}
+                onClick={() => setCreateKind((k) => (k === "dir" ? null : "dir"))}
+                title="New Folder"
+                aria-label="New Folder"
+              >
+                📁
+              </button>
+            </div>
+            {createKind && (
+              <form onSubmit={(e) => void handleCreatePath(e)} style={{ display: "flex", gap: 6 }}>
+                <input
+                  autoFocus
+                  className="input mono"
+                  style={{ height: 28, fontSize: 12, flex: 1 }}
+                  placeholder={createKind === "file" ? "path/to/file.rs" : "path/to/folder"}
+                  value={newPath}
+                  onChange={(e) => setNewPath(e.target.value)}
+                />
+                <button type="submit" className="btn btn-primary btn-sm" style={{ height: 28 }}>
+                  Add
+                </button>
+              </form>
+            )}
           </div>
         )}
 

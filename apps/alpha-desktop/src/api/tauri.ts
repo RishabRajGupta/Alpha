@@ -122,6 +122,9 @@ export const alphaApi = {
   repoSnapshotInspect: (oid: string) => call<SnapshotInspect>("repo_snapshot_inspect", { oid }),
   repoListTree: () => call<FileTreeNode[]>("repo_list_tree"),
   repoOpenFile: (relPath: string) => call<OpenFileResult>("repo_open_file", { relPath }),
+  repoCreateFile: (relPath: string, isDir: boolean) =>
+    call<void>("repo_create_file", { relPath, isDir }),
+  repoDeleteFile: (relPath: string) => call<void>("repo_delete_file", { relPath }),
   repoReadFile: (relPath: string) => call<string>("repo_read_file", { relPath }),
   repoWriteFile: (relPath: string, content: string) =>
     call<void>("repo_write_file", { relPath, content }),

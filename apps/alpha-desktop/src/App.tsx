@@ -162,6 +162,10 @@ export function App() {
     }
   }, []);
 
+  const refreshStatus = useCallback(() => {
+    void alphaApi.repoStatus().then(setStatus).catch(() => {});
+  }, []);
+
   const refreshIdentity = useCallback(async () => {
     try {
       const [idStatus, idShow, projList] = await Promise.all([
@@ -627,7 +631,7 @@ export function App() {
                 snapshots={snapshots}
                 busy={busy}
                 onRefresh={() => void refreshAll().catch((e) => handleError("Refresh failed", e))}
-                onRefreshStatus={() => void alphaApi.repoStatus().then(setStatus).catch(() => {})}
+                onRefreshStatus={refreshStatus}
                 onCopy={copyText}
                 onWarn={(title, detail) => pushToast({ kind: "warning", title, detail })}
                 onCommitSnapshot={async (message) => {

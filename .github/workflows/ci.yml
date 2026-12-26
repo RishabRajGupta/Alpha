@@ -65,3 +65,32 @@ jobs:
           for t in $(cargo +nightly fuzz list); do
             cargo +nightly fuzz run "$t" -- -max_total_time=60
           done
+
+  desktop:
+    name: desktop frontend build + src-tauri check/clippy/test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install desktop frontend dependencies
+        run: npm ci --prefix apps/alpha-desktop
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/alpha-desktop/src-tauri
+      - run: scripts/ci.sh desktop

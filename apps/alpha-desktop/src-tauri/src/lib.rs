@@ -5185,6 +5185,115 @@ async fn repo_open_file(
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
+fn validate_safe_rel_path(rel_path: &str) -> Result<PathBuf, ApiError> {
+    let clean = rel_path.trim().replace('\\', "/");
+    if clean.is_empty() {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: path cannot be empty",
+        ));
+    }
+    let rel = Path::new(&clean);
+    if rel.is_absolute() {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: absolute paths are not allowed",
+        ));
+    }
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                if part.to_string_lossy().eq_ignore_ascii_case(REPO_DIR_NAME) {
+                    return Err(ApiError::from_msg(
+                        "ALPHA-E-STORE-001: cannot modify .alpha directory",
+                    ));
+                }
+            }
+            _ => {
+                return Err(ApiError::from_msg(
+                    "ALPHA-E-STORE-001: invalid path component",
+                ));
+            }
+        }
+    }
+    Ok(rel.to_path_buf())
+}
+
+#[tauri::command]
+async fn repo_create_file(
+    app: tauri::AppHandle,
+    rel_path: String,
+    is_dir: bool,
+) -> Result<(), ApiError> {
+    let rel = validate_safe_rel_path(&rel_path)?;
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = fs::canonicalize(&repo_path)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        let target = root.join(&rel);
+        if target.exists() {
+            return Err(ApiError::from_msg("ALPHA-E-STORE-001: path already exists"));
+        }
+        if is_dir {
+            fs::create_dir_all(&target)
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+                let canon_parent = fs::canonicalize(parent)
+                    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+                if !canon_parent.starts_with(&root) {
+                    return Err(ApiError::from_msg(
+                        "ALPHA-E-STORE-001: path escapes repository root",
+                    ));
+                }
+            }
+            fs::write(&target, b"")
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_delete_file(app: tauri::AppHandle, rel_path: String) -> Result<(), ApiError> {
+    let rel = validate_safe_rel_path(&rel_path)?;
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = fs::canonicalize(&repo_path)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        let target = fs::canonicalize(root.join(&rel))
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        if !target.starts_with(&root) || target == root {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: path escapes repository root",
+            ));
+        }
+        if target.is_dir() {
+            fs::remove_dir_all(&target)
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
+        } else {
+            fs::remove_file(&target)
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
+        }
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
 #[tauri::command]
 async fn repo_read_file(app: tauri::AppHandle, rel_path: String) -> Result<String, ApiError> {
     let clean = rel_path.trim().to_string();
@@ -5844,6 +5953,8 @@ pub fn run() {
             repo_snapshot_inspect,
             repo_list_tree,
             repo_open_file,
+            repo_create_file,
+            repo_delete_file,
             repo_read_file,
             repo_write_file,
             repo_working_diff,
