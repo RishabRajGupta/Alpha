@@ -22,7 +22,8 @@ export function TopBar({
   const isActive =
     syncStatus.state === "pulling" ||
     syncStatus.state === "pushing" ||
-    syncStatus.state === "committing";
+    syncStatus.state === "committing" ||
+    syncStatus.state === "verifying";
 
   let dotColor = "#10b981";
   let syncLabel = syncStatus.lastSyncedAt ? "Synced · just now" : status.durability.label;
@@ -35,6 +36,9 @@ export function TopBar({
   } else if (syncStatus.state === "committing") {
     dotColor = "#6366f1";
     syncLabel = `Committing ${syncStatus.progressPct}%`;
+  } else if (syncStatus.state === "verifying") {
+    dotColor = "#6366f1";
+    syncLabel = `Auditing ${syncStatus.progressPct}%`;
   } else if (syncStatus.state === "update_available") {
     dotColor = "#f59e0b";
     syncLabel = `${syncStatus.behindCount} update(s) available`;
@@ -44,8 +48,8 @@ export function TopBar({
   }
 
   return (
-    <header className="top-bar">
-      <div className="breadcrumb truncate" style={{ minWidth: 0 }}>
+    <header className="top-bar" data-tauri-drag-region>
+      <div className="breadcrumb truncate" style={{ minWidth: 0, flex: 1 }}>
         {onCycleSidebar && (
           <button
             type="button"

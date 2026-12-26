@@ -43,7 +43,6 @@ export function ReplicasSyncView({
   const [nodeId, setNodeId] = useState("node-eu-1");
   const [domain, setDomain] = useState("eu-west-1");
   const [remoteUrl, setRemoteUrl] = useState("");
-  const [showFullTicket, setShowFullTicket] = useState(false);
   const [importKey, setImportKey] = useState("");
   const [showImport, setShowImport] = useState(false);
 
@@ -53,16 +52,16 @@ export function ReplicasSyncView({
     : 0;
   const isHealthy = hasServers && durability.state === "Healthy" && durability.eligibleReplicas > 0;
   const isRed = durability.state === "AtRisk";
-  const barColor = isHealthy ? "var(--emerald-text)" : isRed ? "#ef4444" : "var(--amber-text)";
+  const barColor = isHealthy ? "var(--emerald-text)" : isRed ? "var(--rose-text)" : "var(--amber-text)";
   const badgeLabel = !hasServers
     ? "Local Only"
     : isHealthy
       ? "Protected"
       : isRed
-        ? "At risk, Under-Replicated"
+        ? "At Risk"
         : durability.label.includes("Simulated")
           ? "Simulated"
-          : "Single copy";
+          : "Single Copy";
 
   const submitNode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,22 +73,22 @@ export function ReplicasSyncView({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <section className="card">
         <div className="card-header">
           <div className="truncate">
-            <h2 className="card-title">Your Device ID</h2>
+            <h2 className="card-title">1. Your Device Identity</h2>
             <p className="card-subtitle truncate">
               {identity.hasIdentity
-                ? "Share your Device ID so peers can connect directly via encrypted sync"
-                : "Optional for local-only repos. Create or import a Device ID to enable peer sync."}
+                ? "Share this Device ID with peers or servers to sync encrypted snapshots"
+                : "Create or import a Device ID when you're ready to sync with other devices"}
             </p>
           </div>
           {identity.hasIdentity ? (
             <div style={{ display: "flex", gap: 8 }} className="shrink-0">
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-secondary btn-sm"
                 onClick={() => void onExportRecoveryKey()}
               >
                 Backup Key
@@ -97,8 +96,8 @@ export function ReplicasSyncView({
               {identity.nodeId && (
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  onClick={() => onCopy(identity.nodeId!, "Node ID")}
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onCopy(identity.nodeId!, "Device ID")}
                 >
                   Copy ID
                 </button>
@@ -108,14 +107,14 @@ export function ReplicasSyncView({
             <div style={{ display: "flex", gap: 8 }} className="shrink-0">
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-secondary btn-sm"
                 onClick={() => setShowImport((v) => !v)}
               >
                 Import Key
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 disabled={busy}
                 onClick={() => void onCreateIdentity()}
               >
@@ -150,29 +149,29 @@ export function ReplicasSyncView({
               <span className="mono truncate" style={{ fontSize: 12 }} title={identity.nodeId}>
                 {identity.nodeId}
               </span>
-              {p2pTicket && (
-                <button
-                  type="button"
-                  className="lock-btn shrink-0"
-                  onClick={() => setShowFullTicket((v) => !v)}
-                >
-                  {showFullTicket ? "Hide Fallback Ticket" : "LAN / Offline Ticket"}
-                </button>
-              )}
             </div>
-            {showFullTicket && p2pTicket && (
-              <div className="list-row">
-                <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-muted)" }} title={p2pTicket.ticket}>
-                  {p2pTicket.ticket}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-secondary shrink-0"
-                  onClick={() => onCopy(p2pTicket.ticket, "Offline Ticket")}
-                >
-                  Copy Ticket
-                </button>
-              </div>
+            {p2pTicket && (
+              <details style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                <summary style={{ cursor: "pointer", userSelect: "none", padding: "2px 0" }}>
+                  Advanced (offline / LAN ticket)
+                </summary>
+                <div className="list-row" style={{ marginTop: 8 }}>
+                  <span
+                    className="mono truncate"
+                    style={{ fontSize: 11, color: "var(--text-muted)" }}
+                    title={p2pTicket.ticket}
+                  >
+                    {p2pTicket.ticket}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm shrink-0"
+                    onClick={() => onCopy(p2pTicket.ticket, "Offline Ticket")}
+                  >
+                    Copy Ticket
+                  </button>
+                </div>
+              </details>
             )}
           </div>
         )}
@@ -182,20 +181,10 @@ export function ReplicasSyncView({
         <div className="card-header">
           <div className="truncate">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 className="card-title">Backup Status</h2>
+              <h2 className="card-title">2. Backup Health &amp; Sync</h2>
               <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 600,
-                  padding: "2px 8px",
-                  borderRadius: 999,
-                  background: isHealthy
-                    ? "rgba(16,185,129,0.14)"
-                    : isRed
-                    ? "rgba(239,68,68,0.16)"
-                    : "rgba(245,158,11,0.14)",
-                  color: barColor,
-                }}
+                className={`pill ${isHealthy ? "pill-emerald" : isRed ? "pill-rose" : "pill-amber"}`}
+                style={{ fontSize: 11 }}
               >
                 {badgeLabel}
               </span>
@@ -203,22 +192,22 @@ export function ReplicasSyncView({
             <p className="card-subtitle truncate">
               {!hasServers
                 ? `0 servers configured — stored on this device only (target: ${durability.rMin})`
-                : `${durability.eligibleReplicas} of ${durability.rMin} remote failure-domain replicas verified`}
+                : `${durability.eligibleReplicas} of ${durability.rMin} remote backup(s) verified`}
             </p>
           </div>
           <div style={{ display: "flex", gap: 8 }} className="shrink-0">
-              <button type="button" className="btn btn-secondary" disabled={busy} onClick={onVerifyReplicas}>
-                Check Backups
-              </button>
-              <button type="button" className="btn btn-secondary" disabled={busy} onClick={onPull}>
-                Pull
-              </button>
-              <button type="button" className="btn btn-secondary" disabled={busy} onClick={onReconcile}>
-                Repair Backups
-              </button>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={onPush}>
-                Sync Now
-              </button>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onVerifyReplicas}>
+              Check Backups
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onPull}>
+              Pull
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onReconcile}>
+              Repair
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={onPush}>
+              Sync Now
+            </button>
           </div>
         </div>
 
@@ -241,22 +230,16 @@ export function ReplicasSyncView({
           role="alert"
           style={{
             padding: "10px 14px",
-            borderRadius: 8,
-            border: `1px solid ${isRed ? "rgba(239,68,68,0.45)" : "rgba(245,158,11,0.45)"}`,
-            background: isRed ? "rgba(239,68,68,0.10)" : "rgba(245,158,11,0.08)",
+            borderRadius: "var(--radius-md)",
+            border: `1px solid ${isRed ? "var(--rose-border)" : "var(--amber-border)"}`,
+            background: isRed ? "var(--rose-bg)" : "var(--amber-bg)",
             color: barColor,
-            fontSize: 12,
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 12,
+            fontSize: 12.5,
           }}
         >
-          <span>
-            {isRed
-              ? "At risk, Under-Replicated: Main branch updates are refused below r_min. Add a replica below to restore protection."
-              : "Single copy: no redundancy yet. Add a storage replica below to reach Protected durability."}
-          </span>
+          {isRed
+            ? "Under-replicated: Main branch updates are paused below minimum redundancy. Add a backup server below."
+            : "Local only: Your encrypted snapshots live only on this Mac. Add a backup server below for redundancy."}
         </div>
       )}
 
@@ -264,20 +247,20 @@ export function ReplicasSyncView({
         <section className="card">
           <div className="card-header">
             <div className="truncate">
-              <h2 className="card-title">Backup Servers</h2>
+              <h2 className="card-title">3. Backup Servers</h2>
               <p className="card-subtitle truncate">
-                Encrypted backup servers holding blinded chunks — no code read/write access.
+                Servers store encrypted chunks only — never plaintext code
               </p>
             </div>
             <span className="mono shrink-0" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-              {nodes.length} nodes
+              {nodes.length} server{nodes.length === 1 ? "" : "s"}
             </span>
           </div>
 
           <div className="list-stack">
             {nodes.length === 0 ? (
               <div className="empty-state">
-                No storage replicas configured yet. Add peer Node IDs or remote relay URLs on the right.
+                No backup servers added yet. Add a peer Device ID or server address on the right.
               </div>
             ) : (
               nodes.map((n) => (
@@ -291,7 +274,7 @@ export function ReplicasSyncView({
                       style={{ fontSize: 11, color: "var(--text-muted)" }}
                       title={n.url ?? n.nodeId}
                     >
-                      domain:{n.failureDomain} · id:{n.nodeId}
+                      {n.failureDomain} · {n.nodeId}
                       {n.url ? ` · ${n.url}` : ""}
                     </div>
                   </div>
@@ -303,14 +286,14 @@ export function ReplicasSyncView({
         </section>
 
         <section className="card">
-            <div>
-              <h2 className="card-title">Add Backup Server</h2>
-              <p className="card-subtitle">Encrypted backup servers holding blinded chunks — no code read/write access.</p>
-            </div>
-          <form onSubmit={submitNode} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div>
+            <h2 className="card-title">Add a Backup Server</h2>
+            <p className="card-subtitle">Connect another Mac or relay server as an encrypted replica</p>
+          </div>
+          <form onSubmit={submitNode} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="field">
               <label className="field-label" htmlFor="node-id-input">
-                Server Label / Name
+                Server Name
               </label>
               <input
                 id="node-id-input"
@@ -321,20 +304,8 @@ export function ReplicasSyncView({
               />
             </div>
             <div className="field">
-              <label className="field-label" htmlFor="domain-input">
-                Failure Domain (Region / Operator)
-              </label>
-              <input
-                id="domain-input"
-                className="input mono"
-                value={domain}
-                onChange={(e) => setDomain(e.target.value)}
-                required
-              />
-            </div>
-            <div className="field">
               <label className="field-label" htmlFor="remote-url-input">
-                Server / Relay Address (Optional)
+                Peer ID or Server Address
               </label>
               <input
                 id="remote-url-input"
@@ -344,6 +315,23 @@ export function ReplicasSyncView({
                 onChange={(e) => setRemoteUrl(e.target.value)}
               />
             </div>
+            <details style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              <summary style={{ cursor: "pointer", userSelect: "none", padding: "2px 0" }}>
+                Advanced (failure domain)
+              </summary>
+              <div className="field" style={{ marginTop: 8 }}>
+                <label className="field-label" htmlFor="domain-input">
+                  Failure Domain (Region / Operator)
+                </label>
+                <input
+                  id="domain-input"
+                  className="input mono"
+                  value={domain}
+                  onChange={(e) => setDomain(e.target.value)}
+                  required
+                />
+              </div>
+            </details>
             <button type="submit" className="btn btn-primary" disabled={busy}>
               Add Backup Server
             </button>

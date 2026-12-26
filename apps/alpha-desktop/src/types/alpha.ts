@@ -229,7 +229,7 @@ export interface ProjectIndexItem {
 }
 
 export interface SyncStatusEvent {
-  state: "synced" | "pulling" | "pushing" | "committing" | "update_available" | "offline";
+  state: "synced" | "pulling" | "pushing" | "committing" | "verifying" | "update_available" | "offline";
   phase: string;
   progressPct: number;
   lastSyncedAt: number | null;
