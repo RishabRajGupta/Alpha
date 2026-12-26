@@ -152,6 +152,48 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
     [selectedNode]
   );
 
+  // Non-overlapping label visibility: prioritize active/neighbor/high-impact nodes,
+  // then admit more labels as space and zoom allow without bounding-box collisions.
+  const visibleLabelIds = useMemo(() => {
+    const visible = new Set<string>();
+    if (!graph) return visible;
+    const activeId = hoveredId ?? selectedId;
+    const boxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const prioritized = [...filteredNodes].sort((a, b) => {
+      const aActive = a.id === selectedId || a.id === hoveredId ? 2 : 0;
+      const bActive = b.id === selectedId || b.id === hoveredId ? 2 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      const aNeighbor =
+        activeId !== null && (directImports.has(a.id) || directDependents.has(a.id)) ? 1 : 0;
+      const bNeighbor =
+        activeId !== null && (directImports.has(b.id) || directDependents.has(b.id)) ? 1 : 0;
+      if (aNeighbor !== bNeighbor) return bNeighbor - aNeighbor;
+      return b.dependentsCount - a.dependentsCount;
+    });
+    const invZoom = 1 / Math.max(0.5, zoom);
+    for (const node of prioritized) {
+      const pos = positions.get(node.id);
+      if (!pos) continue;
+      const isActive = node.id === selectedId || node.id === hoveredId;
+      const isNeighbor =
+        activeId !== null && (directImports.has(node.id) || directDependents.has(node.id));
+      const w = (node.name.length * 6.5 + 14) * invZoom;
+      const h = 16 * invZoom;
+      const r = isActive ? 8 : Math.min(8, 4.5 + node.dependentsCount * 0.6);
+      const cx = pos.x;
+      const cy = pos.y + r + 14 * invZoom;
+      const box = { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
+      const collides = boxes.some(
+        (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
+      );
+      if (isActive || !collides || (isNeighbor && zoom >= 1.15)) {
+        visible.add(node.id);
+        boxes.push(box);
+      }
+    }
+    return visible;
+  }, [graph, filteredNodes, positions, zoom, hoveredId, selectedId, directImports, directDependents]);
+
   const handleOpenFile = async (relPath: string) => {
     try {
       const res = await alphaApi.repoOpenFile(relPath);
@@ -366,12 +408,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                     directDependents.has(node.id) ||
                     blastSet.has(node.id);
                   const dimmed = activeId !== null && !isSelected && !isNeighbor;
-                  const showLabel =
-                    filteredNodes.length <= 14 ||
-                    zoom >= 1.35 ||
-                    isSelected ||
-                    isNeighbor ||
-                    node.dependentsCount >= 3;
+                  const showLabel = visibleLabelIds.has(node.id);
                   const fill = node.inCycle ? "#f43f5e" : langColor(node.name);
                   const _unused = groupColor(node.group, groups);
                   void _unused;

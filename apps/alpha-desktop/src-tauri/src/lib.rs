@@ -4990,13 +4990,97 @@ fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+fn strip_rust_vis(line: &str) -> &str {
+    let t = line.trim_start();
+    if let Some(rest) = t.strip_prefix("pub") {
+        let rest = rest.trim_start();
+        if rest.starts_with('(')
+            && let Some(end) = rest.find(')')
+        {
+            return rest[end + 1..].trim_start();
+        }
+        if t.starts_with("pub ") || t.starts_with("pub\t") {
+            return rest;
+        }
+    }
+    t
+}
+
+fn push_rust_use_targets(path_expr: &str, raw_refs: &mut Vec<String>) {
+    let expr = path_expr.trim().trim_end_matches(';').trim();
+    if expr.is_empty() {
+        return;
+    }
+    // Expand simple `prefix::{a, b::c}`
+    if let Some((prefix, inner)) = expr.split_once("::{")
+        && let Some(items) = inner.strip_suffix('}')
+    {
+        for item in items.split(',') {
+            let item = item.trim();
+            if item.is_empty() || item == "self" {
+                push_rust_use_targets(prefix, raw_refs);
+            } else {
+                push_rust_use_targets(&format!("{prefix}::{item}"), raw_refs);
+            }
+        }
+        return;
+    }
+    let clean = expr.split(" as ").next().unwrap_or(expr).trim();
+    if let Some(rest) = clean.strip_prefix("crate::") {
+        let seg = rest.split("::").next().unwrap_or("").trim();
+        if !seg.is_empty() && seg != "*" {
+            raw_refs.push(format!("crate/{seg}"));
+        }
+    } else if let Some(rest) = clean.strip_prefix("self::") {
+        let seg = rest.split("::").next().unwrap_or("").trim();
+        if !seg.is_empty() && seg != "*" {
+            raw_refs.push(format!("./{seg}"));
+        }
+    } else if let Some(rest) = clean.strip_prefix("super::") {
+        let seg = rest.split("::").next().unwrap_or("").trim();
+        if !seg.is_empty() && seg != "*" {
+            raw_refs.push(format!("../{seg}"));
+        }
+    } else if clean.starts_with("alpha_") {
+        let mut parts = clean.split("::");
+        if let Some(crate_ident) = parts.next() {
+            let crate_dir = crate_ident.replace('_', "-");
+            raw_refs.push(format!("crates/{crate_dir}/src/lib"));
+            if let Some(sub) = parts.next()
+                && !sub.is_empty()
+                && sub != "*"
+                && !sub.starts_with('{')
+            {
+                raw_refs.push(format!("crates/{crate_dir}/src/{sub}"));
+            }
+        }
+    }
+}
+
 fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>) -> Vec<String> {
     let mut targets = Vec::new();
     let dir_prefix = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let crate_src_root = rel
+        .find("/src/")
+        .map(|idx| format!("{}/src", &rel[..idx]))
+        .or_else(|| rel.starts_with("src/").then(|| "src".to_string()));
     let mut raw_refs: Vec<String> = Vec::new();
+    let mut pending_rust_use: Option<String> = None;
 
     for line in content.lines() {
         let t = line.trim();
+        if let Some(mut buf) = pending_rust_use.take() {
+            buf.push(' ');
+            buf.push_str(t);
+            if buf.contains(';') {
+                if let Some(rest) = buf.strip_prefix("use ") {
+                    push_rust_use_targets(rest, &mut raw_refs);
+                }
+            } else {
+                pending_rust_use = Some(buf);
+            }
+            continue;
+        }
         // JS/TS: import ... from '...' or require('...')
         for quote in ['\'', '"'] {
             if let Some(idx) = t.find("from ") {
@@ -5016,8 +5100,9 @@ fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>
                 }
             }
         }
-        // Rust: mod foo; or use crate::foo
-        if let Some(rest) = t.strip_prefix("mod ")
+        // Rust: [pub] mod foo; or [pub] use ...; (single or multi-line)
+        let rust_t = strip_rust_vis(t);
+        if let Some(rest) = rust_t.strip_prefix("mod ")
             && let Some(name) = rest.strip_suffix(';')
         {
             let m = name.trim();
@@ -5025,15 +5110,11 @@ fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>
                 raw_refs.push(format!("./{m}"));
             }
         }
-        if let Some(rest) = t.strip_prefix("use crate::") {
-            let seg = rest
-                .split("::")
-                .next()
-                .unwrap_or("")
-                .trim_end_matches(';')
-                .trim();
-            if !seg.is_empty() {
-                raw_refs.push(format!("crate/{seg}"));
+        if let Some(rest) = rust_t.strip_prefix("use ") {
+            if rust_t.contains(';') {
+                push_rust_use_targets(rest, &mut raw_refs);
+            } else {
+                pending_rust_use = Some(rust_t.to_string());
             }
         }
         // Python: from foo import ... or import foo
@@ -5081,12 +5162,21 @@ fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>
                 }
             }
             norms.push(parts.join("/"));
-        } else {
-            let clean = r.trim_start_matches("crate/").to_string();
+        } else if let Some(clean) = r.strip_prefix("crate/") {
+            if let Some(ref root) = crate_src_root {
+                norms.push(format!("{root}/{clean}"));
+            }
             if !dir_prefix.is_empty() {
                 norms.push(format!("{dir_prefix}/{clean}"));
             }
-            norms.push(clean.clone());
+            norms.push(clean.to_string());
+            norms.push(format!("src/{clean}"));
+        } else {
+            let clean = r.as_str();
+            if !dir_prefix.is_empty() {
+                norms.push(format!("{dir_prefix}/{clean}"));
+            }
+            norms.push(clean.to_string());
             norms.push(format!("include/{clean}"));
             norms.push(format!("src/{clean}"));
         }

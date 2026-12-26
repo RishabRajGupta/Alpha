@@ -869,3 +869,41 @@ fn lock_free_read_context_holds_mutex_under_5ms() {
     );
     eprintln!("[PROFILE-AFTER] mutex_hold={}us", lock_hold_us);
 }
+
+#[test]
+fn code_map_extracts_rust_workspace_and_mod_imports() {
+    let all: BTreeSet<String> = [
+        "crates/alpha-crypto/src/lib.rs",
+        "crates/alpha-store/src/lib.rs",
+        "crates/alpha-store/src/policy.rs",
+        "crates/alpha-store/src/sub/mod.rs",
+        "crates/alpha-store/src/sub/helper.rs",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let lib_src = r#"
+pub mod policy;
+pub(crate) mod sub;
+use alpha_crypto::{
+    identity_from_seed,
+    SealedBox,
+};
+"#;
+    let lib_targets = extract_import_targets("crates/alpha-store/src/lib.rs", lib_src, &all);
+    assert!(lib_targets.contains(&"crates/alpha-store/src/policy.rs".to_string()));
+    assert!(lib_targets.contains(&"crates/alpha-store/src/sub/mod.rs".to_string()));
+    assert!(lib_targets.contains(&"crates/alpha-crypto/src/lib.rs".to_string()));
+
+    let helper_src = r#"
+use super::mod;
+use crate::{
+    policy,
+    sub,
+};
+"#;
+    let helper_targets =
+        extract_import_targets("crates/alpha-store/src/sub/helper.rs", helper_src, &all);
+    assert!(helper_targets.contains(&"crates/alpha-store/src/policy.rs".to_string()));
+}
