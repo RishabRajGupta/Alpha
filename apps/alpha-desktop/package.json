@@ -1,7 +1,8 @@
 {
   "name": "alpha-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Alpha Desktop — end-to-end encrypted P2P version control",
   "type": "module",
   "scripts": {
     "dev": "vite",
