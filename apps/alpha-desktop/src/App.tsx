@@ -11,6 +11,7 @@ import {
   normalizeCombo,
   saveKeybindingOverrides,
 } from "./commands/commandRegistry";
+import { AlphaLogo } from "./components/AlphaLogo";
 import { DependenciesView } from "./components/DependenciesView";
 import { GovernanceAuditView } from "./components/GovernanceAuditView";
 import { InboxGrantsView } from "./components/InboxGrantsView";
@@ -709,12 +710,7 @@ export function App() {
         />
         {splashState !== "done" && (
           <div className={`splash-overlay ${splashState === "fading" ? "fading" : ""}`} aria-hidden="true">
-            <div className="splash-emblem">
-              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#c7d2fe" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 3 4 20h3.2l1.8-4h6l1.8 4H20L12 3Z" />
-                <path d="M9.9 13 12 8.2 14.1 13H9.9Z" />
-              </svg>
-            </div>
+            <AlphaLogo size={68} />
             <div className="splash-title">Alpha</div>
             <div className="splash-bar-track">
               <div className="splash-bar-fill" />

@@ -1,5 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useState } from "react";
+import { AlphaLogo } from "./AlphaLogo";
 import { alphaApi } from "../api/tauri";
 import type { IdentityStatus, ProjectIndexItem } from "../types/alpha";
 
@@ -164,12 +165,7 @@ export function UnlockScreen({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            <div className="alpha-emblem" style={{ width: 46, height: 46 }} aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 3 4 20h3.2l1.8-4h6l1.8 4H20L12 3Z" />
-                <path d="M9.9 13 12 8.2 14.1 13H9.9Z" />
-              </svg>
-            </div>
+            <AlphaLogo size={48} />
             <div>
               <h1 className="view-title" style={{ fontSize: 24, letterSpacing: "-0.03em" }}>
                 Alpha
