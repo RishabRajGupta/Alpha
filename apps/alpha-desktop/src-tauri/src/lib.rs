@@ -2021,15 +2021,9 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
             "ALPHA-E-STORE-008: add at least one storage replica before pushing",
         ));
     }
-    let now_ms = OsClock.now_ms();
     let ek = s
         .repo
         .active_epoch_keys()
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let id_keys = s
-        .repo
-        .keystore()
-        .get_identity_keys()
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let branch_ref_id = match read_head(&s.repo)? {
         HeadTarget::Ref(id) => id,
