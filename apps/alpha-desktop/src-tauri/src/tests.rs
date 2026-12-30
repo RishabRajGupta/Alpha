@@ -1152,7 +1152,9 @@ fn last_owner_cannot_be_demoted_or_removed() {
     assert!(remove_err.message.contains("ALPHA-E-AUTH-004"));
 
     // Retiring an identity that is still an Owner fails
-    let (_, list) = vault_keychain_store(&vault).list_identities().expect("list");
+    let (_, list) = vault_keychain_store(&vault)
+        .list_identities()
+        .expect("list");
     let owner_rec = list.first().expect("owner rec");
     let retire_err = identity_retire_inner(&vault, &owner_rec.id).expect_err("retire owner");
     assert!(retire_err.message.contains("ALPHA-E-AUTH-005"));
