@@ -4565,12 +4565,45 @@ pub fn identity_replace_inner(
         new_mnemonic,
         repos: repo_statuses,
         can_retire_old: !any_failed && old_id != new_rec.id,
-        warning: "Replacing your identity re-wraps local repository keys to the new key and verifies each opens. It cannot revoke access to snapshots or keys already decrypted or copied by peers or backup servers before replacement, and collaborators must update their allowlists to your new Device ID.".to_string(),
+        warning: "Replacing your identity re-wraps local repository keys to the new key and verifies each opens. Note: Replacing your identity does NOT yet transfer the Owner role in repository policies — promote your new Device ID to Owner in Team settings before retiring this identity. It also cannot revoke access to snapshots or keys already decrypted or copied by peers or backup servers before replacement, and collaborators must update their allowlists to your new Device ID.".to_string(),
     })
 }
 
 pub fn identity_retire_inner(vault: &SessionVault, id: &str) -> Result<bool, ApiError> {
-    vault_keychain_store(vault)
+    let store = vault_keychain_store(vault);
+    let (_, list) = store
+        .list_identities()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if let Some(target) = list.iter().find(|r| r.id == id) {
+        let mut alpha_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+        if let Some(sess) = &vault.session {
+            alpha_dirs.insert(sess.repo.alpha_dir());
+        }
+        if let Ok(entries) = vault_project_index_store(vault).load_verified(None) {
+            for entry in entries {
+                alpha_dirs.insert(PathBuf::from(&entry.local_path).join(".alpha"));
+            }
+        }
+        let target_hex = target
+            .node_id
+            .strip_prefix("alpha-id:")
+            .unwrap_or(&target.node_id);
+        for alpha_dir in alpha_dirs {
+            if let Ok(Some(pm)) = alpha_store::load_policy(&alpha_dir) {
+                let is_owner = pm.members.iter().any(|m| {
+                    let member_hex = m.node_id.strip_prefix("alpha-id:").unwrap_or(&m.node_id);
+                    m.role == alpha_store::Role::Owner
+                        && member_hex.eq_ignore_ascii_case(target_hex)
+                });
+                if is_owner {
+                    return Err(ApiError::from_msg(
+                        "ALPHA-E-AUTH-005: cannot retire an identity that is still an Owner of a repository — promote another Owner first",
+                    ));
+                }
+            }
+        }
+    }
+    store
         .retire_identity(id)
         .map_err(|e| ApiError::from_msg(e.to_string()))
 }

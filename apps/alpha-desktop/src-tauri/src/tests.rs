@@ -1150,4 +1150,10 @@ fn last_owner_cannot_be_demoted_or_removed() {
         policy_remove_member_in_dir(&alpha_dir, &owner_nid, &id_keys.signing_secret, &owner_nid)
             .expect_err("remove last owner");
     assert!(remove_err.message.contains("ALPHA-E-AUTH-004"));
+
+    // Retiring an identity that is still an Owner fails
+    let (_, list) = vault_keychain_store(&vault).list_identities().expect("list");
+    let owner_rec = list.first().expect("owner rec");
+    let retire_err = identity_retire_inner(&vault, &owner_rec.id).expect_err("retire owner");
+    assert!(retire_err.message.contains("ALPHA-E-AUTH-005"));
 }
