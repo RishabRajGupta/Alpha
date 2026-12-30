@@ -1196,15 +1196,25 @@ export function App() {
         open={paletteOpen}
         actions={paletteActions}
         files={paletteFiles}
-        onOpenFile={(path) => {
+        onOpenFile={(path, line) => {
           setActiveTab("workspace");
           window.setTimeout(() => {
-            window.dispatchEvent(new CustomEvent("alpha://open-file", { detail: { path } }));
+            window.dispatchEvent(new CustomEvent("alpha://open-file", { detail: { path, line } }));
           }, 0);
         }}
-        onSearchCode={async (q) => {
-          const hits = await alphaApi.repoSearchFiles(q, false);
-          return hits.map((h) => ({ path: h.path, line: h.line, text: h.preview }));
+        onSearchFiles={async (q, requestId) => {
+          const hits = await alphaApi.repoFuzzyFiles(q, requestId);
+          return hits.map((h) => ({ path: h.path, indices: h.indices }));
+        }}
+        onSearchCode={async (q, requestId) => {
+          const hits = await alphaApi.repoSearchFiles(q, false, requestId);
+          return hits.map((h) => ({
+            path: h.path,
+            line: h.line,
+            column: h.column,
+            matchLen: h.matchLen,
+            text: h.preview,
+          }));
         }}
         onClose={() => setPaletteOpen(false)}
       />

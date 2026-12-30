@@ -15,7 +15,14 @@ export interface PaletteAction {
 export interface CodeSearchHit {
   path: string;
   line: number;
+  column?: number;
+  matchLen?: number;
   text: string;
+}
+
+export interface FileSearchHit {
+  path: string;
+  indices?: number[];
 }
 
 interface Props {
@@ -23,8 +30,9 @@ interface Props {
   initialQuery?: string;
   actions: PaletteAction[];
   files?: string[];
-  onOpenFile?: (path: string) => void;
-  onSearchCode?: (query: string) => Promise<CodeSearchHit[]>;
+  onOpenFile?: (path: string, line?: number) => void;
+  onSearchFiles?: (query: string, requestId: number) => Promise<FileSearchHit[]>;
+  onSearchCode?: (query: string, requestId: number) => Promise<CodeSearchHit[]>;
   onClose: () => void;
 }
 
@@ -34,41 +42,58 @@ export function CommandPalette({
   actions,
   files = [],
   onOpenFile,
+  onSearchFiles,
   onSearchCode,
   onClose,
 }: Props) {
   const [query, setQuery] = useState(initialQuery);
   const [selected, setSelected] = useState(0);
   const [codeHits, setCodeHits] = useState<CodeSearchHit[]>([]);
+  const [fuzzyFileHits, setFuzzyFileHits] = useState<FileSearchHit[] | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
-    if (!open || !onSearchCode) {
+    if (!open) {
       setCodeHits([]);
+      setFuzzyFileHits(null);
       return;
     }
     const raw = query.trim();
+    const isCmdMode = raw.startsWith(">");
     const isCodeMode = raw.startsWith("%");
-    const term = isCodeMode ? raw.slice(1).trim() : raw;
-    if (term.length < (isCodeMode ? 2 : 3) || raw.startsWith(">")) {
+    const codeTerm = isCodeMode ? raw.slice(1).trim() : raw;
+    const currentReqId = ++reqIdRef.current;
+
+    if (!isCmdMode && !isCodeMode && onSearchFiles) {
+      void onSearchFiles(raw, currentReqId)
+        .then((hits) => {
+          if (reqIdRef.current === currentReqId) setFuzzyFileHits(hits.slice(0, 50));
+        })
+        .catch(() => {
+          if (reqIdRef.current === currentReqId) setFuzzyFileHits(null);
+        });
+    } else {
+      setFuzzyFileHits(null);
+    }
+
+    if (!onSearchCode || isCmdMode || codeTerm.length < (isCodeMode ? 2 : 3)) {
       setCodeHits([]);
       return;
     }
-    let cancelled = false;
     const t = window.setTimeout(() => {
-      void onSearchCode(term)
+      void onSearchCode(codeTerm, currentReqId)
         .then((hits) => {
-          if (!cancelled) setCodeHits(hits.slice(0, 8));
+          if (reqIdRef.current === currentReqId) setCodeHits(hits.slice(0, 100));
         })
         .catch(() => {
-          if (!cancelled) setCodeHits([]);
+          if (reqIdRef.current === currentReqId) setCodeHits([]);
         });
-    }, 180);
+    }, 120);
     return () => {
-      cancelled = true;
       window.clearTimeout(t);
     };
-  }, [open, query, onSearchCode]);
+  }, [open, query, onSearchCode, onSearchFiles]);
 
   const filtered = useMemo(() => {
     const enabledOnly = actions.filter((a) => a.enabled !== false);
@@ -93,33 +118,41 @@ export function CommandPalette({
         category: "Code Matches",
         hint: h.text.trim(),
         fileName: h.path.split("/").pop() ?? h.path,
-        run: () => onOpenFile?.(h.path),
+        run: () => onOpenFile?.(h.path, h.line),
       }));
     }
 
     const fileMatches: PaletteAction[] =
-      onOpenFile && files.length > 0
-        ? files
-            .filter((f) => !lower || f.toLowerCase().includes(lower))
-            .slice(0, lower ? 10 : 5)
-            .map((f) => ({
-              id: `file-${f}`,
-              label: f,
-              category: "Files",
-              fileName: f.split("/").pop() ?? f,
-              run: () => onOpenFile(f),
-            }))
-        : [];
+      onOpenFile && fuzzyFileHits !== null
+        ? fuzzyFileHits.slice(0, 12).map((f) => ({
+            id: `file-${f.path}`,
+            label: f.path,
+            category: "Files",
+            fileName: f.path.split("/").pop() ?? f.path,
+            run: () => onOpenFile(f.path),
+          }))
+        : onOpenFile && files.length > 0
+          ? files
+              .filter((f) => !lower || f.toLowerCase().includes(lower))
+              .slice(0, lower ? 10 : 5)
+              .map((f) => ({
+                id: `file-${f}`,
+                label: f,
+                category: "Files",
+                fileName: f.split("/").pop() ?? f,
+                run: () => onOpenFile(f),
+              }))
+          : [];
 
     const codeActions: PaletteAction[] =
       onOpenFile && codeHits.length > 0
-        ? codeHits.map((h, i) => ({
+        ? codeHits.slice(0, 12).map((h, i) => ({
             id: `code-${h.path}-${h.line}-${i}`,
             label: `${h.path}:${h.line}`,
             category: "Code Matches",
             hint: h.text.trim(),
             fileName: h.path.split("/").pop() ?? h.path,
-            run: () => onOpenFile(h.path),
+            run: () => onOpenFile(h.path, h.line),
           }))
         : [];
 
@@ -133,7 +166,7 @@ export function CommandPalette({
         );
 
     return [...fileMatches, ...codeActions, ...cmdMatches];
-  }, [actions, codeHits, files, onOpenFile, query]);
+  }, [actions, codeHits, files, fuzzyFileHits, onOpenFile, query]);
 
   useEffect(() => {
     if (open) {
@@ -256,11 +289,39 @@ export function CommandPalette({
                   >
                     {action.fileName && <FileIcon name={action.fileName} size={16} />}
                     <span className="truncate" style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)", flex: 1 }}>
-                      {action.label}
+                      {(() => {
+                        const term = query.trim().replace(/^[>%]\s*/, "");
+                        if (!term) return action.label;
+                        const idx = action.label.toLowerCase().indexOf(term.toLowerCase());
+                        if (idx < 0) return action.label;
+                        return (
+                          <>
+                            {action.label.slice(0, idx)}
+                            <mark style={{ background: "rgba(99, 102, 241, 0.35)", color: "#ffffff", borderRadius: 2, padding: "0 1px" }}>
+                              {action.label.slice(idx, idx + term.length)}
+                            </mark>
+                            {action.label.slice(idx + term.length)}
+                          </>
+                        );
+                      })()}
                     </span>
                     {action.hint && (
-                      <span className="mono truncate" style={{ fontSize: 11.5, color: "var(--text-muted)", maxWidth: 220 }}>
-                        {action.hint}
+                      <span className="mono truncate" style={{ fontSize: 11.5, color: "var(--text-muted)", maxWidth: 240 }}>
+                        {(() => {
+                          const term = query.trim().replace(/^[>%]\s*/, "");
+                          if (!term) return action.hint;
+                          const idx = action.hint.toLowerCase().indexOf(term.toLowerCase());
+                          if (idx < 0) return action.hint;
+                          return (
+                            <>
+                              {action.hint.slice(0, idx)}
+                              <mark style={{ background: "rgba(99, 102, 241, 0.35)", color: "#ffffff", borderRadius: 2, padding: "0 1px" }}>
+                                {action.hint.slice(idx, idx + term.length)}
+                              </mark>
+                              {action.hint.slice(idx + term.length)}
+                            </>
+                          );
+                        })()}
                       </span>
                     )}
                     {action.shortcut && (

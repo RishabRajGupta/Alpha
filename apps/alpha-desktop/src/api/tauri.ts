@@ -143,8 +143,17 @@ export const alphaApi = {
     call<void>("repo_rename_path", { oldRel, newRel }),
   repoCopyPath: (srcRel: string, destRel: string) =>
     call<void>("repo_copy_path", { srcRel, destRel }),
-  repoSearchFiles: (query: string, caseSensitive = false) =>
-    call<import("../types/alpha").SearchMatch[]>("repo_search_files", { query, caseSensitive }),
+  repoSearchFiles: (query: string, caseSensitive = false, requestId?: number) =>
+    call<import("../types/alpha").SearchMatch[]>("repo_search_files", {
+      query,
+      caseSensitive,
+      requestId,
+    }),
+  repoFuzzyFiles: (query: string, requestId?: number) =>
+    call<import("../types/alpha").FuzzyFileMatch[]>("repo_fuzzy_files", {
+      query,
+      requestId,
+    }),
   repoReadFileBytes: (relPath: string) =>
     call<import("../types/alpha").BinaryFileData>("repo_read_file_bytes", { relPath }),
   repoListAppsForFile: (relPath: string) =>

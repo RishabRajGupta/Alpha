@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha_authority::AuthorityGroup;
@@ -6362,7 +6363,16 @@ pub struct SearchMatchDto {
     pub path: String,
     pub line: usize,
     pub column: usize,
+    pub match_len: usize,
     pub preview: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FuzzyFileMatchDto {
+    pub path: String,
+    pub score: u32,
+    pub indices: Vec<u32>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -6549,81 +6559,250 @@ pub fn repo_copy_path_in_root(
     }
 }
 
+static SEARCH_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn escape_literal_regex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for ch in s.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub fn repo_search_files_in_root(
     repo_path: &Path,
     query: &str,
     case_sensitive: bool,
 ) -> Result<Vec<SearchMatchDto>, ApiError> {
-    let q = query.trim();
+    repo_search_files_in_root_with_gen(repo_path, query, case_sensitive, None)
+}
+
+fn repo_search_files_in_root_with_gen(
+    repo_path: &Path,
+    query: &str,
+    case_sensitive: bool,
+    expected_gen: Option<u64>,
+) -> Result<Vec<SearchMatchDto>, ApiError> {
+    let mut q = query.trim();
+    if let Some(stripped) = q.strip_prefix('%') {
+        q = stripped.trim();
+    }
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    let needle = if case_sensitive {
-        q.to_string()
-    } else {
-        q.to_lowercase()
-    };
-    let mut matches = Vec::new();
-    let mut stack = vec![repo_path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name == REPO_DIR_NAME || name == ".git" || name == "target" || name == "node_modules"
+    let pattern = escape_literal_regex(q);
+    let matcher = grep_regex::RegexMatcherBuilder::new()
+        .case_insensitive(!case_sensitive)
+        .build(&pattern)
+        .map_err(|e| {
+            ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: invalid search pattern: {e}"))
+        })?;
+
+    let matches: Mutex<Vec<SearchMatchDto>> = Mutex::new(Vec::new());
+    let repo_root = repo_path.to_path_buf();
+
+    let mut walker = ignore::WalkBuilder::new(repo_path);
+    walker
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .max_filesize(Some(1024 * 1024))
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            name != REPO_DIR_NAME && name != ".git" && name != "target" && name != "node_modules"
+        });
+
+    walker.build_parallel().run(|| {
+        let matcher = matcher.clone();
+        let matches = &matches;
+        let repo_root = &repo_root;
+        let mut searcher = grep_searcher::SearcherBuilder::new()
+            .binary_detection(grep_searcher::BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .build();
+
+        Box::new(move |result| {
+            if let Some(gen_id) = expected_gen
+                && SEARCH_GENERATION.load(Ordering::Relaxed) != gen_id
             {
-                continue;
+                return ignore::WalkState::Quit;
+            }
+            if let Ok(guard) = matches.lock()
+                && guard.len() >= 100
+            {
+                return ignore::WalkState::Quit;
+            }
+            let Ok(entry) = result else {
+                return ignore::WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return ignore::WalkState::Continue;
             }
             let p = entry.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let Ok(meta) = fs::metadata(&p) else {
-                continue;
-            };
-            if meta.len() > 512 * 1024 {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&p) else {
-                continue;
-            };
-            let Ok(text) = String::from_utf8(bytes) else {
-                continue;
-            };
             let rel = p
-                .strip_prefix(repo_path)
+                .strip_prefix(repo_root)
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .unwrap_or(name);
-            for (idx, line) in text.lines().enumerate() {
-                let hay = if case_sensitive {
-                    line.to_string()
-                } else {
-                    line.to_lowercase()
-                };
-                if let Some(col) = hay.find(&needle) {
-                    let preview = if line.len() > 160 {
-                        format!("{}…", &line[..160])
+                .unwrap_or_else(|_| entry.file_name().to_string_lossy().into_owned());
+
+            let mut file_hits: Vec<SearchMatchDto> = Vec::new();
+            let _ = searcher.search_path(
+                &matcher,
+                p,
+                grep_searcher::sinks::UTF8(|line_num, line_str| {
+                    if file_hits.len() >= 25 {
+                        return Ok(false);
+                    }
+                    let trimmed_line = line_str.trim_end_matches(['\r', '\n']);
+                    let (col, mlen) = if case_sensitive {
+                        trimmed_line
+                            .find(q)
+                            .map(|c| (c + 1, q.len()))
+                            .unwrap_or((1, q.len()))
                     } else {
-                        line.to_string()
+                        trimmed_line
+                            .to_lowercase()
+                            .find(&q.to_lowercase())
+                            .map(|c| (c + 1, q.len()))
+                            .unwrap_or((1, q.len()))
                     };
-                    matches.push(SearchMatchDto {
+                    let preview = if trimmed_line.len() > 160 {
+                        let mut end = 160;
+                        while end > 0 && !trimmed_line.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        format!("{}…", &trimmed_line[..end])
+                    } else {
+                        trimmed_line.to_string()
+                    };
+                    file_hits.push(SearchMatchDto {
                         path: rel.clone(),
-                        line: idx + 1,
-                        column: col + 1,
+                        line: line_num as usize,
+                        column: col,
+                        match_len: mlen,
                         preview,
                     });
-                    if matches.len() >= 250 {
-                        return Ok(matches);
-                    }
+                    Ok(true)
+                }),
+            );
+
+            if !file_hits.is_empty()
+                && let Ok(mut guard) = matches.lock()
+            {
+                let remaining = 100usize.saturating_sub(guard.len());
+                guard.extend(file_hits.into_iter().take(remaining));
+                if guard.len() >= 100 {
+                    return ignore::WalkState::Quit;
                 }
             }
+            ignore::WalkState::Continue
+        })
+    });
+
+    let mut out = matches.into_inner().unwrap_or_default();
+    out.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)));
+    Ok(out)
+}
+
+pub fn repo_fuzzy_files_in_root(
+    repo_path: &Path,
+    query: &str,
+    expected_gen: Option<u64>,
+) -> Result<Vec<FuzzyFileMatchDto>, ApiError> {
+    let q = query.trim();
+    let collected: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let repo_root = repo_path.to_path_buf();
+
+    let mut walker = ignore::WalkBuilder::new(repo_path);
+    walker
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            name != REPO_DIR_NAME && name != ".git" && name != "target" && name != "node_modules"
+        });
+
+    walker.build_parallel().run(|| {
+        let collected = &collected;
+        let repo_root = &repo_root;
+        Box::new(move |result| {
+            if let Some(gen_id) = expected_gen
+                && SEARCH_GENERATION.load(Ordering::Relaxed) != gen_id
+            {
+                return ignore::WalkState::Quit;
+            }
+            let Ok(entry) = result else {
+                return ignore::WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return ignore::WalkState::Continue;
+            }
+            let rel = entry
+                .path()
+                .strip_prefix(repo_root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| entry.file_name().to_string_lossy().into_owned());
+            if let Ok(mut guard) = collected.lock() {
+                if guard.len() >= 10_000 {
+                    return ignore::WalkState::Quit;
+                }
+                guard.push(rel);
+            }
+            ignore::WalkState::Continue
+        })
+    });
+
+    if let Some(gen_id) = expected_gen
+        && SEARCH_GENERATION.load(Ordering::Relaxed) != gen_id
+    {
+        return Ok(Vec::new());
+    }
+
+    let paths = collected.into_inner().unwrap_or_default();
+    if q.is_empty() {
+        let mut sorted = paths;
+        sorted.sort();
+        return Ok(sorted
+            .into_iter()
+            .take(50)
+            .map(|path| FuzzyFileMatchDto {
+                path,
+                score: 0,
+                indices: Vec::new(),
+            })
+            .collect());
+    }
+
+    let mut matcher = nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
+    let pattern = nucleo_matcher::pattern::Pattern::parse(
+        q,
+        nucleo_matcher::pattern::CaseMatching::Smart,
+        nucleo_matcher::pattern::Normalization::Smart,
+    );
+    let mut buf = Vec::new();
+    let mut scored: Vec<FuzzyFileMatchDto> = Vec::new();
+    for path in paths {
+        let mut indices = Vec::new();
+        let hay = nucleo_matcher::Utf32Str::new(&path, &mut buf);
+        if let Some(score) = pattern.indices(hay, &mut matcher, &mut indices) {
+            scored.push(FuzzyFileMatchDto {
+                path,
+                score,
+                indices,
+            });
         }
     }
-    Ok(matches)
+    scored.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+    scored.truncate(50);
+    Ok(scored)
 }
 
 #[tauri::command]
@@ -6671,7 +6850,11 @@ async fn repo_search_files(
     app: tauri::AppHandle,
     query: String,
     case_sensitive: Option<bool>,
+    request_id: Option<u64>,
 ) -> Result<Vec<SearchMatchDto>, ApiError> {
+    if let Some(id) = request_id {
+        SEARCH_GENERATION.store(id, Ordering::Relaxed);
+    }
     let repo_path = {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
@@ -6680,7 +6863,35 @@ async fn repo_search_files(
         require_session(&mut vault)?.repo_path.clone()
     };
     tauri::async_runtime::spawn_blocking(move || {
-        repo_search_files_in_root(&repo_path, &query, case_sensitive.unwrap_or(false))
+        repo_search_files_in_root_with_gen(
+            &repo_path,
+            &query,
+            case_sensitive.unwrap_or(false),
+            request_id,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_fuzzy_files(
+    app: tauri::AppHandle,
+    query: String,
+    request_id: Option<u64>,
+) -> Result<Vec<FuzzyFileMatchDto>, ApiError> {
+    if let Some(id) = request_id {
+        SEARCH_GENERATION.store(id, Ordering::Relaxed);
+    }
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        repo_fuzzy_files_in_root(&repo_path, &query, request_id)
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -7659,6 +7870,7 @@ pub fn run() {
             repo_rename_path,
             repo_copy_path,
             repo_search_files,
+            repo_fuzzy_files,
             repo_read_file_bytes,
             repo_list_apps_for_file,
             repo_open_with_app,

@@ -1022,6 +1022,13 @@ fn rename_copy_and_search_enforce_repo_root_boundaries() {
     let hits = repo_search_files_in_root(dir.path(), "alpha_magic", true).expect("search");
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].line, 1);
+    assert_eq!(hits[0].match_len, "alpha_magic".len());
+
+    let pct_hits = repo_search_files_in_root(dir.path(), "% alpha_magic", true).expect("% search");
+    assert_eq!(pct_hits.len(), 2);
+
+    let fuzzy = repo_fuzzy_files_in_root(dir.path(), "src/b", None).expect("fuzzy");
+    assert!(fuzzy.iter().any(|f| f.path == "src/b.rs"));
 
     assert!(repo_rename_path_in_root(dir.path(), "src/b.rs", "../escape.rs").is_err());
     assert!(repo_copy_path_in_root(dir.path(), "src/b.rs", ".alpha/secret").is_err());

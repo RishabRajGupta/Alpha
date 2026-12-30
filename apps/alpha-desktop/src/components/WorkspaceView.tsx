@@ -269,6 +269,7 @@ export function WorkspaceView({
   const [historyOpen, setHistoryOpen] = useState(false);
   const rightPaneRef = useRef<HTMLElement | null>(null);
   const editorViewRef = useRef<import("@codemirror/view").EditorView | null>(null);
+  const pendingScrollLineRef = useRef<number | null>(null);
 
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewMessage, setReviewMessage] = useState("");
@@ -602,12 +603,31 @@ export function WorkspaceView({
   // Open file requested from Global Search / Command Palette
   useEffect(() => {
     const onOpenFileEvent = (e: Event) => {
-      const path = (e as CustomEvent<{ path: string }>).detail?.path;
-      if (path) void openFile(path);
+      const detail = (e as CustomEvent<{ path: string; line?: number }>).detail;
+      if (!detail?.path) return;
+      if (detail.line && detail.line > 0) {
+        pendingScrollLineRef.current = detail.line;
+      }
+      void openFile(detail.path);
     };
     window.addEventListener("alpha://open-file", onOpenFileEvent);
     return () => window.removeEventListener("alpha://open-file", onOpenFileEvent);
   });
+
+  // Scroll CodeMirror to target line after file load
+  useEffect(() => {
+    const targetLine = pendingScrollLineRef.current;
+    if (!targetLine || editorLoading || !editorViewRef.current || !editingPath) return;
+    const view = editorViewRef.current;
+    const maxLine = view.state.doc.lines;
+    const lineNo = Math.max(1, Math.min(targetLine, maxLine));
+    const lineObj = view.state.doc.line(lineNo);
+    pendingScrollLineRef.current = null;
+    view.dispatch({
+      selection: { anchor: lineObj.from },
+      effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
+    });
+  }, [editingPath, editorLoading, editorText]);
 
   // Execute commands dispatched from the unified Command Registry
   useEffect(() => {

@@ -280,7 +280,14 @@ export interface SearchMatch {
   path: string;
   line: number;
   column: number;
+  matchLen?: number;
   preview: string;
+}
+
+export interface FuzzyFileMatch {
+  path: string;
+  score: number;
+  indices: number[];
 }
 
 export interface BinaryFileData {
