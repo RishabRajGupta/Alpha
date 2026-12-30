@@ -1,3 +1,47 @@
+export function AlphaVersionLoopIcon({
+  size = 20,
+  monochrome = false,
+}: {
+  size?: number;
+  monochrome?: boolean;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 1024 1024"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      {!monochrome && (
+        <defs>
+          <linearGradient id="alpha-loop-grad" x1="220" y1="270" x2="790" y2="750" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#38bdf8" />
+            <stop offset="45%" stopColor="#4f46e5" />
+            <stop offset="100%" stopColor="#9333ea" />
+          </linearGradient>
+        </defs>
+      )}
+      <path
+        d="M736 300C684 360 634 432 590 506C548 578 498 666 420 688C334 712 248 648 242 544C236 436 312 340 416 334C506 329 564 404 606 496C648 588 686 664 736 724"
+        stroke={monochrome ? "currentColor" : "url(#alpha-loop-grad)"}
+        strokeWidth="86"
+        strokeLinecap="butt"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M736 300C684 360 634 432 590 506C548 578 498 666 420 688C334 712 248 648 242 544C236 436 312 340 416 334C506 329 564 404 606 496C648 588 686 664 736 724"
+        stroke="var(--bg-chrome-solid)"
+        strokeOpacity={monochrome ? "0.85" : "0.75"}
+        strokeWidth="12"
+        strokeLinecap="butt"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function AlphaLogo({
   size = 40,
   variant = "dark",

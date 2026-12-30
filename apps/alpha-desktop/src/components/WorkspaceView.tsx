@@ -41,6 +41,7 @@ import {
 } from "./codeEditorTheme";
 import { EditorBufferManager } from "./editorBufferManager";
 import { VisualMapView } from "./ExplorerView";
+import { AlphaVersionLoopIcon } from "./AlphaLogo";
 import { FileIcon } from "./FileIcon";
 import { FileViewer } from "./FileViewer";
 import { type AlphaSettings, resolveTheme } from "../settings/useSettings";
@@ -1473,7 +1474,7 @@ export function WorkspaceView({
                 title="New File (⌘N)"
                 aria-label="New File"
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35">
                   <path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5L9 1.5Z" />
                   <path d="M8 7v4M6 9h4" />
                 </svg>
@@ -1486,7 +1487,7 @@ export function WorkspaceView({
                 title="New Folder"
                 aria-label="New Folder"
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35">
                   <path d="M2 4a1 1 0 0 1 1-1h3.2l1.2 1.3H13a1 1 0 0 1 1 1v6.7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4Z" />
                   <path d="M8 6.8v3.6M6.2 8.6h3.6" />
                 </svg>
@@ -1499,7 +1500,7 @@ export function WorkspaceView({
                 title="Refresh Explorer (⌘R)"
                 aria-label="Refresh Explorer"
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35">
                   <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.7h-2.7" />
                 </svg>
               </button>
@@ -1511,7 +1512,7 @@ export function WorkspaceView({
                 title="Collapse All Folders"
                 aria-label="Collapse All"
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35">
                   <path d="M3 5.5 8 10.5l5-5M3 2.5h10" />
                 </svg>
               </button>
@@ -2016,23 +2017,25 @@ export function WorkspaceView({
                 </button>
               </div>
             </div>
-            {/* Breadcrumb path bar */}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "4px 12px",
-                fontSize: 12,
-                color: "var(--text-secondary)",
-                background: "var(--bg-canvas)",
-                borderBottom: "1px solid var(--border-hairline)",
-                overflow: "hidden",
-              }}
-              title={editingPath}
-            >
-              <span className="truncate">{editingPath.split("/").join(" › ")}</span>
-            </div>
+            {/* Breadcrumb path bar (only for nested files) */}
+            {editingPath.includes("/") && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "4px 12px",
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                  background: "var(--bg-canvas)",
+                  borderBottom: "1px solid var(--border-hairline)",
+                  overflow: "hidden",
+                }}
+                title={editingPath}
+              >
+                <span className="truncate">{editingPath.split("/").join(" › ")}</span>
+              </div>
+            )}
             {viewMode === "preview" && previewKindForPath(editingPath) ? (
               <FileViewer
                 relPath={editingPath}
@@ -2236,25 +2239,92 @@ export function WorkspaceView({
                 alignItems: "center",
                 justifyContent: "center",
                 padding: 32,
-                gap: 16,
-                textAlign: "center",
+                gap: 24,
               }}
             >
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: 380 }}>
-                <h2 className="card-title" style={{ fontSize: 16 }}>
-                  Select a file to view or edit
-                </h2>
-                <p className="card-subtitle">
-                  Pick any file on the left or jump straight into a file below. Press ⌘S to save edits.
-                </p>
+              <div style={{ opacity: 0.1, color: "var(--text-primary)", pointerEvents: "none" }}>
+                <AlphaVersionLoopIcon size={172} monochrome />
               </div>
+
+              <div style={{ width: "min(360px, 90%)", display: "flex", flexDirection: "column", gap: 4 }}>
+                {(
+                  [
+                    {
+                      label: "Search Files & Code",
+                      keys: ["⌘", "P"],
+                      onClick: () =>
+                        window.dispatchEvent(new CustomEvent("alpha://open-palette", { detail: { query: "" } })),
+                    },
+                    {
+                      label: "Show All Commands",
+                      keys: ["⌘", "⇧", "P"],
+                      onClick: () =>
+                        window.dispatchEvent(new CustomEvent("alpha://open-palette", { detail: { query: ">" } })),
+                    },
+                    {
+                      label: "Save Changes",
+                      keys: ["⌘", "S"],
+                      onClick: () => void saveFile(),
+                    },
+                    {
+                      label: "Lock Workspace",
+                      keys: ["⌘", "L"],
+                      onClick: () =>
+                        window.dispatchEvent(new CustomEvent("alpha://command", { detail: { id: "vault.lock" } })),
+                    },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={item.onClick}
+                    className="btn-ghost"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "6px 10px",
+                      borderRadius: "var(--radius-sm)",
+                      fontSize: 13,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <span>{item.label}</span>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      {item.keys.map((k) => (
+                        <kbd
+                          key={k}
+                          className="mono"
+                          style={{
+                            minWidth: 22,
+                            height: 22,
+                            padding: "0 6px",
+                            display: "inline-grid",
+                            placeItems: "center",
+                            fontSize: 11.5,
+                            borderRadius: 5,
+                            background: "var(--bg-elevated)",
+                            border: "1px solid var(--border-hairline)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          {k}
+                        </kbd>
+                      ))}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
               {quickOpenFiles.length > 0 && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", maxWidth: 460 }}>
-                  {quickOpenFiles.map((f) => (
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, justifyContent: "center", maxWidth: 460 }}>
+                  <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Recent:</span>
+                  {quickOpenFiles.slice(0, 4).map((f) => (
                     <button
                       key={f.path}
                       type="button"
-                      className="btn btn-secondary btn-sm mono"
+                      className="btn-ghost mono"
+                      style={{ fontSize: 12, padding: "2px 8px", borderRadius: 5, cursor: "pointer" }}
                       onClick={() => void openFile(f.path)}
                     >
                       {f.path}
@@ -2274,8 +2344,8 @@ export function WorkspaceView({
             display: "flex",
             flexDirection: "column",
             gap: 6,
-            padding: status.changes.length === 0 ? "6px 14px" : "10px 16px",
-            opacity: status.changes.length === 0 && status.canCommitActiveBranch ? 0.82 : 1,
+            padding: status.changes.length === 0 ? "5px 14px" : "10px 16px",
+            opacity: status.changes.length === 0 && status.canCommitActiveBranch ? 0.72 : 1,
           }}
         >
           {!status.canCommitActiveBranch && status.commitBlockReason && (
@@ -2287,7 +2357,11 @@ export function WorkspaceView({
             <input
               id="snapshot-msg"
               className="input"
-              style={{ flex: 1 }}
+              style={{
+                flex: 1,
+                height: status.changes.length === 0 ? 28 : undefined,
+                fontSize: status.changes.length === 0 ? 12.5 : undefined,
+              }}
               disabled={!status.canCommitActiveBranch}
               placeholder={
                 !status.canCommitActiveBranch

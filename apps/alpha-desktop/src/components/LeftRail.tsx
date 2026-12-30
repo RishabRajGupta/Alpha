@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AlphaVersionLoopIcon } from "./AlphaLogo";
 import type { BranchItem, RepoStatus, TabId } from "../types/alpha";
 
 export type SidebarMode = "full" | "icons" | "hidden";
@@ -218,9 +219,14 @@ export function LeftRail({
       style={{ width, minWidth: width, position: "relative" }}
     >
       <div className="vault-card">
-        <div className="vault-card-head">
-          <div className="vault-title truncate" title={status.repoPath}>
-            Workspace
+        <div className="vault-card-head" style={{ alignItems: "center" }}>
+          <div
+            className="vault-title truncate"
+            title={status.repoPath}
+            style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+          >
+            <AlphaVersionLoopIcon size={20} />
+            <span>Alpha</span>
           </div>
           <button type="button" className="lock-btn shrink-0" onClick={onLock} title="Lock Vault (⌘L)" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <span>Lock</span>
@@ -234,7 +240,7 @@ export function LeftRail({
         <div className="branch-box" style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <select
             className="branch-select mono"
-            style={{ height: 32, flex: 1, minWidth: 0 }}
+            style={{ height: 32, lineHeight: "32px", padding: "0 10px", flex: 1, minWidth: 0 }}
             value={status.activeBranch}
             onChange={(e) => onSwitchBranch(e.target.value)}
             aria-label="Active branch"
@@ -248,7 +254,7 @@ export function LeftRail({
           <button
             type="button"
             className="icon-btn shrink-0"
-            style={{ height: 32, width: 32 }}
+            style={{ height: 32, width: 32, display: "grid", placeItems: "center", padding: 0 }}
             onClick={() => setCreating((v) => !v)}
             title="New Branch"
             aria-label="New Branch"

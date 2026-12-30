@@ -87,6 +87,7 @@ export function buildAlphaEditorTheme(
         overflow: "auto",
         fontFamily: "inherit",
         lineHeight: String(lineHeight),
+        scrollPaddingTop: "12px",
       },
       ".cm-gutters": {
         backgroundColor: bg,
@@ -105,8 +106,11 @@ export function buildAlphaEditorTheme(
         borderLeftColor: caretColor,
       },
       ".cm-content": {
-        padding: "10px 0 32px",
+        padding: "12px 0 32px",
         caretColor: caretColor,
+      },
+      ".cm-line": {
+        scrollMarginTop: "12px",
       },
       "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
         backgroundColor: "rgba(99, 102, 241, 0.28)",

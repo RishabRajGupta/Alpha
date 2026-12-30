@@ -154,6 +154,7 @@ export function App() {
 
   const [busy, setBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
   const [paletteFiles, setPaletteFiles] = useState<string[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
@@ -558,6 +559,17 @@ export function App() {
     [cycleSidebarMode, handleError, handleLock, handleRunVerify, pushToast, refreshAll]
   );
 
+  // Open Command Palette with optional initial query (e.g., "" or ">")
+  useEffect(() => {
+    const onOpenPalette = (e: Event) => {
+      const q = (e as CustomEvent<{ query?: string }>).detail?.query ?? "";
+      setPaletteInitialQuery(q);
+      setPaletteOpen(true);
+    };
+    window.addEventListener("alpha://open-palette", onOpenPalette);
+    return () => window.removeEventListener("alpha://open-palette", onOpenPalette);
+  }, []);
+
   // Listen for native macOS menu events (Close Tab ⌘W, Settings ⌘,)
   useEffect(() => {
     const unlistenPromise = listen<string>("alpha://menu-action", (event) => {
@@ -777,7 +789,10 @@ export function App() {
           sidebarMode={sidebarMode}
           onCycleSidebar={cycleSidebarMode}
           onAddReplica={() => setActiveTab("replicas")}
-          onOpenSearch={() => setPaletteOpen(true)}
+          onOpenSearch={() => {
+            setPaletteInitialQuery("");
+            setPaletteOpen(true);
+          }}
         />
 
         <main
@@ -1197,6 +1212,7 @@ export function App() {
 
       <CommandPalette
         open={paletteOpen}
+        initialQuery={paletteInitialQuery}
         actions={paletteActions}
         files={paletteFiles}
         onOpenFile={(path, line) => {
@@ -1219,7 +1235,10 @@ export function App() {
             text: h.preview,
           }));
         }}
-        onClose={() => setPaletteOpen(false)}
+        onClose={() => {
+          setPaletteOpen(false);
+          setPaletteInitialQuery("");
+        }}
       />
       <SettingsPage
         open={settingsOpen}
