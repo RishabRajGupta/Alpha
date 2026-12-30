@@ -1134,11 +1134,13 @@ fn last_owner_cannot_be_demoted_or_removed() {
         &alpha_dir,
         &owner_nid,
         &id_keys.signing_secret,
-        &owner_nid,
-        "Owner",
-        "Writer",
-        vec![],
-        vec![],
+        PolicyMemberInput {
+            node_id: &owner_nid,
+            display_name: "Owner",
+            role: "Writer",
+            teams: vec![],
+            branch_scopes: vec![],
+        },
     )
     .expect_err("demote last owner");
     assert!(demote_err.message.contains("ALPHA-E-AUTH-004"));

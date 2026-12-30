@@ -6958,21 +6958,25 @@ async fn policy_get(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<Poli
     .map_err(|e| ApiError::from_msg(e.to_string()))?
 }
 
+pub struct PolicyMemberInput<'a> {
+    pub node_id: &'a str,
+    pub display_name: &'a str,
+    pub role: &'a str,
+    pub teams: Vec<String>,
+    pub branch_scopes: Vec<String>,
+}
+
 pub fn policy_set_member_in_dir(
     alpha_dir: &Path,
     actor_nid: &str,
     sk: &SecretKey,
-    node_id: &str,
-    display_name: &str,
-    role: &str,
-    teams: Vec<String>,
-    branch_scopes: Vec<String>,
+    input: PolicyMemberInput<'_>,
 ) -> Result<PolicyDto, ApiError> {
     let parsed_role =
-        alpha_store::Role::parse(role).map_err(|e| ApiError::from_msg(e.to_string()))?;
+        alpha_store::Role::parse(input.role).map_err(|e| ApiError::from_msg(e.to_string()))?;
     let mut pm = alpha_store::load_or_init_policy(alpha_dir, actor_nid, sk, unix_now_ms())
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let clean_id = node_id.trim().to_string();
+    let clean_id = input.node_id.trim().to_string();
     let owner_count = pm
         .members
         .iter()
@@ -6988,22 +6992,22 @@ pub fn policy_set_member_in_dir(
             ));
         }
         existing.role = parsed_role;
-        if !display_name.trim().is_empty() {
-            existing.display_name = display_name.trim().to_string();
+        if !input.display_name.trim().is_empty() {
+            existing.display_name = input.display_name.trim().to_string();
         }
-        existing.teams = teams;
-        existing.branch_scopes = branch_scopes;
+        existing.teams = input.teams;
+        existing.branch_scopes = input.branch_scopes;
     } else {
         pm.members.push(alpha_store::MemberRecord {
             node_id: clean_id.clone(),
-            display_name: if display_name.trim().is_empty() {
+            display_name: if input.display_name.trim().is_empty() {
                 clean_id.chars().take(12).collect()
             } else {
-                display_name.trim().to_string()
+                input.display_name.trim().to_string()
             },
             role: parsed_role,
-            teams,
-            branch_scopes,
+            teams: input.teams,
+            branch_scopes: input.branch_scopes,
             added_by: actor_nid.to_string(),
             added_at_ms: unix_now_ms(),
         });
@@ -7060,11 +7064,13 @@ async fn policy_add_member(
             &alpha_dir,
             &nid,
             &sk,
-            &node_id,
-            &display_name,
-            &role,
-            teams,
-            branch_scopes,
+            PolicyMemberInput {
+                node_id: &node_id,
+                display_name: &display_name,
+                role: &role,
+                teams,
+                branch_scopes,
+            },
         )
     })
     .await
