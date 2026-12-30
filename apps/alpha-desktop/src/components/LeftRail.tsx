@@ -7,7 +7,6 @@ interface Props {
   status: RepoStatus;
   branches: BranchItem[];
   activeTab: TabId;
-  verifying: boolean;
   mode: SidebarMode;
   width: number;
   onChangeMode: (mode: SidebarMode) => void;
@@ -16,8 +15,7 @@ interface Props {
   onLock: () => void;
   onSwitchBranch: (name: string) => void;
   onCreateBranch: (name: string) => Promise<void>;
-  onRunVerify: () => void;
-  onOpenIdentityModal: () => void;
+  onOpenSettings: () => void;
 }
 
 function NavIcon({ id }: { id: TabId }) {
@@ -85,7 +83,6 @@ export function LeftRail({
   status,
   branches,
   activeTab,
-  verifying,
   mode,
   width,
   onChangeMode,
@@ -94,8 +91,7 @@ export function LeftRail({
   onLock,
   onSwitchBranch,
   onCreateBranch,
-  onRunVerify,
-  onOpenIdentityModal,
+  onOpenSettings,
 }: Props) {
   const [creating, setCreating] = useState(false);
   const [newBranch, setNewBranch] = useState("");
@@ -169,20 +165,20 @@ export function LeftRail({
           <button
             type="button"
             className="lock-btn"
-            title="Device Identity"
-            onClick={onOpenIdentityModal}
-            style={{ width: 40, padding: "6px 0", textAlign: "center", fontSize: 11 }}
-          >
-            ID
-          </button>
-          <button
-            type="button"
-            className="lock-btn"
             title="Lock Vault (⌘L)"
             onClick={onLock}
             style={{ width: 40, padding: "6px 0", textAlign: "center", fontSize: 11 }}
           >
             ⌘L
+          </button>
+          <button
+            type="button"
+            className="lock-btn"
+            title="Settings (⌘,)"
+            onClick={onOpenSettings}
+            style={{ width: 40, padding: "6px 0", textAlign: "center", fontSize: 14 }}
+          >
+            ⚙
           </button>
         </div>
         <div
@@ -229,19 +225,6 @@ export function LeftRail({
           <button type="button" className="lock-btn shrink-0" onClick={onLock} title="Lock Vault (⌘L)" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <span>Lock</span>
             <span className="kbd" style={{ minWidth: "auto" }}>⌘L</span>
-          </button>
-        </div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-          <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            {status.projectIdHex.slice(0, 12)}
-          </span>
-          <button
-            type="button"
-            className="lock-btn shrink-0"
-            onClick={onOpenIdentityModal}
-            title="Device Identity & 24-Word Backup"
-          >
-            Identity
           </button>
         </div>
       </div>
@@ -321,99 +304,67 @@ export function LeftRail({
         style={{
           marginTop: "auto",
           borderTop: "1px solid var(--border-hairline)",
-          padding: "14px 6px 4px",
+          padding: "10px 4px 2px",
           display: "flex",
           flexDirection: "column",
-          gap: 12,
+          gap: 8,
         }}
       >
         <div
-          style={{
-            background: "rgba(255, 255, 255, 0.025)",
-            border: "1px solid var(--border-hairline)",
-            borderRadius: "var(--radius-md)",
-            padding: "10px 12px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
-          }}
+          className="truncate"
+          style={{ fontSize: 12, color: "var(--text-secondary)", padding: "0 4px" }}
+          title={`${
+            status.durability.state === "Healthy"
+              ? "Protected"
+              : status.durability.state === "AtRisk"
+                ? "At risk"
+                : "Single copy"
+          } · ${status.changes.length} uncommitted`}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, gap: 8 }}>
-            <span className="truncate" style={{ color: "var(--text-secondary)" }}>Backups</span>
-            <span
-              className="shrink-0"
-              style={{
-                fontWeight: 600,
-                whiteSpace: "nowrap",
-                color:
-                  status.durability.state === "Healthy"
-                    ? "var(--emerald-text)"
-                    : status.durability.state === "AtRisk"
-                      ? "var(--rose-text)"
-                      : "var(--amber-text)",
-              }}
-            >
-              {status.durability.state === "Healthy"
-                ? "Protected"
-                : status.durability.state === "AtRisk"
-                  ? "At risk"
-                  : "Single copy"}
-            </span>
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, gap: 8 }}>
-            <span className="truncate" style={{ color: "var(--text-secondary)" }}>Uncommitted</span>
-            <span className="mono shrink-0" style={{ color: "var(--text-primary)", whiteSpace: "nowrap" }}>
-              {status.changes.length} file{status.changes.length === 1 ? "" : "s"}
-            </span>
-          </div>
+          <span
+            style={{
+              fontWeight: 600,
+              color:
+                status.durability.state === "Healthy"
+                  ? "var(--emerald-text)"
+                  : status.durability.state === "AtRisk"
+                    ? "var(--rose-text)"
+                    : "var(--amber-text)",
+            }}
+          >
+            {status.durability.state === "Healthy"
+              ? "Protected"
+              : status.durability.state === "AtRisk"
+                ? "At risk"
+                : "Single copy"}
+          </span>
+          <span style={{ color: "var(--text-muted)" }}> · </span>
+          <span>{status.changes.length} uncommitted</span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
-            <span
-              title={
-                status.lastVerifiedOk === true
-                  ? "Integrity verified"
-                  : status.lastVerifiedOk === false
-                    ? "Integrity alert"
-                    : "Verification pending"
-              }
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: "50%",
-                flexShrink: 0,
-                background:
-                  status.lastVerifiedOk === true
-                    ? "var(--emerald-text)"
-                    : status.lastVerifiedOk === false
-                      ? "var(--rose-text)"
-                      : "var(--amber-text)",
-                boxShadow:
-                  status.lastVerifiedOk === true
-                    ? "0 0 6px rgba(16,185,129,0.5)"
-                    : status.lastVerifiedOk === false
-                      ? "0 0 6px rgba(244,63,94,0.5)"
-                      : "0 0 6px rgba(245,158,11,0.5)",
-              }}
-            />
-            <span
-              className="mono truncate"
-              style={{ fontSize: 12, color: "var(--text-secondary)" }}
-              title={`${status.objectCount} objects · ${status.chunkCount} chunks`}
-            >
-              {status.objectCount} obj · {status.chunkCount} chk
-            </span>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={verifying}
-            onClick={onRunVerify}
+        <button
+          type="button"
+          className="nav-item"
+          style={{ padding: "7px 8px", fontSize: 13 }}
+          onClick={onOpenSettings}
+          title="Settings (⌘,)"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            {verifying ? "…" : "Audit"}
-          </button>
-        </div>
+            <circle cx="8" cy="8" r="2.2" />
+            <path d="M8 1.8v1.4M8 12.8v1.4M3.6 3.6l1 1M11.4 11.4l1 1M1.8 8h1.4M12.8 8h1.4M3.6 12.4l1-1M11.4 4.6l1-1" />
+          </svg>
+          <span className="nav-label">Settings</span>
+          <span className="kbd">⌘,</span>
+        </button>
       </div>
       <div
         role="separator"

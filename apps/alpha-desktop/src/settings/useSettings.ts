@@ -1,3 +1,16 @@
+export type SettingsSection =
+  | "general"
+  | "appearance"
+  | "editor"
+  | "files"
+  | "vcs"
+  | "identity"
+  | "security"
+  | "sync"
+  | "notifications"
+  | "shortcuts"
+  | "advanced";
+
 export interface AlphaSettings {
   // General
   openLastProject: boolean;
@@ -6,11 +19,13 @@ export interface AlphaSettings {
   // Appearance
   accent: "indigo" | "blue" | "emerald" | "violet";
   uiTextSize: number;
+  uiFontWeight: 400 | 500;
   density: "comfortable" | "compact";
   reduceMotion: boolean;
   // Editor
   editorFontFamily: "sf-mono" | "menlo" | "jetbrains";
   editorFontSize: number;
+  editorLineHeight: 1.4 | 1.5 | 1.65;
   tabWidth: 2 | 4;
   indentWithSpaces: boolean;
   wordWrap: boolean;
@@ -21,6 +36,8 @@ export interface AlphaSettings {
   lineEndings: "lf" | "crlf";
   // Files
   showHiddenFiles: boolean;
+  ignorePatterns: string;
+  defaultApps: Record<string, string>;
   trashRetentionDays: 7 | 30 | 90;
   // Version control
   defaultBranch: string;
@@ -34,7 +51,7 @@ export interface AlphaSettings {
   // Sync & Backups
   autoSync: boolean;
   autoSyncIntervalSecs: 15 | 30 | 60;
-  pauseOnOffline: boolean;
+  pauseOnMetered: boolean;
   // Notifications
   notifyCommits: boolean;
   notifyApprovals: boolean;
@@ -47,10 +64,12 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
   confirmBeforeDelete: true,
   accent: "indigo",
   uiTextSize: 13.5,
+  uiFontWeight: 400,
   density: "comfortable",
   reduceMotion: false,
   editorFontFamily: "sf-mono",
   editorFontSize: 13.5,
+  editorLineHeight: 1.5,
   tabWidth: 2,
   indentWithSpaces: true,
   wordWrap: false,
@@ -60,6 +79,8 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
   trimTrailingSpaces: false,
   lineEndings: "lf",
   showHiddenFiles: true,
+  ignorePatterns: "",
+  defaultApps: {},
   trashRetentionDays: 30,
   defaultBranch: "main",
   commitReview: true,
@@ -70,11 +91,50 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
   clipboardClearSeconds: 30,
   autoSync: true,
   autoSyncIntervalSecs: 30,
-  pauseOnOffline: true,
+  pauseOnMetered: true,
   notifyCommits: true,
   notifyApprovals: true,
   notifySyncErrors: true,
 };
+
+export const SECTION_SETTING_KEYS: Record<SettingsSection, Array<keyof AlphaSettings>> = {
+  general: ["openLastProject", "restoreTabs", "confirmBeforeDelete"],
+  appearance: ["accent", "uiTextSize", "uiFontWeight", "density", "reduceMotion"],
+  editor: [
+    "editorFontFamily",
+    "editorFontSize",
+    "editorLineHeight",
+    "tabWidth",
+    "indentWithSpaces",
+    "wordWrap",
+    "lineNumbers",
+    "autoSave",
+    "autoSaveDelayMs",
+    "trimTrailingSpaces",
+    "lineEndings",
+  ],
+  files: ["showHiddenFiles", "ignorePatterns", "defaultApps", "trashRetentionDays"],
+  vcs: ["defaultBranch", "commitReview", "diffStyle"],
+  identity: [],
+  security: ["autoLockMinutes", "lockOnWindowHide", "useTouchId", "clipboardClearSeconds"],
+  sync: ["autoSync", "autoSyncIntervalSecs", "pauseOnMetered"],
+  notifications: ["notifyCommits", "notifyApprovals", "notifySyncErrors"],
+  shortcuts: [],
+  advanced: [],
+};
+
+export function resetSettingsSection(
+  current: AlphaSettings,
+  section: SettingsSection
+): AlphaSettings {
+  const keys = SECTION_SETTING_KEYS[section];
+  if (!keys || keys.length === 0) return current;
+  const next = { ...current };
+  for (const key of keys) {
+    (next as Record<string, unknown>)[key] = DEFAULT_SETTINGS[key];
+  }
+  return next;
+}
 
 const SETTINGS_KEY = "alpha.settings.v1";
 
@@ -110,6 +170,7 @@ export function applySettingsToDocument(s: AlphaSettings): void {
   root.style.setProperty("--accent", palette.accent);
   root.style.setProperty("--accent-hover", palette.hover);
   root.style.setProperty("--accent-bg", palette.bg);
+  root.style.setProperty("--font-weight-ui", String(s.uiFontWeight ?? 400));
   root.style.fontSize = `${s.uiTextSize}px`;
   root.classList.toggle("density-compact", s.density === "compact");
   root.classList.toggle("reduce-motion-force", s.reduceMotion);

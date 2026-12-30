@@ -17,7 +17,8 @@ interface Props {
   ) => Promise<void>;
   onJoin: (ticket: string, targetDir: string, passphrase: string) => Promise<void>;
   onCreateIdentity: (optionalKeyHex?: string) => Promise<void>;
-  onOpenIdentityModal: () => void;
+  onOpenIdentitySettings: () => void;
+  onOpenSettings: () => void;
 }
 
 export function UnlockScreen({
@@ -29,7 +30,8 @@ export function UnlockScreen({
   onInit,
   onJoin,
   onCreateIdentity,
-  onOpenIdentityModal,
+  onOpenIdentitySettings,
+  onOpenSettings,
 }: Props) {
   const cleanProjects = useMemo(
     () => projects.filter((p) => !p.name.startsWith(".tmp")),
@@ -239,9 +241,14 @@ export function UnlockScreen({
                   : "Not configured"}
               </div>
             </div>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenIdentityModal}>
-              Manage
-            </button>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenIdentitySettings}>
+                Identity
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenSettings} title="Settings (⌘,)">
+                ⚙
+              </button>
+            </div>
           </div>
         </aside>
 

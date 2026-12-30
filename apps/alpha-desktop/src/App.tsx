@@ -13,11 +13,10 @@ import {
 } from "./commands/commandRegistry";
 import { DependenciesView } from "./components/DependenciesView";
 import { GovernanceAuditView } from "./components/GovernanceAuditView";
-import { IdentityModal } from "./components/IdentityModal";
 import { InboxGrantsView } from "./components/InboxGrantsView";
 import { LeftRail, type SidebarMode } from "./components/LeftRail";
 import { ReplicasSyncView } from "./components/ReplicasSyncView";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsPage } from "./components/SettingsPage";
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
 import { UnlockScreen } from "./components/UnlockScreen";
@@ -27,6 +26,7 @@ import {
   loadSettings,
   saveSettings,
   type AlphaSettings,
+  type SettingsSection,
 } from "./settings/useSettings";
 import type {
   AuditReport,
@@ -139,7 +139,6 @@ export function App() {
   const [identity, setIdentity] = useState<IdentityStatus>({ hasIdentity: false, nodeId: null });
   const [identityShow, setIdentityShow] = useState<IdentityShow>({ nodeId: null, exists: false });
   const [projects, setProjects] = useState<ProjectIndexItem[]>([]);
-  const [identityModalOpen, setIdentityModalOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatusEvent>({
     state: "offline",
     phase: "offline",
@@ -152,9 +151,9 @@ export function App() {
   isUnlockedRef.current = status !== null;
 
   const [busy, setBusy] = useState(false);
-  const [verifying, setVerifying] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settings, setSettings] = useState<AlphaSettings>(() => loadSettings());
   const [keybindings, setKeybindings] = useState<Record<string, string>>(() => loadKeybindingOverrides());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -305,20 +304,6 @@ export function App() {
     }
   };
 
-  const handleExportRecoveryKey = async () => {
-    try {
-      const confirmed = window.confirm(
-        "Export your private identity recovery key? Keep it secret.",
-      );
-      if (!confirmed) return;
-      const pw = window.prompt("Re-enter vault passphrase (leave blank for keychain-unlocked repos):") ?? "";
-      const key = await alphaApi.exportIdentityKey(true, pw || undefined);
-      copyText(key, "Identity Recovery Key");
-    } catch (err) {
-      handleError("Export recovery key failed", err);
-    }
-  };
-
   const handleUnlock = async (path: string, passphrase: string) => {
     setBusy(true);
     try {
@@ -431,7 +416,6 @@ export function App() {
   }, [status, settings.autoLockMinutes, settings.lockOnWindowHide, handleLock]);
 
   const handleRunVerify = useCallback(async () => {
-    setVerifying(true);
     try {
       const rep = await alphaApi.repoVerify();
       await refreshAll();
@@ -442,8 +426,6 @@ export function App() {
       });
     } catch (err) {
       handleError("Integrity audit failed", err);
-    } finally {
-      setVerifying(false);
     }
   }, [handleError, pushToast, refreshAll]);
 
@@ -454,6 +436,21 @@ export function App() {
           setPaletteOpen((v) => !v);
           break;
         case "workbench.action.openSettings":
+          setSettingsSection("general");
+          setSettingsOpen(true);
+          break;
+        case "settings.general":
+        case "settings.appearance":
+        case "settings.editor":
+        case "settings.files":
+        case "settings.vcs":
+        case "settings.identity":
+        case "settings.security":
+        case "settings.sync":
+        case "settings.notifications":
+        case "settings.shortcuts":
+        case "settings.advanced":
+          setSettingsSection(id.slice("settings.".length) as SettingsSection);
           setSettingsOpen(true);
           break;
         case "workbench.action.toggleSidebar":
@@ -518,7 +515,8 @@ export function App() {
           void handleRunVerify();
           break;
         case "vault.identity":
-          setIdentityModalOpen(true);
+          setSettingsSection("identity");
+          setSettingsOpen(true);
           break;
         default:
           window.dispatchEvent(new CustomEvent("alpha://command", { detail: { id } }));
@@ -550,9 +548,6 @@ export function App() {
       if (settingsOpen) {
         e.stopPropagation();
         setSettingsOpen(false);
-      } else if (identityModalOpen) {
-        e.stopPropagation();
-        setIdentityModalOpen(false);
       } else if (paletteOpen) {
         e.stopPropagation();
         setPaletteOpen(false);
@@ -560,7 +555,7 @@ export function App() {
     };
     window.addEventListener("keydown", onCaptureEsc, { capture: true });
     return () => window.removeEventListener("keydown", onCaptureEsc, { capture: true });
-  }, [settingsOpen, identityModalOpen, paletteOpen]);
+  }, [settingsOpen, paletteOpen]);
 
   // Unified Command Registry keyboard dispatcher
   useEffect(() => {
@@ -607,26 +602,6 @@ export function App() {
       enabled: def.when === "always" || Boolean(status),
       run: () => executeCommand(def.id),
     }));
-    base.push(
-      {
-        id: "sidebar-full",
-        label: "Sidebar: Full Mode",
-        category: "General",
-        run: () => setSidebarMode("full"),
-      },
-      {
-        id: "sidebar-icons",
-        label: "Sidebar: Icons Only",
-        category: "General",
-        run: () => setSidebarMode("icons"),
-      },
-      {
-        id: "sidebar-hidden",
-        label: "Sidebar: Hide",
-        category: "General",
-        run: () => setSidebarMode("hidden"),
-      }
-    );
     for (const b of branches) {
       if (!b.active) {
         base.push({
@@ -657,14 +632,32 @@ export function App() {
           onInit={handleInit}
           onJoin={handleJoin}
           onCreateIdentity={handleCreateIdentity}
-          onOpenIdentityModal={() => setIdentityModalOpen(true)}
+          onOpenIdentitySettings={() => {
+            setSettingsSection("identity");
+            setSettingsOpen(true);
+          }}
+          onOpenSettings={() => {
+            setSettingsSection("general");
+            setSettingsOpen(true);
+          }}
         />
-        <IdentityModal
-          open={identityModalOpen}
+        <SettingsPage
+          open={settingsOpen}
+          initialSection={settingsSection}
+          settings={settings}
+          keybindings={keybindings}
+          sidebarMode={sidebarMode}
+          status={null}
           identity={identityShow}
-          onClose={() => setIdentityModalOpen(false)}
-          onChanged={refreshIdentity}
+          onChange={setSettings}
+          onChangeKeybindings={(next) => {
+            setKeybindings(next);
+            saveKeybindingOverrides(next);
+          }}
+          onChangeSidebarMode={setSidebarMode}
+          onIdentityChanged={refreshIdentity}
           onCopy={copyText}
+          onClose={() => setSettingsOpen(false)}
         />
         <ToastStack
           toasts={toasts}
@@ -695,7 +688,6 @@ export function App() {
         status={status}
         branches={branches}
         activeTab={activeTab}
-        verifying={verifying}
         mode={sidebarMode}
         width={sidebarWidth}
         onChangeMode={setSidebarMode}
@@ -725,15 +717,10 @@ export function App() {
             handleError("Branch creation failed", err);
           }
         }}
-        onRunVerify={() => void handleRunVerify()}
-        onOpenIdentityModal={() => setIdentityModalOpen(true)}
-      />
-      <IdentityModal
-        open={identityModalOpen}
-        identity={identityShow}
-        onClose={() => setIdentityModalOpen(false)}
-        onChanged={refreshIdentity}
-        onCopy={copyText}
+        onOpenSettings={() => {
+          setSettingsSection("general");
+          setSettingsOpen(true);
+        }}
       />
 
       <div className="main-col">
@@ -744,7 +731,6 @@ export function App() {
           sidebarMode={sidebarMode}
           onCycleSidebar={cycleSidebarMode}
           onAddReplica={() => setActiveTab("replicas")}
-          onOpenPalette={() => setPaletteOpen(true)}
         />
 
         <main
@@ -865,11 +851,8 @@ export function App() {
                 durability={status.durability}
                 nodes={nodes}
                 lastSync={lastSync}
-                identity={identity}
                 p2pTicket={p2pTicket}
                 busy={busy}
-                onCreateIdentity={handleCreateIdentity}
-                onExportRecoveryKey={handleExportRecoveryKey}
                 onCopy={copyText}
                 onAddReplica={async (nodeId, domain, url) => {
                   setBusy(true);
@@ -1164,19 +1147,21 @@ export function App() {
       </div>
 
       <CommandPalette open={paletteOpen} actions={paletteActions} onClose={() => setPaletteOpen(false)} />
-      <SettingsModal
+      <SettingsPage
         open={settingsOpen}
+        initialSection={settingsSection}
         settings={settings}
         keybindings={keybindings}
         sidebarMode={sidebarMode}
         status={status}
+        identity={identityShow}
         onChange={setSettings}
         onChangeKeybindings={(next) => {
           setKeybindings(next);
           saveKeybindingOverrides(next);
         }}
         onChangeSidebarMode={setSidebarMode}
-        onOpenIdentity={() => setIdentityModalOpen(true)}
+        onIdentityChanged={refreshIdentity}
         onOpenBackups={() => setActiveTab("replicas")}
         onVerify={() => void handleRunVerify()}
         onCopy={copyText}

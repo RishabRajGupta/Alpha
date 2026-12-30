@@ -8,7 +8,6 @@ interface Props {
   sidebarMode?: SidebarMode;
   onCycleSidebar?: () => void;
   onAddReplica: () => void;
-  onOpenPalette: () => void;
 }
 
 export function TopBar({
@@ -18,7 +17,6 @@ export function TopBar({
   sidebarMode,
   onCycleSidebar,
   onAddReplica,
-  onOpenPalette,
 }: Props) {
   const isHealthy = status.durability.state === "Healthy";
   const isActive =
@@ -69,16 +67,6 @@ export function TopBar({
         <span className="breadcrumb-muted">/</span>
         <span className="mono truncate" style={{ color: "var(--text-secondary)" }}>
           {status.activeBranch}
-        </span>
-        <span className="mono shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-          @{status.headShort}
-        </span>
-        <span
-          className="pill pill-emerald shrink-0"
-          style={{ fontSize: 10, padding: "1px 7px", marginLeft: 4 }}
-          title={`Your RBAC role: ${status.myRole}`}
-        >
-          {status.myRole}
         </span>
       </div>
 
@@ -136,15 +124,6 @@ export function TopBar({
             Add Replica
           </button>
         )}
-        <button
-          type="button"
-          className="btn btn-secondary shrink-0"
-          onClick={onOpenPalette}
-          style={{ padding: "4px 10px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: 8 }}
-        >
-          <span>Commands</span>
-          <span className="kbd" style={{ minWidth: "auto" }}>⌘K</span>
-        </button>
       </div>
     </header>
   );

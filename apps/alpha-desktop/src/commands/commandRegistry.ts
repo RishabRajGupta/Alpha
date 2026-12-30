@@ -28,7 +28,7 @@ export const COMMAND_DEFS: CommandDef[] = [
   { id: "workbench.action.showCommands", title: "Command Palette", category: "General", defaultKey: "Mod+Shift+P", altKey: "Mod+K", when: "unlocked" },
   { id: "workbench.action.quickOpen", title: "Quick Open File", category: "General", defaultKey: "Mod+P", altKey: "t", when: "unlocked" },
   { id: "workbench.action.openSettings", title: "Open Settings", category: "General", defaultKey: "Mod+,", when: "always" },
-  { id: "workbench.action.toggleSidebar", title: "Toggle Sidebar Mode", category: "General", defaultKey: "Mod+B", when: "unlocked" },
+  { id: "workbench.action.toggleSidebar", title: "Toggle Sidebar", category: "General", defaultKey: "Mod+B", when: "unlocked" },
   { id: "workbench.action.zoomIn", title: "Zoom In", category: "General", defaultKey: "Mod+=", when: "unlocked" },
   { id: "workbench.action.zoomOut", title: "Zoom Out", category: "General", defaultKey: "Mod+-", when: "unlocked" },
   { id: "workbench.action.zoomReset", title: "Reset Zoom", category: "General", defaultKey: "Mod+0", when: "unlocked" },
@@ -83,14 +83,27 @@ export const COMMAND_DEFS: CommandDef[] = [
   { id: "vcs.commit", title: "Commit Changes", category: "Version Control", defaultKey: "Mod+Enter", when: "unlocked" },
   { id: "vcs.newBranch", title: "New Branch", category: "Version Control", defaultKey: "Mod+Shift+N", when: "unlocked" },
   { id: "vcs.switchBranch", title: "Switch Branch", category: "Version Control", defaultKey: "w", when: "noTextFocus" },
-  { id: "vcs.push", title: "Push Encrypted DAG", category: "Version Control", defaultKey: "", when: "unlocked" },
-  { id: "vcs.pull", title: "Pull Updates", category: "Version Control", defaultKey: "", when: "unlocked" },
-  { id: "vcs.refresh", title: "Refresh Workspace", category: "Version Control", defaultKey: "", when: "unlocked" },
+  { id: "vcs.push", title: "Push Changes", category: "Version Control", defaultKey: "Alt+Mod+P", when: "unlocked" },
+  { id: "vcs.pull", title: "Pull Updates", category: "Version Control", defaultKey: "Shift+Mod+U", when: "unlocked" },
+  { id: "vcs.refresh", title: "Refresh Workspace", category: "Version Control", defaultKey: "Mod+R", when: "unlocked" },
 
   // Vault
   { id: "vault.lock", title: "Lock Vault", category: "Vault", defaultKey: "Ctrl+Mod+L", when: "unlocked" },
-  { id: "vault.audit", title: "Audit Vault Integrity", category: "Vault", defaultKey: "", when: "unlocked" },
-  { id: "vault.identity", title: "Device ID & Recovery Key", category: "Vault", defaultKey: "", when: "always" },
+  { id: "vault.audit", title: "Audit Vault Integrity", category: "Vault", defaultKey: "Shift+Mod+A", when: "unlocked" },
+  { id: "vault.identity", title: "Device ID & Recovery Key", category: "Vault", defaultKey: "Mod+I", when: "always" },
+
+  // Settings sections
+  { id: "settings.general", title: "Open Settings: General", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.appearance", title: "Open Settings: Appearance", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.editor", title: "Open Settings: Editor", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.files", title: "Open Settings: Files", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.vcs", title: "Open Settings: Version Control", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.identity", title: "Open Settings: Identity", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.security", title: "Open Settings: Security", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.sync", title: "Open Settings: Sync & Backups", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.notifications", title: "Open Settings: Notifications", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.shortcuts", title: "Open Settings: Shortcuts", category: "General", defaultKey: "", when: "always" },
+  { id: "settings.advanced", title: "Open Settings: Advanced", category: "General", defaultKey: "", when: "always" },
 ];
 
 const KEYBINDINGS_STORAGE_KEY = "alpha.keybindings.v1";
