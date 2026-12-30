@@ -37,18 +37,19 @@ export function buildAlphaEditorTheme(fontSizePx: number): Extension {
     {
       "&": {
         height: "100%",
-        backgroundColor: "transparent",
-        color: "#d4d4d4",
+        backgroundColor: "#1f1f1f",
+        color: "#cccccc",
         fontSize: `${fontSizePx}px`,
-        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+        fontWeight: "400",
+        fontFamily: "var(--font-mono, Menlo, 'SF Mono', ui-monospace, monospace)",
       },
       ".cm-scroller": {
         overflow: "auto",
         fontFamily: "inherit",
-        lineHeight: "1.6",
+        lineHeight: "1.5",
       },
       ".cm-content": {
-        padding: "12px 0",
+        padding: "10px 0",
         caretColor: "#818cf8",
       },
       ".cm-cursor, .cm-dropCursor": {
@@ -59,12 +60,12 @@ export function buildAlphaEditorTheme(fontSizePx: number): Extension {
         backgroundColor: "rgba(99, 102, 241, 0.28)",
       },
       ".cm-activeLine": {
-        backgroundColor: "rgba(255, 255, 255, 0.03)",
+        backgroundColor: "rgba(255, 255, 255, 0.04)",
       },
       ".cm-gutters": {
-        backgroundColor: "rgba(9, 9, 11, 0.45)",
-        color: "#52525b",
-        borderRight: "1px solid rgba(255, 255, 255, 0.06)",
+        backgroundColor: "#1f1f1f",
+        color: "#858585",
+        borderRight: "1px solid rgba(255, 255, 255, 0.07)",
         fontVariantNumeric: "tabular-nums",
         userSelect: "none",
       },

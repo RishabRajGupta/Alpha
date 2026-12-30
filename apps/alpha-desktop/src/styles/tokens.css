@@ -1,14 +1,14 @@
 :root {
-  /* Surface Hierarchy (Linear / Raycast / Arc / Zed) */
-  --bg-chrome-solid: #0d0e13;
-  --bg-chrome: rgba(9, 9, 11, 0.88);
-  --bg-canvas: #09090b;
-  --bg-elevated: rgba(255, 255, 255, 0.025);
-  --bg-hover: rgba(255, 255, 255, 0.045);
-  --bg-input: rgba(255, 255, 255, 0.035);
-  --border-hairline: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --ring-active: rgba(99, 102, 241, 0.42);
+  /* Surface Hierarchy (VS Code Dark+ / macOS native) */
+  --bg-chrome-solid: #181818;
+  --bg-chrome: rgba(24, 24, 24, 0.94);
+  --bg-canvas: #1f1f1f;
+  --bg-elevated: #252526;
+  --bg-hover: #2a2d2e;
+  --bg-input: #2d2d2d;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --ring-active: rgba(99, 102, 241, 0.45);
   --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
   /* 8px Spacing Grid */
@@ -19,10 +19,10 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* Text Hierarchy (WCAG AA+ on #09090b) */
-  --text-primary: #f4f4f5;
-  --text-secondary: #c4c4ce;
-  --text-muted: #9898a6;
+  /* Text Hierarchy (WCAG AA on #181818 / #1f1f1f) */
+  --text-primary: #cccccc;
+  --text-secondary: #9d9d9d;
+  --text-muted: #858585;
 
   /* Semantic Status Palette (status-only) */
   --emerald-text: #10b981;
@@ -46,8 +46,8 @@
   --accent-bg: rgba(99, 102, 241, 0.14);
 
   /* Typography (local system only, no remote fonts) */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", sans-serif;
-  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", sans-serif;
+  --font-mono: Menlo, "SF Mono", ui-monospace, monospace;
 
   /* Motion & Radius (Apple squircles) */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -87,10 +87,10 @@ body,
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .mono {
@@ -201,12 +201,13 @@ button:focus-visible {
 
 .branch-select {
   flex: 1;
-  height: 36px;
+  height: 32px;
   background: var(--bg-input);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
   padding: 0 26px 0 10px;
   font-size: 13px;
+  line-height: 30px;
   color: var(--text-primary);
   appearance: none;
   -webkit-appearance: none;
@@ -825,9 +826,10 @@ button:focus-visible {
   background: var(--bg-input);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
-  padding: 0 12px;
-  height: 36px;
-  font-size: 13.5px;
+  padding: 0 10px;
+  height: 32px;
+  font-size: 13px;
+  line-height: 1.4;
   color: var(--text-primary);
   transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
 }
@@ -870,24 +872,24 @@ input[type="range"]::-webkit-slider-thumb:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  height: 36px;
-  padding: 0 14px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: var(--radius-md);
   font-weight: 500;
-  font-size: 13.5px;
+  font-size: 13px;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .btn-sm {
-  height: 30px;
-  padding: 0 11px;
+  height: 26px;
+  padding: 0 10px;
   font-size: 12.5px;
 }
 
 .btn-lg {
-  height: 36px;
+  height: 34px;
   padding: 0 16px;
 }
 
@@ -1160,17 +1162,23 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  height: 32px;
+  align-items: center;
   background: var(--bg-input);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
-  padding: 3px;
-  gap: 4px;
+  padding: 2px;
+  gap: 2px;
 }
 
 .segmented button {
-  padding: 6px 10px;
-  border-radius: 7px;
-  font-size: 12px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
