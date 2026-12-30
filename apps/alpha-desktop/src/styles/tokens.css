@@ -89,6 +89,7 @@ body,
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
+  font-weight: var(--font-weight-ui, 400);
   line-height: 1.5;
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
@@ -1739,6 +1740,10 @@ html.density-compact .card {
 }
 .explorer-tree-row:hover {
   background: rgba(255, 255, 255, 0.04);
+}
+.explorer-action-btn:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
 }
 
 .palette-card,

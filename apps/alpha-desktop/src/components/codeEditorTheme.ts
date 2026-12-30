@@ -32,7 +32,17 @@ export const vsCodeDarkPlusHighlightStyle = HighlightStyle.define([
   { tag: t.invalid, color: "#f44747" },
 ]);
 
-export function buildAlphaEditorTheme(fontSizePx: number): Extension {
+const EDITOR_FONTS: Record<"sf-mono" | "menlo" | "jetbrains", string> = {
+  "sf-mono": "'SF Mono', Menlo, ui-monospace, monospace",
+  menlo: "Menlo, 'SF Mono', ui-monospace, monospace",
+  jetbrains: "'JetBrains Mono', Menlo, 'SF Mono', ui-monospace, monospace",
+};
+
+export function buildAlphaEditorTheme(
+  fontSizePx: number,
+  fontFamily: "sf-mono" | "menlo" | "jetbrains" = "sf-mono",
+  lineHeight = 1.5
+): Extension {
   return EditorView.theme(
     {
       "&": {
@@ -41,12 +51,12 @@ export function buildAlphaEditorTheme(fontSizePx: number): Extension {
         color: "#cccccc",
         fontSize: `${fontSizePx}px`,
         fontWeight: "400",
-        fontFamily: "var(--font-mono, Menlo, 'SF Mono', ui-monospace, monospace)",
+        fontFamily: EDITOR_FONTS[fontFamily] ?? EDITOR_FONTS["sf-mono"],
       },
       ".cm-scroller": {
         overflow: "auto",
         fontFamily: "inherit",
-        lineHeight: "1.5",
+        lineHeight: String(lineHeight),
       },
       ".cm-content": {
         padding: "10px 0",

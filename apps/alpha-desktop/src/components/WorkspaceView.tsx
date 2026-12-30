@@ -207,27 +207,53 @@ export function WorkspaceView({
   const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
 
   const [editingPath, setEditingPath] = useState<string | null>(null);
-  const [openTabs, setOpenTabs] = useState<string[]>([]);
+  const tabsStorageKey = `alpha.openTabs.v1:${status.repoPath}`;
+  const [openTabs, setOpenTabs] = useState<string[]>(() => {
+    if (settings && !settings.restoreTabs) return [];
+    try {
+      const raw = localStorage.getItem(tabsStorageKey);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
   const [editorText, setEditorText] = useState("");
   const [editorSavedText, setEditorSavedText] = useState("");
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
-  const [wordWrap, setWordWrap] = useState<boolean>(() => {
+  const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
+  const [fontSizeOverride, setFontSizeOverride] = useState<number | null>(null);
+  const wordWrap = wordWrapOverride ?? settings?.wordWrap ?? false;
+  const setWordWrap = (next: boolean | ((prev: boolean) => boolean)) => {
+    setWordWrapOverride((prev) =>
+      typeof next === "function" ? next(prev ?? settings?.wordWrap ?? false) : next
+    );
+  };
+  const fontSize = fontSizeOverride ?? settings?.editorFontSize ?? 13.5;
+  const setFontSize = (next: number | ((prev: number) => number)) => {
+    setFontSizeOverride((prev) =>
+      typeof next === "function" ? next(prev ?? settings?.editorFontSize ?? 13.5) : next
+    );
+  };
+  useEffect(() => {
+    setWordWrapOverride(null);
+  }, [settings?.wordWrap]);
+  useEffect(() => {
+    setFontSizeOverride(null);
+  }, [settings?.editorFontSize]);
+  useEffect(() => {
     try {
-      return localStorage.getItem("alpha.editorWordWrap") === "true";
+      if (settings && !settings.restoreTabs) {
+        localStorage.removeItem(tabsStorageKey);
+      } else {
+        localStorage.setItem(tabsStorageKey, JSON.stringify(openTabs));
+      }
     } catch {
-      return false;
+      // ignore
     }
-  });
-  const [fontSize, setFontSize] = useState<number>(() => {
-    try {
-      const n = Number(localStorage.getItem("alpha.editorFontSize"));
-      return Number.isFinite(n) && n >= 11 && n <= 20 ? n : 13.5;
-    } catch {
-      return 13.5;
-    }
-  });
+  }, [openTabs, settings?.restoreTabs, tabsStorageKey]);
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
   const bufferMgrRef = useRef(new EditorBufferManager());
 
@@ -257,11 +283,19 @@ export function WorkspaceView({
   );
 
   const editorExtensions = useMemo(() => {
+    const tabStr =
+      settings?.indentWithSpaces === false
+        ? "\t"
+        : " ".repeat(settings?.tabWidth ?? 2);
     return [
-      buildAlphaEditorTheme(fontSize),
+      buildAlphaEditorTheme(
+        fontSize,
+        settings?.editorFontFamily ?? "sf-mono",
+        settings?.editorLineHeight ?? 1.5
+      ),
       alphaSyntaxHighlightExtension,
       ...langInfo.extensions,
-      indentUnit.of("  "),
+      indentUnit.of(tabStr),
       EditorState.allowMultipleSelections.of(true),
       EditorView.clickAddsSelectionRange.of((e) => e.altKey),
       ...(wordWrap ? [EditorView.lineWrapping] : []),
@@ -289,23 +323,15 @@ export function WorkspaceView({
         },
       ]),
     ];
-  }, [fontSize, langInfo, wordWrap]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("alpha.editorWordWrap", String(wordWrap));
-    } catch {
-      // ignore
-    }
-  }, [wordWrap]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("alpha.editorFontSize", String(fontSize));
-    } catch {
-      // ignore
-    }
-  }, [fontSize]);
+  }, [
+    fontSize,
+    langInfo,
+    wordWrap,
+    settings?.editorFontFamily,
+    settings?.editorLineHeight,
+    settings?.tabWidth,
+    settings?.indentWithSpaces,
+  ]);
 
   const loadTree = useCallback(async () => {
     setTreeLoading(true);
@@ -641,8 +667,8 @@ export function WorkspaceView({
           }
           break;
         case "explorer.delete":
-          if (selectedTreePath) setPendingDeletePath(selectedTreePath.path);
-          else if (editingPath) setPendingDeletePath(editingPath);
+          if (selectedTreePath) requestDeletePath(selectedTreePath.path);
+          else if (editingPath) requestDeletePath(editingPath);
           break;
         case "explorer.copy":
         case "explorer.cut":
@@ -808,6 +834,12 @@ export function WorkspaceView({
       return;
     }
     if (!message.trim()) return;
+    if (settings && !settings.commitReview) {
+      const msg = message.trim();
+      setMessage("");
+      void onCommitSnapshot(msg);
+      return;
+    }
     setReviewMessage(message.trim());
     const firstPath = status.changes[0]?.path ?? null;
     setReviewPreviewPath(firstPath);
@@ -870,9 +902,7 @@ export function WorkspaceView({
     return picked;
   }, [tree, recentFiles]);
 
-  const confirmDeletePath = async () => {
-    const relPath = pendingDeletePath;
-    if (!relPath) return;
+  const deleteToTrash = async (relPath: string) => {
     setPendingDeletePath(null);
     try {
       const trashed = await alphaApi.repoDeleteFile(relPath);
@@ -888,6 +918,20 @@ export function WorkspaceView({
     } catch (err) {
       onWarn?.("Delete failed", normalizeError(err).message);
     }
+  };
+
+  const requestDeletePath = (relPath: string) => {
+    if (settings && !settings.confirmBeforeDelete) {
+      void deleteToTrash(relPath);
+    } else {
+      setPendingDeletePath(relPath);
+    }
+  };
+
+  const confirmDeletePath = async () => {
+    const relPath = pendingDeletePath;
+    if (!relPath) return;
+    await deleteToTrash(relPath);
   };
 
   const handleUndoDelete = async () => {
@@ -1241,36 +1285,62 @@ export function WorkspaceView({
           background: "var(--bg-chrome-solid)",
         }}
       >
-        <div className="pane-header" style={{ padding: "6px 8px" }}>
-          <div className="segmented" style={{ width: "100%", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
+        <div className="pane-header" style={{ padding: "4px 6px" }}>
+          <div
+            style={{
+              width: "100%",
+              display: "grid",
+              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+              gap: 2,
+            }}
+          >
             <button
               type="button"
-              className={leftTab === "files" ? "active" : ""}
               onClick={() => setLeftTab("files")}
               title="Explorer"
               aria-label="Files"
-              style={{ padding: 0, display: "grid", placeItems: "center" }}
+              style={{
+                height: 32,
+                border: "none",
+                borderRadius: "var(--radius-sm)",
+                background: leftTab === "files" ? "rgba(255, 255, 255, 0.1)" : "transparent",
+                color: leftTab === "files" ? "#ffffff" : "#8e8e93",
+                borderBottom: leftTab === "files" ? "2px solid var(--accent)" : "2px solid transparent",
+                cursor: "pointer",
+                padding: 0,
+                display: "grid",
+                placeItems: "center",
+              }}
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <path d="M2 4a1 1 0 0 1 1-1h3.2l1.2 1.3H13a1 1 0 0 1 1 1v6.7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4Z" />
               </svg>
             </button>
             <button
               type="button"
-              className={leftTab === "search" ? "active" : ""}
               onClick={() => setLeftTab("search")}
               title="Search across files (⇧⌘F)"
               aria-label="Search"
-              style={{ padding: 0, display: "grid", placeItems: "center" }}
+              style={{
+                height: 32,
+                border: "none",
+                borderRadius: "var(--radius-sm)",
+                background: leftTab === "search" ? "rgba(255, 255, 255, 0.1)" : "transparent",
+                color: leftTab === "search" ? "#ffffff" : "#8e8e93",
+                borderBottom: leftTab === "search" ? "2px solid var(--accent)" : "2px solid transparent",
+                cursor: "pointer",
+                padding: 0,
+                display: "grid",
+                placeItems: "center",
+              }}
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <circle cx="7" cy="7" r="4.5" />
                 <path d="m10.4 10.4 3.4 3.4" />
               </svg>
             </button>
             <button
               type="button"
-              className={leftTab === "changes" ? "active" : ""}
               onClick={() => {
                 setLeftTab("changes");
                 onRefresh();
@@ -1278,9 +1348,21 @@ export function WorkspaceView({
               }}
               title={`Uncommitted Changes (${status.changes.length})`}
               aria-label="Changes"
-              style={{ padding: 0, display: "grid", placeItems: "center", position: "relative" }}
+              style={{
+                height: 32,
+                border: "none",
+                borderRadius: "var(--radius-sm)",
+                background: leftTab === "changes" ? "rgba(255, 255, 255, 0.1)" : "transparent",
+                color: leftTab === "changes" ? "#ffffff" : "#8e8e93",
+                borderBottom: leftTab === "changes" ? "2px solid var(--accent)" : "2px solid transparent",
+                cursor: "pointer",
+                padding: 0,
+                display: "grid",
+                placeItems: "center",
+                position: "relative",
+              }}
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <circle cx="4.5" cy="4" r="1.6" />
                 <circle cx="4.5" cy="12" r="1.6" />
                 <circle cx="11.5" cy="8" r="1.6" />
@@ -1292,7 +1374,7 @@ export function WorkspaceView({
                     position: "absolute",
                     top: 2,
                     right: 6,
-                    fontSize: 9.5,
+                    fontSize: 10,
                     fontWeight: 600,
                     color: "var(--accent)",
                   }}
@@ -1303,16 +1385,27 @@ export function WorkspaceView({
             </button>
             <button
               type="button"
-              className={leftTab === "trash" ? "active" : ""}
               onClick={() => {
                 setLeftTab("trash");
                 void loadTrash();
               }}
               title={`Recycle Bin (${trashItems.length})`}
               aria-label="Trash"
-              style={{ padding: 0, display: "grid", placeItems: "center", position: "relative" }}
+              style={{
+                height: 32,
+                border: "none",
+                borderRadius: "var(--radius-sm)",
+                background: leftTab === "trash" ? "rgba(255, 255, 255, 0.1)" : "transparent",
+                color: leftTab === "trash" ? "#ffffff" : "#8e8e93",
+                borderBottom: leftTab === "trash" ? "2px solid var(--accent)" : "2px solid transparent",
+                cursor: "pointer",
+                padding: 0,
+                display: "grid",
+                placeItems: "center",
+                position: "relative",
+              }}
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5" />
               </svg>
               {trashItems.length > 0 && (
@@ -1321,7 +1414,7 @@ export function WorkspaceView({
                     position: "absolute",
                     top: 2,
                     right: 6,
-                    fontSize: 9.5,
+                    fontSize: 10,
                     fontWeight: 600,
                     color: "var(--text-secondary)",
                   }}
@@ -1341,58 +1434,58 @@ export function WorkspaceView({
             <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 24, height: 24 }}
+                className="explorer-action-btn"
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => startInlineCreate(false)}
                 title="New File (⌘N)"
                 aria-label="New File"
               >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                   <path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5L9 1.5Z" />
                   <path d="M8 7v4M6 9h4" />
                 </svg>
               </button>
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 24, height: 24 }}
+                className="explorer-action-btn"
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => startInlineCreate(true)}
                 title="New Folder"
                 aria-label="New Folder"
               >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                   <path d="M2 4a1 1 0 0 1 1-1h3.2l1.2 1.3H13a1 1 0 0 1 1 1v6.7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4Z" />
                   <path d="M8 6.8v3.6M6.2 8.6h3.6" />
                 </svg>
               </button>
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 24, height: 24 }}
+                className="explorer-action-btn"
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => void loadTree()}
                 title="Refresh Explorer (⌘R)"
                 aria-label="Refresh Explorer"
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                   <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.7h-2.7" />
                 </svg>
               </button>
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 24, height: 24 }}
+                className="explorer-action-btn"
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => setExpandedDirs({})}
                 title="Collapse All Folders"
                 aria-label="Collapse All"
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                   <path d="M3 5.5 8 10.5l5-5M3 2.5h10" />
                 </svg>
               </button>
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 24, height: 24 }}
+                className="explorer-action-btn"
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer", fontSize: 16, lineHeight: 1 }}
                 onClick={(e) => {
                   e.stopPropagation();
                   setExplorerMoreOpen((v) => !v);
@@ -1955,14 +2048,14 @@ export function WorkspaceView({
                       setEditorText(val);
                     }}
                     basicSetup={{
-                      lineNumbers: true,
+                      lineNumbers: settings?.lineNumbers ?? true,
                       highlightActiveLineGutter: true,
                       highlightActiveLine: true,
                       foldGutter: false,
                       bracketMatching: true,
                       closeBrackets: true,
                       autocompletion: true,
-                      tabSize: 2,
+                      tabSize: settings?.tabWidth ?? 2,
                       indentOnInput: true,
                       searchKeymap: true,
                     }}
@@ -2534,7 +2627,7 @@ export function WorkspaceView({
             onClick={() => {
               const p = contextMenu.path;
               setContextMenu(null);
-              setPendingDeletePath(p);
+              requestDeletePath(p);
             }}
           >
             Move to Trash (⌘⌫)

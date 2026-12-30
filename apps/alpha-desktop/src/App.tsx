@@ -381,10 +381,34 @@ export function App() {
     }
   }, [pushToast]);
 
+  const handleSettingsChange = useCallback((next: AlphaSettings) => {
+    saveSettings(next);
+    applySettingsToDocument(next);
+    setSettings(next);
+  }, []);
+
   useEffect(() => {
     applySettingsToDocument(settings);
     saveSettings(settings);
   }, [settings]);
+
+  const autoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (autoOpenedRef.current) return;
+    autoOpenedRef.current = true;
+    if (!settings.openLastProject || status || recentPaths.length === 0) return;
+    const lastPath = recentPaths[0];
+    if (!lastPath) return;
+    void alphaApi
+      .repoUnlock(lastPath, "")
+      .then(async (st) => {
+        setStatus(st);
+        await refreshAll();
+      })
+      .catch(() => {
+        // Ignore auto-open errors (e.g., passphrase-protected or moved repo)
+      });
+  }, [settings.openLastProject, status, recentPaths, refreshAll]);
 
   // Idle auto-lock and window-blur/sleep lock
   useEffect(() => {
@@ -649,7 +673,7 @@ export function App() {
           sidebarMode={sidebarMode}
           status={null}
           identity={identityShow}
-          onChange={setSettings}
+          onChange={handleSettingsChange}
           onChangeKeybindings={(next) => {
             setKeybindings(next);
             saveKeybindingOverrides(next);
@@ -827,16 +851,18 @@ export function App() {
                   try {
                     const snap = await alphaApi.repoSnapshot(message);
                     await refreshAll();
-                    setCommitCelebration({
-                      shortId: snap.shortId,
-                      message: snap.message,
-                      branch: status.activeBranch,
-                    });
-                    window.setTimeout(() => {
-                      setCommitCelebration((cur) =>
-                        cur?.shortId === snap.shortId ? null : cur
-                      );
-                    }, 1700);
+                    if (settings.notifyCommits) {
+                      setCommitCelebration({
+                        shortId: snap.shortId,
+                        message: snap.message,
+                        branch: status.activeBranch,
+                      });
+                      window.setTimeout(() => {
+                        setCommitCelebration((cur) =>
+                          cur?.shortId === snap.shortId ? null : cur
+                        );
+                      }, 1700);
+                    }
                   } catch (err) {
                     handleError("Commit failed", err);
                   } finally {
@@ -1155,7 +1181,7 @@ export function App() {
         sidebarMode={sidebarMode}
         status={status}
         identity={identityShow}
-        onChange={setSettings}
+        onChange={handleSettingsChange}
         onChangeKeybindings={(next) => {
           setKeybindings(next);
           saveKeybindingOverrides(next);
