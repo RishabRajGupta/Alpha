@@ -896,6 +896,17 @@ input[type="range"]::-webkit-slider-thumb:hover {
   padding: 0 18px;
 }
 
+.btn-ghost {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .btn-primary {
   background: var(--accent);
   color: #fff;
@@ -1781,6 +1792,32 @@ html[data-theme="light"] {
   --emerald-text: #059669;
   --amber-text: #d97706;
   --rose-text: #e11d48;
+  scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
+}
+
+html[data-theme="light"] .nav-item:hover,
+html[data-theme="light"] .compact-row:hover,
+html[data-theme="light"] .explorer-tree-row:hover {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="light"] .nav-item.active {
+  background: rgba(15, 23, 42, 0.08);
+  color: #111827;
+  box-shadow: none;
+}
+
+html[data-theme="light"] .kbd {
+  color: #6b7280;
+}
+
+html[data-theme="light"] .explorer-action-btn:hover {
+  background: rgba(15, 23, 42, 0.08) !important;
+  color: #111827 !important;
+}
+
+html[data-theme="light"] *::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
 }
 
 html[data-theme="midnight"] {

@@ -35,8 +35,8 @@ import type {
   WorkingDiff,
 } from "../types/alpha";
 import {
-  alphaSyntaxHighlightExtension,
   buildAlphaEditorTheme,
+  buildAlphaSyntaxHighlight,
   languageInfoForFile,
 } from "./codeEditorTheme";
 import { EditorBufferManager } from "./editorBufferManager";
@@ -295,7 +295,7 @@ export function WorkspaceView({
         settings?.editorLineHeight ?? 1.5,
         resolveTheme(settings?.theme)
       ),
-      alphaSyntaxHighlightExtension,
+      buildAlphaSyntaxHighlight(resolveTheme(settings?.theme)),
       ...langInfo.extensions,
       indentUnit.of(tabStr),
       EditorState.allowMultipleSelections.of(true),
@@ -1231,7 +1231,8 @@ export function WorkspaceView({
                 alignItems: "center",
                 justifyContent: "flex-start",
                 gap: 6,
-                background: selected ? "#37373d" : undefined,
+                background: selected ? "var(--accent-bg)" : undefined,
+                border: selected ? "1px solid var(--ring-active)" : "1px solid transparent",
               }}
               onClick={() => {
                 setSelectedTreePath({ path: node.path, isDir: node.isDir });
@@ -1288,7 +1289,7 @@ export function WorkspaceView({
                   fontSize: 13,
                   fontWeight: 400,
                   fontFamily: "var(--font-sans)",
-                  color: selected ? "#ffffff" : "var(--text-primary)",
+                  color: "var(--text-primary)",
                 }}
               >
                 {node.name}
@@ -1335,8 +1336,8 @@ export function WorkspaceView({
                 height: 32,
                 border: "none",
                 borderRadius: "var(--radius-sm)",
-                background: leftTab === "files" ? "rgba(255, 255, 255, 0.1)" : "transparent",
-                color: leftTab === "files" ? "#ffffff" : "#8e8e93",
+                background: leftTab === "files" ? "var(--bg-hover)" : "transparent",
+                color: leftTab === "files" ? "var(--text-primary)" : "var(--text-secondary)",
                 borderBottom: leftTab === "files" ? "2px solid var(--accent)" : "2px solid transparent",
                 cursor: "pointer",
                 padding: 0,
@@ -1357,8 +1358,8 @@ export function WorkspaceView({
                 height: 32,
                 border: "none",
                 borderRadius: "var(--radius-sm)",
-                background: leftTab === "search" ? "rgba(255, 255, 255, 0.1)" : "transparent",
-                color: leftTab === "search" ? "#ffffff" : "#8e8e93",
+                background: leftTab === "search" ? "var(--bg-hover)" : "transparent",
+                color: leftTab === "search" ? "var(--text-primary)" : "var(--text-secondary)",
                 borderBottom: leftTab === "search" ? "2px solid var(--accent)" : "2px solid transparent",
                 cursor: "pointer",
                 padding: 0,
@@ -1384,8 +1385,8 @@ export function WorkspaceView({
                 height: 32,
                 border: "none",
                 borderRadius: "var(--radius-sm)",
-                background: leftTab === "changes" ? "rgba(255, 255, 255, 0.1)" : "transparent",
-                color: leftTab === "changes" ? "#ffffff" : "#8e8e93",
+                background: leftTab === "changes" ? "var(--bg-hover)" : "transparent",
+                color: leftTab === "changes" ? "var(--text-primary)" : "var(--text-secondary)",
                 borderBottom: leftTab === "changes" ? "2px solid var(--accent)" : "2px solid transparent",
                 cursor: "pointer",
                 padding: 0,
@@ -1427,8 +1428,8 @@ export function WorkspaceView({
                 height: 32,
                 border: "none",
                 borderRadius: "var(--radius-sm)",
-                background: leftTab === "trash" ? "rgba(255, 255, 255, 0.1)" : "transparent",
-                color: leftTab === "trash" ? "#ffffff" : "#8e8e93",
+                background: leftTab === "trash" ? "var(--bg-hover)" : "transparent",
+                color: leftTab === "trash" ? "var(--text-primary)" : "var(--text-secondary)",
                 borderBottom: leftTab === "trash" ? "2px solid var(--accent)" : "2px solid transparent",
                 cursor: "pointer",
                 padding: 0,
@@ -1461,18 +1462,18 @@ export function WorkspaceView({
         {leftTab === "files" && (
           <div style={{ padding: "5px 10px", borderBottom: "1px solid var(--border-hairline)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, position: "relative" }}>
             <span className="truncate" style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.02em", color: "var(--text-secondary)", flex: 1, minWidth: 0 }}>
-              {status.repoName}
+              Explorer
             </span>
             <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
               <button
                 type="button"
                 className="explorer-action-btn"
-                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "var(--text-secondary)", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => startInlineCreate(false)}
                 title="New File (⌘N)"
                 aria-label="New File"
               >
-                <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                   <path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5L9 1.5Z" />
                   <path d="M8 7v4M6 9h4" />
                 </svg>
@@ -1480,12 +1481,12 @@ export function WorkspaceView({
               <button
                 type="button"
                 className="explorer-action-btn"
-                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "var(--text-secondary)", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => startInlineCreate(true)}
                 title="New Folder"
                 aria-label="New Folder"
               >
-                <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
                   <path d="M2 4a1 1 0 0 1 1-1h3.2l1.2 1.3H13a1 1 0 0 1 1 1v6.7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4Z" />
                   <path d="M8 6.8v3.6M6.2 8.6h3.6" />
                 </svg>
@@ -1493,7 +1494,7 @@ export function WorkspaceView({
               <button
                 type="button"
                 className="explorer-action-btn"
-                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "var(--text-secondary)", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => void loadTree()}
                 title="Refresh Explorer (⌘R)"
                 aria-label="Refresh Explorer"
@@ -1505,7 +1506,7 @@ export function WorkspaceView({
               <button
                 type="button"
                 className="explorer-action-btn"
-                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "var(--text-secondary)", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer" }}
                 onClick={() => setExpandedDirs({})}
                 title="Collapse All Folders"
                 aria-label="Collapse All"
@@ -1517,7 +1518,7 @@ export function WorkspaceView({
               <button
                 type="button"
                 className="explorer-action-btn"
-                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "#c4c4c8", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer", fontSize: 16, lineHeight: 1 }}
+                style={{ width: 28, height: 28, background: "transparent", border: "none", color: "var(--text-secondary)", display: "grid", placeItems: "center", borderRadius: "var(--radius-sm)", cursor: "pointer", fontSize: 16, lineHeight: 1 }}
                 onClick={(e) => {
                   e.stopPropagation();
                   setExplorerMoreOpen((v) => !v);
@@ -1830,7 +1831,7 @@ export function WorkspaceView({
                 gap: 8,
               }}
             >
-              <div style={{ display: "flex", alignItems: "flex-end", minWidth: 0, overflowX: "auto", flex: 1, height: "100%", gap: 3 }}>
+              <div style={{ display: "flex", alignItems: "flex-end", minWidth: 0, overflowX: "auto", flex: 1, height: "100%", gap: 0 }}>
                 {openTabs.map((tabPath) => {
                   const active = tabPath === editingPath;
                   const buf = bufferMgrRef.current.getBuffer(tabPath);
@@ -1841,24 +1842,30 @@ export function WorkspaceView({
                   return (
                     <div
                       key={tabPath}
+                      ref={(el) => {
+                        if (active && el) {
+                          el.scrollIntoView({ block: "nearest", inline: "nearest" });
+                        }
+                      }}
                       title={tabPath}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
                         gap: 7,
-                        height: 33,
+                        height: 36,
+                        minWidth: 110,
+                        maxWidth: 210,
                         padding: "0 12px",
-                        borderTopLeftRadius: 8,
-                        borderTopRightRadius: 8,
-                        borderBottomLeftRadius: 0,
-                        borderBottomRightRadius: 0,
+                        borderTopLeftRadius: 6,
+                        borderTopRightRadius: 6,
                         fontSize: 13,
                         fontFamily: "var(--font-sans)",
                         cursor: "pointer",
-                        background: active ? "var(--bg-canvas)" : "rgba(255, 255, 255, 0.03)",
-                        border: active ? "1px solid var(--border-hairline)" : "1px solid transparent",
-                        borderBottom: "none",
-                        color: active ? "#ffffff" : "var(--text-secondary)",
+                        background: active ? "var(--bg-canvas)" : "transparent",
+                        borderRight: "1px solid var(--border-hairline)",
+                        borderTop: active ? "2px solid var(--accent)" : "2px solid transparent",
+                        color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                        fontWeight: active ? 500 : 400,
                         flexShrink: 0,
                       }}
                       onClick={() => void openFile(tabPath)}
@@ -1875,7 +1882,7 @@ export function WorkspaceView({
                           }}
                         />
                       )}
-                      <span>{base}</span>
+                      <span className="truncate" style={{ flex: 1, minWidth: 0 }}>{base}</span>
                       <button
                         type="button"
                         aria-label={`Close ${base}`}
@@ -1923,7 +1930,7 @@ export function WorkspaceView({
                 )}
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="btn btn-ghost btn-sm"
                   onClick={(e) => {
                     e.stopPropagation();
                     setOpenWithOpen((v) => !v);
@@ -1941,7 +1948,7 @@ export function WorkspaceView({
                       marginTop: 6,
                       width: 230,
                       zIndex: 90,
-                      background: "#16171d",
+                      background: "var(--bg-elevated)",
                       border: "1px solid var(--border-strong)",
                       borderRadius: "var(--radius-md)",
                       padding: 6,
@@ -1990,19 +1997,19 @@ export function WorkspaceView({
                     </button>
                   </div>
                 )}
-                {viewMode === "edit" && !isBinaryViewerPath(editingPath) && (
+                {viewMode === "edit" && !isBinaryViewerPath(editingPath) && editorDirty && (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    disabled={!editorDirty || editorSaving}
+                    disabled={editorSaving}
                     onClick={() => void saveFile()}
                   >
-                    {editorSaving ? "Saving…" : editorDirty ? "Save ⌘S" : "Saved"}
+                    {editorSaving ? "Saving…" : "Save ⌘S"}
                   </button>
                 )}
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="btn btn-ghost btn-sm"
                   onClick={() => setHistoryOpen((v) => !v)}
                 >
                   History ({snapshots.length})
@@ -2103,14 +2110,14 @@ export function WorkspaceView({
                     alignItems: "center",
                     justifyContent: "space-between",
                     padding: "4px 12px",
-                    borderTop: "1px solid var(--border-subtle)",
-                    background: "rgba(9, 9, 11, 0.65)",
+                    borderTop: "1px solid var(--border-hairline)",
+                    background: "var(--bg-chrome-solid)",
                     fontSize: 11.5,
-                    color: "var(--text-muted)",
-                    gap: 12,
+                    color: "var(--text-secondary)",
+                    gap: 14,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                     <span className="mono">{langInfo.label}</span>
                     <button
                       type="button"
@@ -2118,33 +2125,30 @@ export function WorkspaceView({
                       onClick={() => {
                         if (editorViewRef.current) gotoLine(editorViewRef.current);
                       }}
+                      className="btn-ghost mono"
                       style={{
-                        background: "transparent",
-                        border: "none",
-                        color: "inherit",
+                        borderRadius: 4,
                         cursor: "pointer",
-                        padding: 0,
+                        padding: "1px 5px",
                         fontSize: "inherit",
                       }}
-                      className="mono"
                     >
                       Ln {cursorPos.line}, Col {cursorPos.col}
                     </button>
                     <span>{editorSaving ? "Saving…" : editorDirty ? "Unsaved" : "Saved"}</span>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                     <button
                       type="button"
                       title="Find & Replace (⌘F)"
                       onClick={() => {
                         if (editorViewRef.current) openSearchPanel(editorViewRef.current);
                       }}
+                      className="btn-ghost"
                       style={{
-                        background: "transparent",
-                        border: "none",
-                        color: "inherit",
+                        borderRadius: 4,
                         cursor: "pointer",
-                        padding: "0 4px",
+                        padding: "1px 6px",
                         fontSize: "inherit",
                       }}
                     >
@@ -2154,11 +2158,11 @@ export function WorkspaceView({
                       type="button"
                       title="Toggle Word Wrap"
                       onClick={() => setWordWrap((w) => !w)}
+                      className="btn-ghost"
                       style={{
-                        background: wordWrap ? "rgba(99, 102, 241, 0.2)" : "transparent",
-                        border: "none",
+                        background: wordWrap ? "var(--accent-bg)" : undefined,
                         borderRadius: 4,
-                        color: wordWrap ? "#c7d2fe" : "inherit",
+                        color: wordWrap ? "var(--accent)" : undefined,
                         cursor: "pointer",
                         padding: "1px 6px",
                         fontSize: "inherit",
@@ -2166,17 +2170,16 @@ export function WorkspaceView({
                     >
                       Wrap
                     </button>
-                    <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                       <button
                         type="button"
                         title="Decrease font size"
                         onClick={() => setFontSize((f) => Math.max(11, +(f - 1).toFixed(1)))}
+                        className="btn-ghost"
                         style={{
-                          background: "transparent",
-                          border: "none",
-                          color: "inherit",
+                          borderRadius: 4,
                           cursor: "pointer",
-                          padding: "0 4px",
+                          padding: "1px 5px",
                         }}
                       >
                         A-
@@ -2186,12 +2189,11 @@ export function WorkspaceView({
                         type="button"
                         title="Increase font size"
                         onClick={() => setFontSize((f) => Math.min(20, +(f + 1).toFixed(1)))}
+                        className="btn-ghost"
                         style={{
-                          background: "transparent",
-                          border: "none",
-                          color: "inherit",
+                          borderRadius: 4,
                           cursor: "pointer",
-                          padding: "0 4px",
+                          padding: "1px 5px",
                         }}
                       >
                         A+
@@ -2272,7 +2274,8 @@ export function WorkspaceView({
             display: "flex",
             flexDirection: "column",
             gap: 6,
-            padding: "10px 16px",
+            padding: status.changes.length === 0 ? "6px 14px" : "10px 16px",
+            opacity: status.changes.length === 0 && status.canCommitActiveBranch ? 0.82 : 1,
           }}
         >
           {!status.canCommitActiveBranch && status.commitBlockReason && (

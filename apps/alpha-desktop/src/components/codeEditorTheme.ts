@@ -16,6 +16,28 @@ import { Prec, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 
+export const vsCodeLightHighlightStyle = HighlightStyle.define([
+  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: "#af00db" },
+  { tag: [t.definitionKeyword, t.modifier, t.self, t.null, t.bool], color: "#0000ff" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: "#795e26" },
+  { tag: [t.string, t.special(t.string), t.attributeValue], color: "#a31515" },
+  { tag: [t.number, t.integer, t.float], color: "#098658" },
+  { tag: [t.typeName, t.className, t.namespace, t.tagName], color: "#267f99" },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "#008000", fontStyle: "italic" },
+  { tag: [t.variableName, t.propertyName, t.attributeName], color: "#001080" },
+  { tag: [t.operator, t.punctuation, t.bracket, t.paren, t.brace], color: "#334155" },
+  { tag: [t.regexp, t.escape], color: "#811f3f" },
+  { tag: t.heading, color: "#0000ff", fontWeight: "bold" },
+  { tag: t.link, color: "#006ab1", textDecoration: "underline" },
+  { tag: t.invalid, color: "#cd3131" },
+]);
+
+export function buildAlphaSyntaxHighlight(themeMode: "dark" | "light" | "midnight" = "dark"): Extension {
+  return Prec.highest(
+    syntaxHighlighting(themeMode === "light" ? vsCodeLightHighlightStyle : vsCodeDarkPlusHighlightStyle)
+  );
+}
+
 export const vsCodeDarkPlusHighlightStyle = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: "#c586c0" },
   { tag: [t.definitionKeyword, t.modifier, t.self, t.null, t.bool], color: "#569cd6" },
@@ -83,8 +105,8 @@ export function buildAlphaEditorTheme(
         borderLeftColor: caretColor,
       },
       ".cm-content": {
-        padding: "10px 0",
-        caretColor: "#818cf8",
+        padding: "10px 0 32px",
+        caretColor: caretColor,
       },
       "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
         backgroundColor: "rgba(99, 102, 241, 0.28)",

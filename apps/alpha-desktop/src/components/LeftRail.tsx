@@ -220,7 +220,7 @@ export function LeftRail({
       <div className="vault-card">
         <div className="vault-card-head">
           <div className="vault-title truncate" title={status.repoPath}>
-            {status.repoName}
+            Workspace
           </div>
           <button type="button" className="lock-btn shrink-0" onClick={onLock} title="Lock Vault (⌘L)" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <span>Lock</span>
@@ -231,9 +231,10 @@ export function LeftRail({
 
       <div className="field" style={{ padding: "0 2px" }}>
         <span className="field-label">Branch</span>
-        <div className="branch-box">
+        <div className="branch-box" style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <select
             className="branch-select mono"
+            style={{ height: 32, flex: 1, minWidth: 0 }}
             value={status.activeBranch}
             onChange={(e) => onSwitchBranch(e.target.value)}
             aria-label="Active branch"
@@ -247,6 +248,7 @@ export function LeftRail({
           <button
             type="button"
             className="icon-btn shrink-0"
+            style={{ height: 32, width: 32 }}
             onClick={() => setCreating((v) => !v)}
             title="New Branch"
             aria-label="New Branch"
@@ -323,13 +325,15 @@ export function LeftRail({
         >
           <span
             style={{
-              fontWeight: 600,
+              fontWeight: 500,
               color:
                 status.durability.state === "Healthy"
                   ? "var(--emerald-text)"
                   : status.durability.state === "AtRisk"
                     ? "var(--rose-text)"
-                    : "var(--amber-text)",
+                    : status.changes.length > 0
+                      ? "var(--amber-text)"
+                      : "var(--text-secondary)",
             }}
           >
             {status.durability.state === "Healthy"
