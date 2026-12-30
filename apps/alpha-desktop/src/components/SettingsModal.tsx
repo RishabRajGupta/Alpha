@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { alphaApi, normalizeError } from "../api/tauri";
 import type { RepoStatus } from "../types/alpha";
 import type { SidebarMode } from "./LeftRail";
+import { ShortcutEditor } from "./ShortcutEditor";
 import { DEFAULT_SETTINGS, type AlphaSettings } from "../settings/useSettings";
 
 type SettingsSection =
@@ -29,26 +30,14 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "advanced", label: "Advanced" },
 ];
 
-const SHORTCUTS = [
-  { keys: "⌘1 – ⌘5", desc: "Switch between Code, Backups, Share, Team, and Code Map" },
-  { keys: "⌘P", desc: "Quick Open file by name or path" },
-  { keys: "⌘K", desc: "Open Command Palette" },
-  { keys: "⌘,", desc: "Open Settings" },
-  { keys: "⌘B", desc: "Cycle sidebar mode (Full / Icons / Hidden)" },
-  { keys: "⌘L", desc: "Lock vault and zeroize session keys" },
-  { keys: "⌘S", desc: "Save current file" },
-  { keys: "⌘F", desc: "Find & replace inside editor" },
-  { keys: "⌘G", desc: "Go to line in editor" },
-  { keys: "⌘⏎", desc: "Review & commit changes" },
-  { keys: "⌘⌫", desc: "Move selected file to Recycle Bin" },
-];
-
 interface Props {
   open: boolean;
   settings: AlphaSettings;
+  keybindings: Record<string, string>;
   sidebarMode: SidebarMode;
   status: RepoStatus | null;
   onChange: (next: AlphaSettings) => void;
+  onChangeKeybindings: (next: Record<string, string>) => void;
   onChangeSidebarMode: (mode: SidebarMode) => void;
   onOpenIdentity: () => void;
   onOpenBackups: () => void;
@@ -60,9 +49,11 @@ interface Props {
 export function SettingsModal({
   open,
   settings,
+  keybindings,
   sidebarMode,
   status,
   onChange,
+  onChangeKeybindings,
   onChangeSidebarMode,
   onOpenIdentity,
   onOpenBackups,
@@ -71,17 +62,8 @@ export function SettingsModal({
   onClose,
 }: Props) {
   const [section, setSection] = useState<SettingsSection>("general");
-  const [shortcutQuery, setShortcutQuery] = useState("");
   const [diagText, setDiagText] = useState<string | null>(null);
   const [diagErr, setDiagErr] = useState<string | null>(null);
-
-  const filteredShortcuts = useMemo(() => {
-    const q = shortcutQuery.trim().toLowerCase();
-    if (!q) return SHORTCUTS;
-    return SHORTCUTS.filter(
-      (s) => s.keys.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q)
-    );
-  }, [shortcutQuery]);
 
   if (!open) return null;
 
@@ -418,22 +400,7 @@ export function SettingsModal({
             )}
 
             {section === "shortcuts" && (
-              <>
-                <input
-                  className="input"
-                  placeholder="Search keyboard shortcuts…"
-                  value={shortcutQuery}
-                  onChange={(e) => setShortcutQuery(e.target.value)}
-                />
-                <div className="list-stack">
-                  {filteredShortcuts.map((s) => (
-                    <div key={s.keys} className="list-row">
-                      <span style={{ fontSize: 13 }}>{s.desc}</span>
-                      <span className="kbd" style={{ width: "auto" }}>{s.keys}</span>
-                    </div>
-                  ))}
-                </div>
-              </>
+              <ShortcutEditor overrides={keybindings} onChangeOverrides={onChangeKeybindings} />
             )}
 
             {section === "advanced" && (

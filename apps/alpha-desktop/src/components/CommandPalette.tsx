@@ -3,8 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 export interface PaletteAction {
   id: string;
   label: string;
+  category?: string;
   hint?: string;
   shortcut?: string;
+  enabled?: boolean;
   run: () => void;
 }
 
@@ -20,10 +22,14 @@ export function CommandPalette({ open, actions, onClose }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
 
   const filtered = useMemo(() => {
+    const enabledOnly = actions.filter((a) => a.enabled !== false);
     const q = query.trim().toLowerCase();
-    if (!q) return actions;
-    return actions.filter(
-      (a) => a.label.toLowerCase().includes(q) || (a.hint ?? "").toLowerCase().includes(q)
+    if (!q) return enabledOnly;
+    return enabledOnly.filter(
+      (a) =>
+        a.label.toLowerCase().includes(q) ||
+        (a.category ?? "").toLowerCase().includes(q) ||
+        (a.hint ?? "").toLowerCase().includes(q)
     );
   }, [actions, query]);
 
@@ -39,25 +45,13 @@ export function CommandPalette({ open, actions, onClose }: Props) {
 
   useEffect(() => {
     if (!open || !listRef.current) return;
-    const item = listRef.current.children[selected] as HTMLElement | undefined;
+    const item = listRef.current.querySelector(`[data-palette-idx="${selected}"]`) as HTMLElement | null;
     item?.scrollIntoView({ block: "nearest" });
   }, [open, selected]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onCaptureKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onCaptureKey, { capture: true });
-    return () => window.removeEventListener("keydown", onCaptureKey, { capture: true });
-  }, [open, onClose]);
-
   if (!open) return null;
+
+  let lastCategory: string | undefined;
 
   return (
     <div
@@ -83,68 +77,93 @@ export function CommandPalette({ open, actions, onClose }: Props) {
         }
       }}
     >
-      <div className="palette-card" onClick={(e) => e.stopPropagation()}>
-        <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--border-hairline)" }}>
+      <div className="palette-card" style={{ background: "var(--bg-elevated)" }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border-hairline)" }}>
           <input
             autoFocus
             className="input"
-            placeholder="Type a command (Files, Code, Backups, Sync, Branch, Audit)..."
+            placeholder="Type a command…"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setSelected(0);
             }}
-            style={{ border: "none", background: "transparent", padding: "2px 4px", width: "100%" }}
+            style={{ border: "none", background: "transparent", padding: "0 4px", width: "100%" }}
           />
         </div>
         <div
           ref={listRef}
-          style={{ maxHeight: 360, overflowY: "auto", padding: 8 }}
-          className="list-stack"
+          style={{
+            maxHeight: "min(420px, 65vh)",
+            overflowY: "auto",
+            padding: "6px 6px 10px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 2,
+          }}
         >
           {filtered.length === 0 ? (
             <div className="empty-state">No matching commands</div>
           ) : (
-            filtered.map((action, idx) => (
-              <button
-                key={action.id}
-                type="button"
-                onMouseEnter={() => setSelected(idx)}
-                onClick={() => {
-                  action.run();
-                  onClose();
-                }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  width: "100%",
-                  minWidth: 0,
-                  flexShrink: 0,
-                  padding: "9px 12px",
-                  borderRadius: "var(--radius-sm)",
-                  background: idx === selected ? "var(--accent-bg)" : "transparent",
-                  border:
-                    idx === selected
-                      ? "1px solid rgba(99, 102, 241, 0.35)"
-                      : "1px solid transparent",
-                  textAlign: "left",
-                }}
-              >
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="truncate" style={{ fontWeight: 500, color: "var(--text-primary)" }}>
-                    {action.label}
-                  </div>
-                  {action.hint && (
-                    <div className="truncate" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                      {action.hint}
+            filtered.map((action, idx) => {
+              const showCat = action.category && action.category !== lastCategory;
+              lastCategory = action.category;
+              return (
+                <div key={action.id} style={{ display: "flex", flexDirection: "column", flexShrink: 0 }}>
+                  {showCat && (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.05em",
+                        color: "var(--text-muted)",
+                        padding: "6px 10px 2px",
+                      }}
+                    >
+                      {action.category}
                     </div>
                   )}
+                  <button
+                    type="button"
+                    data-palette-idx={idx}
+                    onMouseEnter={() => setSelected(idx)}
+                    onClick={() => {
+                      action.run();
+                      onClose();
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      width: "100%",
+                      height: 36,
+                      minHeight: 36,
+                      minWidth: 0,
+                      flexShrink: 0,
+                      padding: "0 10px",
+                      borderRadius: "var(--radius-sm)",
+                      background: idx === selected ? "var(--accent-bg)" : "transparent",
+                      border:
+                        idx === selected
+                          ? "1px solid rgba(99, 102, 241, 0.35)"
+                          : "1px solid transparent",
+                      textAlign: "left",
+                    }}
+                  >
+                    <span className="truncate" style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)", flex: 1 }}>
+                      {action.label}
+                    </span>
+                    {action.shortcut && (
+                      <span className="kbd shrink-0" style={{ width: "auto" }}>
+                        {action.shortcut}
+                      </span>
+                    )}
+                  </button>
                 </div>
-                {action.shortcut && <span className="kbd shrink-0">{action.shortcut}</span>}
-              </button>
-            ))
+              );
+            })
           )}
         </div>
       </div>

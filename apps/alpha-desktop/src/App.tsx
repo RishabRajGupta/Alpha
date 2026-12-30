@@ -2,6 +2,15 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "./api/tauri";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
+import {
+  COMMAND_DEFS,
+  eventToCombo,
+  formatComboDisplay,
+  getEffectiveKey,
+  loadKeybindingOverrides,
+  normalizeCombo,
+  saveKeybindingOverrides,
+} from "./commands/commandRegistry";
 import { DependenciesView } from "./components/DependenciesView";
 import { GovernanceAuditView } from "./components/GovernanceAuditView";
 import { IdentityModal } from "./components/IdentityModal";
@@ -147,6 +156,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<AlphaSettings>(() => loadSettings());
+  const [keybindings, setKeybindings] = useState<Record<string, string>>(() => loadKeybindingOverrides());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [commitCelebration, setCommitCelebration] = useState<{
     shortId: string;
@@ -437,107 +447,51 @@ export function App() {
     }
   }, [handleError, pushToast, refreshAll]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
-        e.preventDefault();
-        setSettingsOpen((v) => !v);
-        return;
-      }
-      if (!status) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        cycleSidebarMode();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
-        e.preventDefault();
-        void handleLock();
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "1") {
-        e.preventDefault();
-        setActiveTab("workspace");
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "2") {
-        e.preventDefault();
-        setActiveTab("replicas");
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "3") {
-        e.preventDefault();
-        setActiveTab("inbox");
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "4") {
-        e.preventDefault();
-        setActiveTab("governance");
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "5") {
-        e.preventDefault();
-        setActiveTab("dependencies");
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cycleSidebarMode, handleLock, status]);
-
-  const paletteActions = useMemo<PaletteAction[]>(() => {
-    const base: PaletteAction[] = [
-      {
-        id: "tab-workspace",
-        label: "Go to Code & Files",
-        hint: "File tree, Visual Map, inline editor, viewers, Search & Commits",
-        shortcut: "⌘1",
-        run: () => setActiveTab("workspace"),
-      },
-      {
-        id: "tab-replicas",
-        label: "Go to Backups",
-        hint: "Device ID, backup servers & encrypted sync",
-        shortcut: "⌘2",
-        run: () => setActiveTab("replicas"),
-      },
-      {
-        id: "tab-inbox",
-        label: "Go to Share",
-        hint: "Private drops & expiring guest share links",
-        shortcut: "⌘3",
-        run: () => setActiveTab("inbox"),
-      },
-      {
-        id: "tab-gov",
-        label: "Go to Team",
-        hint: "Members, teams, branch rules, approvals & activity",
-        shortcut: "⌘4",
-        run: () => setActiveTab("governance"),
-      },
-      {
-        id: "tab-deps",
-        label: "Go to Code Map",
-        hint: "Interactive dependency graph & blast radius",
-        shortcut: "⌘5",
-        run: () => setActiveTab("dependencies"),
-      },
-      {
-        id: "verify-integrity",
-        label: "Audit Vault",
-        hint: "Run full cryptographic signature & snapshot audit",
-        run: () => void handleRunVerify(),
-      },
-      {
-        id: "sync-push",
-        label: "Sync Now (Push)",
-        hint: "Push encrypted snapshots to configured backup servers",
-        run: () => {
+  const executeCommand = useCallback(
+    (id: string) => {
+      switch (id) {
+        case "workbench.action.showCommands":
+          setPaletteOpen((v) => !v);
+          break;
+        case "workbench.action.openSettings":
+          setSettingsOpen(true);
+          break;
+        case "workbench.action.toggleSidebar":
+          cycleSidebarMode();
+          break;
+        case "nav.code":
+          setActiveTab("workspace");
+          break;
+        case "nav.backups":
+          setActiveTab("replicas");
+          break;
+        case "nav.share":
+          setActiveTab("inbox");
+          break;
+        case "nav.team":
+          setActiveTab("governance");
+          break;
+        case "nav.codemap":
+          setActiveTab("dependencies");
+          break;
+        case "workbench.view.explorer":
+        case "workbench.view.changes":
+        case "workbench.action.findInFiles":
+        case "workbench.action.quickOpen":
+          setActiveTab("workspace");
+          window.dispatchEvent(new CustomEvent("alpha://command", { detail: { id } }));
+          break;
+        case "vcs.push":
           setActiveTab("replicas");
           void alphaApi
             .syncPush()
             .then((r) => {
-              pushToast({ kind: "success", title: "Sync complete", detail: r.summary });
+              pushToast({ kind: "success", title: "Push complete", detail: r.summary });
               return refreshAll();
             })
-            .catch((err) => handleError("Sync failed", err));
-        },
-      },
-      {
-        id: "sync-pull",
-        label: "Pull Updates",
-        hint: "Pull latest encrypted snapshots from backup servers",
-        run: () => {
+            .catch((err) => handleError("Push failed", err));
+          break;
+        case "vcs.pull":
           setActiveTab("replicas");
           void alphaApi
             .syncPull()
@@ -546,87 +500,139 @@ export function App() {
               return refreshAll();
             })
             .catch((err) => handleError("Pull failed", err));
-        },
-      },
-      {
-        id: "sync-reconcile",
-        label: "Repair Backups",
-        hint: "Reconcile and repair missing backup replicas",
-        run: () => {
-          setActiveTab("replicas");
-          void alphaApi
-            .syncReconcile()
-            .then((r) => {
-              pushToast({ kind: "success", title: "Repair complete", detail: r.summary });
-              return refreshAll();
-            })
-            .catch((err) => handleError("Repair failed", err));
-        },
-      },
-      {
-        id: "identity-modal",
-        label: "Device ID & Recovery Key",
-        hint: "View, copy, or back up your permanent Device ID",
-        run: () => setIdentityModalOpen(true),
-      },
-      {
-        id: "add-replica",
-        label: "Add Backup Server",
-        hint: "Connect another Mac or relay server as an encrypted replica",
-        run: () => setActiveTab("replicas"),
-      },
-      {
-        id: "refresh-workspace",
-        label: "Refresh Workspace",
-        hint: "Reload branch status, history, and file tree",
-        run: () => void refreshAll(),
-      },
-      {
-        id: "sidebar-toggle",
-        label: "Sidebar: Cycle Mode (Full / Icons / Hidden)",
-        hint: "Toggle left sidebar layout",
-        shortcut: "⌘B",
-        run: () => cycleSidebarMode(),
-      },
+          break;
+        case "vcs.refresh":
+          void refreshAll();
+          break;
+        case "vcs.switchBranch":
+          setPaletteOpen(true);
+          break;
+        case "vcs.newBranch":
+          setActiveTab("workspace");
+          setSidebarMode("full");
+          break;
+        case "vault.lock":
+          void handleLock();
+          break;
+        case "vault.audit":
+          void handleRunVerify();
+          break;
+        case "vault.identity":
+          setIdentityModalOpen(true);
+          break;
+        default:
+          window.dispatchEvent(new CustomEvent("alpha://command", { detail: { id } }));
+          break;
+      }
+    },
+    [cycleSidebarMode, handleError, handleLock, handleRunVerify, pushToast, refreshAll]
+  );
+
+  // Listen for native macOS menu events (Close Tab ⌘W, Settings ⌘,)
+  useEffect(() => {
+    const unlistenPromise = listen<string>("alpha://menu-action", (event) => {
+      if (event.payload === "close-tab") {
+        executeCommand("workbench.action.closeActiveTab");
+      } else if (event.payload === "open-settings") {
+        executeCommand("workbench.action.openSettings");
+      }
+    });
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [executeCommand]);
+
+  // Global capture-phase Escape (always calls preventDefault so macOS never exits fullscreen)
+  useEffect(() => {
+    const onCaptureEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      if (settingsOpen) {
+        e.stopPropagation();
+        setSettingsOpen(false);
+      } else if (identityModalOpen) {
+        e.stopPropagation();
+        setIdentityModalOpen(false);
+      } else if (paletteOpen) {
+        e.stopPropagation();
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onCaptureEsc, { capture: true });
+    return () => window.removeEventListener("keydown", onCaptureEsc, { capture: true });
+  }, [settingsOpen, identityModalOpen, paletteOpen]);
+
+  // Unified Command Registry keyboard dispatcher
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return;
+      const combo = eventToCombo(e);
+      if (!combo) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const inText =
+        activeEl?.tagName === "INPUT" ||
+        activeEl?.tagName === "TEXTAREA" ||
+        activeEl?.tagName === "SELECT" ||
+        Boolean(activeEl?.closest(".cm-editor")) ||
+        Boolean(activeEl?.isContentEditable);
+      const inEditor = Boolean(activeEl?.closest(".cm-editor"));
+
+      for (const def of COMMAND_DEFS) {
+        const key = normalizeCombo(getEffectiveKey(def, keybindings));
+        const alt = def.altKey ? normalizeCombo(def.altKey) : "";
+        if (combo !== key && (!alt || combo !== alt)) continue;
+
+        if (def.when === "unlocked" && !status) continue;
+        if (def.when === "editor" && (!status || !inEditor)) continue;
+        if (def.when === "explorer" && (!status || inText)) continue;
+        if (def.when === "noTextFocus" && (!status || inText)) continue;
+        if (def.id === "workbench.action.quickOpen" && combo === "T" && inText) continue;
+
+        e.preventDefault();
+        e.stopPropagation();
+        executeCommand(def.id);
+        return;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [executeCommand, keybindings, status]);
+
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const base: PaletteAction[] = COMMAND_DEFS.map((def) => ({
+      id: def.id,
+      label: def.title,
+      category: def.category,
+      shortcut: formatComboDisplay(getEffectiveKey(def, keybindings)),
+      enabled: def.when === "always" || Boolean(status),
+      run: () => executeCommand(def.id),
+    }));
+    base.push(
       {
         id: "sidebar-full",
         label: "Sidebar: Full Mode",
-        hint: "Show full sidebar with labels",
+        category: "General",
         run: () => setSidebarMode("full"),
       },
       {
         id: "sidebar-icons",
         label: "Sidebar: Icons Only",
-        hint: "Collapse sidebar to compact icons",
+        category: "General",
         run: () => setSidebarMode("icons"),
       },
       {
         id: "sidebar-hidden",
         label: "Sidebar: Hide",
-        hint: "Hide sidebar completely",
+        category: "General",
         run: () => setSidebarMode("hidden"),
-      },
-      {
-        id: "open-settings",
-        label: "Open Settings",
-        hint: "Preferences, Editor, Security, Sync & Shortcuts",
-        shortcut: "⌘,",
-        run: () => setSettingsOpen(true),
-      },
-      {
-        id: "lock-vault",
-        label: "Lock Vault",
-        hint: "Zeroize session passphrase and keys from memory",
-        shortcut: "⌘L",
-        run: () => void handleLock(),
-      },
-    ];
+      }
+    );
     for (const b of branches) {
       if (!b.active) {
         base.push({
           id: `switch-${b.refIdHex}`,
           label: `Switch Branch → ${b.name}`,
-          hint: "Checkout encrypted branch ref",
+          category: "Version Control",
           run: () => {
             void alphaApi
               .repoCheckout(b.name)
@@ -637,7 +643,7 @@ export function App() {
       }
     }
     return base;
-  }, [branches, cycleSidebarMode, handleError, handleLock, handleRunVerify, pushToast, refreshAll]);
+  }, [branches, executeCommand, handleError, keybindings, refreshAll, status]);
 
   if (!status) {
     return (
@@ -1161,9 +1167,14 @@ export function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        keybindings={keybindings}
         sidebarMode={sidebarMode}
         status={status}
         onChange={setSettings}
+        onChangeKeybindings={(next) => {
+          setKeybindings(next);
+          saveKeybindingOverrides(next);
+        }}
         onChangeSidebarMode={setSidebarMode}
         onOpenIdentity={() => setIdentityModalOpen(true)}
         onOpenBackups={() => setActiveTab("replicas")}

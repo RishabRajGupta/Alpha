@@ -7430,6 +7430,76 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(SessionVault::default()))
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+                let app_menu = Submenu::with_items(
+                    app,
+                    "Alpha",
+                    true,
+                    &[
+                        &PredefinedMenuItem::about(app, Some("About Alpha"), None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &MenuItem::with_id(
+                            app,
+                            "open-settings",
+                            "Settings…",
+                            true,
+                            Some("CmdOrCtrl+,"),
+                        )?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::hide(app, None)?,
+                        &PredefinedMenuItem::hide_others(app, None)?,
+                        &PredefinedMenuItem::show_all(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::quit(app, Some("Quit Alpha"))?,
+                    ],
+                )?;
+                let file_menu = Submenu::with_items(
+                    app,
+                    "File",
+                    true,
+                    &[&MenuItem::with_id(
+                        app,
+                        "close-tab",
+                        "Close Tab",
+                        true,
+                        Some("CmdOrCtrl+W"),
+                    )?],
+                )?;
+                let edit_menu = Submenu::with_items(
+                    app,
+                    "Edit",
+                    true,
+                    &[
+                        &PredefinedMenuItem::undo(app, None)?,
+                        &PredefinedMenuItem::redo(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::cut(app, None)?,
+                        &PredefinedMenuItem::copy(app, None)?,
+                        &PredefinedMenuItem::paste(app, None)?,
+                        &PredefinedMenuItem::select_all(app, None)?,
+                    ],
+                )?;
+                let window_menu = Submenu::with_items(
+                    app,
+                    "Window",
+                    true,
+                    &[
+                        &PredefinedMenuItem::minimize(app, None)?,
+                        &PredefinedMenuItem::fullscreen(app, None)?,
+                    ],
+                )?;
+                let menu =
+                    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &window_menu])?;
+                app.set_menu(menu)?;
+                app.on_menu_event(|app_handle, event| {
+                    let id = event.id().as_ref();
+                    if id == "close-tab" || id == "open-settings" {
+                        let _ = app_handle.emit("alpha://menu-action", id);
+                    }
+                });
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut tick = 0u32;

@@ -1,6 +1,15 @@
 import { autocompletion, completionKeymap } from "@codemirror/autocomplete";
-import { toggleComment } from "@codemirror/commands";
-import { codeFolding, foldGutter, foldKeymap, indentUnit } from "@codemirror/language";
+import {
+  copyLineDown,
+  copyLineUp,
+  deleteLine,
+  indentLess,
+  indentMore,
+  moveLineDown,
+  moveLineUp,
+  toggleComment,
+} from "@codemirror/commands";
+import { codeFolding, foldCode, foldGutter, foldKeymap, indentUnit, unfoldCode } from "@codemirror/language";
 import {
   closeSearchPanel,
   gotoLine,
@@ -8,6 +17,7 @@ import {
   search,
   searchKeymap,
   selectNextOccurrence,
+  selectSelectionMatches,
 } from "@codemirror/search";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -179,6 +189,7 @@ export function WorkspaceView({
     appBundlePath?: string;
   } | null>(null);
   const [lastDeletedTrash, setLastDeletedTrash] = useState<TrashItem | null>(null);
+  const [closedTabs, setClosedTabs] = useState<string[]>([]);
   const [selectedTreePath, setSelectedTreePath] = useState<{ path: string; isDir: boolean } | null>(null);
   const [inlineCreate, setInlineCreate] = useState<{ parentDir: string; isDir: boolean } | null>(null);
   const [explorerMoreOpen, setExplorerMoreOpen] = useState(false);
@@ -532,26 +543,11 @@ export function WorkspaceView({
   }, [draggingLeft]);
 
   useEffect(() => {
-    const onGlobalKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        setQuickOpenOpen((v) => !v);
-        setQuickOpenQuery("");
-        setQuickOpenIdx(0);
-      } else if (
-        (e.metaKey || e.ctrlKey) &&
-        (e.key === "Backspace" || e.key === "Delete") &&
-        editingPath &&
-        !document.querySelector('[role="dialog"]') &&
-        document.activeElement?.tagName !== "TEXTAREA" &&
-        document.activeElement?.tagName !== "INPUT" &&
-        !(document.activeElement as HTMLElement | null)?.closest(".cm-editor")
-      ) {
-        e.preventDefault();
-        setPendingDeletePath(editingPath);
-      } else if (e.key === "Escape") {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
         setContextMenu(null);
         setOpenWithOpen(false);
+        setExplorerMoreOpen(false);
         if (quickOpenOpen) {
           e.preventDefault();
           e.stopPropagation();
@@ -570,13 +566,174 @@ export function WorkspaceView({
       setOpenWithOpen(false);
       setExplorerMoreOpen(false);
     };
-    window.addEventListener("keydown", onGlobalKey);
+    window.addEventListener("keydown", onEscape);
     window.addEventListener("click", onClickClose);
     return () => {
-      window.removeEventListener("keydown", onGlobalKey);
+      window.removeEventListener("keydown", onEscape);
       window.removeEventListener("click", onClickClose);
     };
-  }, [editingPath, quickOpenOpen, renameModal, pendingDeletePath, execWarning]);
+  }, [quickOpenOpen, renameModal, pendingDeletePath, execWarning]);
+
+  // Execute commands dispatched from the unified Command Registry
+  useEffect(() => {
+    const onCommand = (e: Event) => {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      if (!id) return;
+      const view = editorViewRef.current;
+      switch (id) {
+        case "workbench.action.quickOpen":
+          setQuickOpenOpen((v) => !v);
+          setQuickOpenQuery("");
+          setQuickOpenIdx(0);
+          break;
+        case "workbench.view.explorer":
+          setLeftTab("files");
+          break;
+        case "workbench.view.changes":
+          setLeftTab("changes");
+          onRefresh();
+          void refreshWorkingDiff();
+          break;
+        case "workbench.action.findInFiles":
+          setLeftTab("search");
+          break;
+        case "workbench.action.closeActiveTab":
+          if (editingPath) {
+            setClosedTabs((prev) => [editingPath, ...prev.filter((p) => p !== editingPath)].slice(0, 15));
+            closeTab(editingPath);
+          }
+          break;
+        case "workbench.action.closeAllTabs":
+          setClosedTabs((prev) => [...openTabs, ...prev].slice(0, 15));
+          for (const p of openTabs) {
+            const buf = bufferMgrRef.current.getBuffer(p);
+            if (buf && buf.text !== buf.savedText) void flushBackgroundSave(p, buf.text);
+          }
+          setOpenTabs([]);
+          setEditingPath(null);
+          break;
+        case "workbench.action.reopenClosedTab": {
+          const [last, ...rest] = closedTabs;
+          if (last) {
+            setClosedTabs(rest);
+            void openFile(last);
+          }
+          break;
+        }
+        case "workbench.action.nextTab":
+          if (openTabs.length > 1 && editingPath) {
+            const idx = openTabs.indexOf(editingPath);
+            void openFile(openTabs[(idx + 1) % openTabs.length]);
+          }
+          break;
+        case "workbench.action.previousTab":
+          if (openTabs.length > 1 && editingPath) {
+            const idx = openTabs.indexOf(editingPath);
+            void openFile(openTabs[(idx - 1 + openTabs.length) % openTabs.length]);
+          }
+          break;
+        case "explorer.newFile":
+          setLeftTab("files");
+          startInlineCreate(false);
+          break;
+        case "explorer.rename":
+          if (selectedTreePath) {
+            setRenameModal({ path: selectedTreePath.path, value: selectedTreePath.path, mode: "rename" });
+          }
+          break;
+        case "explorer.delete":
+          if (selectedTreePath) setPendingDeletePath(selectedTreePath.path);
+          else if (editingPath) setPendingDeletePath(editingPath);
+          break;
+        case "explorer.copy":
+        case "explorer.cut":
+          if (selectedTreePath) setCopiedPath(selectedTreePath.path);
+          break;
+        case "explorer.paste":
+          if (copiedPath) {
+            const dir = selectedTreePath
+              ? selectedTreePath.isDir
+                ? selectedTreePath.path
+                : selectedTreePath.path.split("/").slice(0, -1).join("/")
+              : "";
+            void handlePasteIntoDir(dir);
+          }
+          break;
+        case "explorer.undo":
+          void handleUndoDelete();
+          break;
+        case "editor.action.save":
+          void saveFile();
+          break;
+        case "editor.action.saveAll":
+          for (const { path, text } of bufferMgrRef.current.dirtyEntries()) {
+            void flushBackgroundSave(path, text);
+          }
+          void saveFile();
+          break;
+        case "editor.action.find":
+        case "editor.action.replace":
+          if (view) openSearchPanel(view);
+          break;
+        case "editor.action.gotoLine":
+          if (view) gotoLine(view);
+          break;
+        case "editor.action.selectNextOccurrence":
+          if (view) selectNextOccurrence(view);
+          break;
+        case "editor.action.selectAllOccurrences":
+          if (view) selectSelectionMatches(view);
+          break;
+        case "editor.action.toggleComment":
+          if (view) toggleComment(view);
+          break;
+        case "editor.action.moveLinesUp":
+          if (view) moveLineUp(view);
+          break;
+        case "editor.action.moveLinesDown":
+          if (view) moveLineDown(view);
+          break;
+        case "editor.action.copyLinesUp":
+          if (view) copyLineUp(view);
+          break;
+        case "editor.action.copyLinesDown":
+          if (view) copyLineDown(view);
+          break;
+        case "editor.action.deleteLine":
+          if (view) deleteLine(view);
+          break;
+        case "editor.action.indent":
+          if (view) indentMore(view);
+          break;
+        case "editor.action.outdent":
+          if (view) indentLess(view);
+          break;
+        case "editor.action.fold":
+          if (view) foldCode(view);
+          break;
+        case "editor.action.unfold":
+          if (view) unfoldCode(view);
+          break;
+        case "editor.action.toggleWordWrap":
+          setWordWrap((w) => !w);
+          break;
+        case "workbench.action.zoomIn":
+          setFontSize((s) => Math.min(22, s + 1));
+          break;
+        case "workbench.action.zoomOut":
+          setFontSize((s) => Math.max(11, s - 1));
+          break;
+        case "workbench.action.zoomReset":
+          setFontSize(13.5);
+          break;
+        case "vcs.commit":
+          openReviewModal();
+          break;
+      }
+    };
+    window.addEventListener("alpha://command", onCommand);
+    return () => window.removeEventListener("alpha://command", onCommand);
+  });
 
   useEffect(() => {
     if (!draggingRow) return;

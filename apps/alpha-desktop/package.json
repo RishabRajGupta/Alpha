@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "node --test src/components/editorBufferManager.test.mjs",
+    "test": "node --test src/components/editorBufferManager.test.mjs src/commands/commandRegistry.test.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },
