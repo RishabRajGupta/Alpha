@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { FileIcon } from "./FileIcon";
 
 export interface PaletteAction {
   id: string;
@@ -7,41 +8,142 @@ export interface PaletteAction {
   hint?: string;
   shortcut?: string;
   enabled?: boolean;
+  fileName?: string;
   run: () => void;
+}
+
+export interface CodeSearchHit {
+  path: string;
+  line: number;
+  text: string;
 }
 
 interface Props {
   open: boolean;
+  initialQuery?: string;
   actions: PaletteAction[];
+  files?: string[];
+  onOpenFile?: (path: string) => void;
+  onSearchCode?: (query: string) => Promise<CodeSearchHit[]>;
   onClose: () => void;
 }
 
-export function CommandPalette({ open, actions, onClose }: Props) {
-  const [query, setQuery] = useState("");
+export function CommandPalette({
+  open,
+  initialQuery = "",
+  actions,
+  files = [],
+  onOpenFile,
+  onSearchCode,
+  onClose,
+}: Props) {
+  const [query, setQuery] = useState(initialQuery);
   const [selected, setSelected] = useState(0);
+  const [codeHits, setCodeHits] = useState<CodeSearchHit[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || !onSearchCode) {
+      setCodeHits([]);
+      return;
+    }
+    const raw = query.trim();
+    const isCodeMode = raw.startsWith("%");
+    const term = isCodeMode ? raw.slice(1).trim() : raw;
+    if (term.length < (isCodeMode ? 2 : 3) || raw.startsWith(">")) {
+      setCodeHits([]);
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      void onSearchCode(term)
+        .then((hits) => {
+          if (!cancelled) setCodeHits(hits.slice(0, 8));
+        })
+        .catch(() => {
+          if (!cancelled) setCodeHits([]);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [open, query, onSearchCode]);
 
   const filtered = useMemo(() => {
     const enabledOnly = actions.filter((a) => a.enabled !== false);
-    const q = query.trim().toLowerCase();
-    if (!q) return enabledOnly;
-    return enabledOnly.filter(
-      (a) =>
-        a.label.toLowerCase().includes(q) ||
-        (a.category ?? "").toLowerCase().includes(q) ||
-        (a.hint ?? "").toLowerCase().includes(q)
-    );
-  }, [actions, query]);
+    const raw = query.trim();
+    const lower = raw.toLowerCase();
+
+    if (lower.startsWith(">")) {
+      const cmdQ = lower.slice(1).trim();
+      if (!cmdQ) return enabledOnly;
+      return enabledOnly.filter(
+        (a) =>
+          a.label.toLowerCase().includes(cmdQ) ||
+          (a.category ?? "").toLowerCase().includes(cmdQ) ||
+          (a.hint ?? "").toLowerCase().includes(cmdQ)
+      );
+    }
+
+    if (lower.startsWith("%")) {
+      return codeHits.map((h, i): PaletteAction => ({
+        id: `code-hit-${h.path}-${h.line}-${i}`,
+        label: `${h.path}:${h.line}`,
+        category: "Code Matches",
+        hint: h.text.trim(),
+        fileName: h.path.split("/").pop() ?? h.path,
+        run: () => onOpenFile?.(h.path),
+      }));
+    }
+
+    const fileMatches: PaletteAction[] =
+      onOpenFile && files.length > 0
+        ? files
+            .filter((f) => !lower || f.toLowerCase().includes(lower))
+            .slice(0, lower ? 10 : 5)
+            .map((f) => ({
+              id: `file-${f}`,
+              label: f,
+              category: "Files",
+              fileName: f.split("/").pop() ?? f,
+              run: () => onOpenFile(f),
+            }))
+        : [];
+
+    const codeActions: PaletteAction[] =
+      onOpenFile && codeHits.length > 0
+        ? codeHits.map((h, i) => ({
+            id: `code-${h.path}-${h.line}-${i}`,
+            label: `${h.path}:${h.line}`,
+            category: "Code Matches",
+            hint: h.text.trim(),
+            fileName: h.path.split("/").pop() ?? h.path,
+            run: () => onOpenFile(h.path),
+          }))
+        : [];
+
+    const cmdMatches = !lower
+      ? enabledOnly
+      : enabledOnly.filter(
+          (a) =>
+            a.label.toLowerCase().includes(lower) ||
+            (a.category ?? "").toLowerCase().includes(lower) ||
+            (a.hint ?? "").toLowerCase().includes(lower)
+        );
+
+    return [...fileMatches, ...codeActions, ...cmdMatches];
+  }, [actions, codeHits, files, onOpenFile, query]);
 
   useEffect(() => {
     if (open) {
-      setQuery("");
+      setQuery(initialQuery);
       setSelected(0);
       if (listRef.current) {
         listRef.current.scrollTop = 0;
       }
     }
-  }, [open]);
+  }, [open, initialQuery]);
 
   useEffect(() => {
     if (!open || !listRef.current) return;
@@ -82,7 +184,7 @@ export function CommandPalette({ open, actions, onClose }: Props) {
           <input
             autoFocus
             className="input"
-            placeholder="Type a command…"
+            placeholder="Search files, code (% text), commands (> cmd), or settings…"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -152,9 +254,15 @@ export function CommandPalette({ open, actions, onClose }: Props) {
                       textAlign: "left",
                     }}
                   >
+                    {action.fileName && <FileIcon name={action.fileName} size={16} />}
                     <span className="truncate" style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)", flex: 1 }}>
                       {action.label}
                     </span>
+                    {action.hint && (
+                      <span className="mono truncate" style={{ fontSize: 11.5, color: "var(--text-muted)", maxWidth: 220 }}>
+                        {action.hint}
+                      </span>
+                    )}
                     {action.shortcut && (
                       <span className="kbd shrink-0" style={{ width: "auto" }}>
                         {action.shortcut}

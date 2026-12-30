@@ -138,7 +138,27 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
   const [pageNum, setPageNum] = useState(1);
   const [numPages, setNumPages] = useState(0);
   const [pdfScale, setPdfScale] = useState(1.25);
+  const [pdfRotation, setPdfRotation] = useState(0);
+  const [twoPageView, setTwoPageView] = useState(false);
+  const [pdfTool, setPdfTool] = useState<"select" | "highlight" | "pen" | "eraser">("select");
+  const [pdfColor, setPdfColor] = useState<string>("#facc15");
+  const [pdfAnnotations, setPdfAnnotations] = useState<
+    Record<
+      number,
+      Array<{
+        id: string;
+        kind: "highlight" | "pen";
+        color: string;
+        points: Array<{ x: number; y: number }>;
+      }>
+    >
+  >({});
+  const [activeStroke, setActiveStroke] = useState<{
+    page: number;
+    points: Array<{ x: number; y: number }>;
+  } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef2 = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -200,25 +220,61 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
   }, [relPath, mode]);
 
   useEffect(() => {
-    if (!pdfDoc || !canvasRef.current) return;
+    try {
+      const raw = localStorage.getItem(`alpha.pdfAnnot.v1:${relPath}`);
+      setPdfAnnotations(raw ? (JSON.parse(raw) as typeof pdfAnnotations) : {});
+    } catch {
+      setPdfAnnotations({});
+    }
+  }, [relPath]);
+
+  const updateAnnotations = (
+    updater: (prev: typeof pdfAnnotations) => typeof pdfAnnotations
+  ) => {
+    setPdfAnnotations((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(`alpha.pdfAnnot.v1:${relPath}`, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!pdfDoc) return;
     let cancelled = false;
-    let renderTask: pdfjsLib.RenderTask | null = null;
-    void pdfDoc.getPage(pageNum).then((page) => {
-      if (cancelled || !canvasRef.current) return;
-      const viewport = page.getViewport({ scale: pdfScale });
-      const canvas = canvasRef.current;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      renderTask = page.render({ canvasContext: ctx, viewport, canvas });
-      return renderTask.promise;
-    }).catch(() => {});
+    const tasks: Array<pdfjsLib.RenderTask> = [];
+
+    const renderInto = (pageNo: number, canvas: HTMLCanvasElement | null) => {
+      if (!canvas || pageNo < 1 || pageNo > pdfDoc.numPages) return;
+      void pdfDoc
+        .getPage(pageNo)
+        .then((page) => {
+          if (cancelled || !canvas) return;
+          const viewport = page.getViewport({ scale: pdfScale, rotation: pdfRotation });
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return;
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const task = page.render({ canvasContext: ctx, viewport, canvas });
+          tasks.push(task);
+          return task.promise;
+        })
+        .catch(() => {});
+    };
+
+    renderInto(pageNum, canvasRef.current);
+    if (twoPageView && pageNum + 1 <= pdfDoc.numPages) {
+      renderInto(pageNum + 1, canvasRef2.current);
+    }
+
     return () => {
       cancelled = true;
-      renderTask?.cancel();
+      for (const t of tasks) t.cancel();
     };
-  }, [pdfDoc, pageNum, pdfScale]);
+  }, [pdfDoc, pageNum, pdfScale, pdfRotation, twoPageView]);
 
   const blobUrl = useMemo(() => {
     if (!data || data.mimeType === "application/pdf" || data.mimeType === "application/octet-stream") {
@@ -316,6 +372,114 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
   if (!data) return null;
 
   if (data.mimeType === "application/pdf") {
+    const step = twoPageView ? 2 : 1;
+    const pagesToShow =
+      twoPageView && pageNum + 1 <= numPages ? [pageNum, pageNum + 1] : [pageNum];
+
+    const renderPdfPage = (pNo: number, ref: React.RefObject<HTMLCanvasElement | null>) => {
+      const strokes = pdfAnnotations[pNo] ?? [];
+      const inProgress = activeStroke && activeStroke.page === pNo ? activeStroke.points : null;
+
+      const toNorm = (e: React.MouseEvent<SVGSVGElement>) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        return {
+          x: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+          y: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height))),
+        };
+      };
+
+      const ptsToPath = (pts: Array<{ x: number; y: number }>) =>
+        pts.map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x * 1000} ${pt.y * 1000}`).join(" ");
+
+      return (
+        <div key={pNo} style={{ position: "relative", display: "inline-block", flexShrink: 0 }}>
+          <canvas
+            ref={ref}
+            style={{
+              display: "block",
+              borderRadius: 6,
+              boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+            }}
+          />
+          <svg
+            viewBox="0 0 1000 1000"
+            preserveAspectRatio="none"
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              cursor:
+                pdfTool === "select"
+                  ? "default"
+                  : pdfTool === "eraser"
+                    ? "pointer"
+                    : "crosshair",
+              pointerEvents: pdfTool === "select" ? "none" : "auto",
+            }}
+            onMouseDown={(e) => {
+              if (pdfTool === "highlight" || pdfTool === "pen") {
+                setActiveStroke({ page: pNo, points: [toNorm(e)] });
+              }
+            }}
+            onMouseMove={(e) => {
+              if (!activeStroke || activeStroke.page !== pNo) return;
+              const pt = toNorm(e);
+              setActiveStroke((prev) =>
+                prev && prev.page === pNo ? { ...prev, points: [...prev.points, pt] } : prev
+              );
+            }}
+            onMouseUp={() => {
+              if (!activeStroke || activeStroke.page !== pNo) return;
+              const kind = pdfTool === "highlight" ? "highlight" : "pen";
+              const pts = activeStroke.points;
+              setActiveStroke(null);
+              if (pts.length < 2) return;
+              updateAnnotations((prev) => ({
+                ...prev,
+                [pNo]: [
+                  ...(prev[pNo] ?? []),
+                  { id: `${Date.now()}-${Math.random()}`, kind, color: pdfColor, points: pts },
+                ],
+              }));
+            }}
+          >
+            {strokes.map((st) => (
+              <path
+                key={st.id}
+                d={ptsToPath(st.points)}
+                fill="none"
+                stroke={st.color}
+                strokeOpacity={st.kind === "highlight" ? 0.35 : 0.9}
+                strokeWidth={st.kind === "highlight" ? 26 : 4}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ pointerEvents: pdfTool === "eraser" ? "stroke" : "none" }}
+                onClick={() => {
+                  if (pdfTool !== "eraser") return;
+                  updateAnnotations((prev) => ({
+                    ...prev,
+                    [pNo]: (prev[pNo] ?? []).filter((x) => x.id !== st.id),
+                  }));
+                }}
+              />
+            ))}
+            {inProgress && inProgress.length > 1 && (
+              <path
+                d={ptsToPath(inProgress)}
+                fill="none"
+                stroke={pdfColor}
+                strokeOpacity={pdfTool === "highlight" ? 0.35 : 0.9}
+                strokeWidth={pdfTool === "highlight" ? 26 : 4}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+          </svg>
+        </div>
+      );
+    };
+
     return (
       <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <div
@@ -323,34 +487,128 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            padding: "6px 14px",
+            flexWrap: "wrap",
+            padding: "8px 14px",
             borderBottom: "1px solid var(--border-hairline)",
             background: "var(--bg-elevated)",
-            gap: 8,
+            gap: 10,
           }}
         >
+          {/* Page Controls */}
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={pageNum <= 1}
-              onClick={() => setPageNum((p) => Math.max(1, p - 1))}
+              onClick={() => setPageNum((p) => Math.max(1, p - step))}
             >
               Prev
             </button>
-            <span className="mono" style={{ fontSize: 12 }}>
-              Page {pageNum} / {numPages || 1}
+            <input
+              type="number"
+              min={1}
+              max={numPages || 1}
+              value={pageNum}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 1 && v <= (numPages || 1)) {
+                  setPageNum(v);
+                }
+              }}
+              className="input mono"
+              style={{ width: 54, height: 30, textAlign: "center", padding: "0 4px" }}
+            />
+            <span className="mono" style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+              / {numPages || 1}
             </span>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={pageNum >= numPages}
-              onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
+              onClick={() => setPageNum((p) => Math.min(numPages, p + step))}
             >
               Next
             </button>
           </div>
+
+          {/* Annotation Tools */}
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {(["select", "highlight", "pen", "eraser"] as const).map((tool) => (
+              <button
+                key={tool}
+                type="button"
+                className={`btn btn-sm ${pdfTool === tool ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => setPdfTool(tool)}
+              >
+                {tool === "select"
+                  ? "View"
+                  : tool === "highlight"
+                    ? "Highlight"
+                    : tool === "pen"
+                      ? "Write"
+                      : "Eraser"}
+              </button>
+            ))}
+            {["#facc15", "#4ade80", "#f472b6", "#60a5fa"].map((c) => (
+              <button
+                key={c}
+                type="button"
+                aria-label={`Annotation color ${c}`}
+                onClick={() => setPdfColor(c)}
+                style={{
+                  width: 18,
+                  height: 18,
+                  borderRadius: "50%",
+                  background: c,
+                  border: pdfColor === c ? "2px solid #ffffff" : "1px solid rgba(255,255,255,0.25)",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              />
+            ))}
+            {(pdfAnnotations[pageNum]?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  updateAnnotations((prev) => {
+                    const next = { ...prev };
+                    delete next[pageNum];
+                    return next;
+                  })
+                }
+              >
+                Clear Page
+              </button>
+            )}
+          </div>
+
+          {/* Layout, Rotate & Zoom */}
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${twoPageView ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => setTwoPageView((v) => !v)}
+              title="Toggle 1-page or 2-page spread"
+            >
+              {twoPageView ? "2 Pages" : "1 Page"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setPdfRotation((r) => (r + 270) % 360)}
+              title="Rotate Left 90°"
+            >
+              ↺
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setPdfRotation((r) => (r + 90) % 360)}
+              title="Rotate Right 90°"
+            >
+              ↻
+            </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -358,7 +616,14 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
             >
               −
             </button>
-            <span className="mono" style={{ fontSize: 12 }}>{Math.round(pdfScale * 100)}%</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm mono"
+              onClick={() => setPdfScale(1.0)}
+              title="Reset zoom to 100%"
+            >
+              {Math.round(pdfScale * 100)}%
+            </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -368,8 +633,18 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
             </button>
           </div>
         </div>
-        <div style={{ flex: 1, overflow: "auto", padding: 20, display: "flex", justifyContent: "center", alignItems: "flex-start" }}>
-          <canvas ref={canvasRef} style={{ borderRadius: 6, boxShadow: "0 12px 32px rgba(0,0,0,0.45)" }} />
+        <div
+          style={{
+            flex: 1,
+            overflow: "auto",
+            padding: 20,
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "flex-start",
+            gap: 18,
+          }}
+        >
+          {pagesToShow.map((pNo, idx) => renderPdfPage(pNo, idx === 0 ? canvasRef : canvasRef2))}
         </div>
       </div>
     );

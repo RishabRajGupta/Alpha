@@ -8,6 +8,7 @@ interface Props {
   sidebarMode?: SidebarMode;
   onCycleSidebar?: () => void;
   onAddReplica: () => void;
+  onOpenSearch: () => void;
 }
 
 export function TopBar({
@@ -17,6 +18,7 @@ export function TopBar({
   sidebarMode,
   onCycleSidebar,
   onAddReplica,
+  onOpenSearch,
 }: Props) {
   const isHealthy = status.durability.state === "Healthy";
   const isActive =
@@ -49,14 +51,14 @@ export function TopBar({
 
   return (
     <header className="top-bar" data-tauri-drag-region>
-      <div className="breadcrumb truncate" style={{ minWidth: 0, flex: 1 }}>
+      <div className="breadcrumb truncate" style={{ minWidth: 0, flex: "0 1 auto" }}>
         {onCycleSidebar && (
           <button
             type="button"
             className="btn btn-secondary btn-sm shrink-0"
             title={`Toggle Sidebar (⌘B) — current: ${sidebarMode ?? "full"}`}
             onClick={onCycleSidebar}
-            style={{ padding: "3px 7px", marginRight: 4 }}
+            style={{ padding: "0 10px", marginRight: 4 }}
           >
             ☰
           </button>
@@ -69,6 +71,39 @@ export function TopBar({
           {status.activeBranch}
         </span>
       </div>
+
+      {/* Global Search Bar */}
+      <button
+        type="button"
+        onClick={onOpenSearch}
+        title="Search files, code, commands, and settings (⌘P or ⌘K)"
+        style={{
+          flex: 1,
+          maxWidth: 420,
+          minWidth: 160,
+          height: 30,
+          margin: "0 12px",
+          padding: "0 12px",
+          borderRadius: "var(--radius-md)",
+          border: "1px solid var(--border-hairline)",
+          background: "rgba(255, 255, 255, 0.04)",
+          color: "var(--text-secondary)",
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          cursor: "pointer",
+          fontSize: 12.5,
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" style={{ flexShrink: 0 }}>
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="m10.4 10.4 3.4 3.4" />
+        </svg>
+        <span className="truncate" style={{ flex: 1, textAlign: "left" }}>
+          Search files, code, commands, settings…
+        </span>
+        <span className="kbd" style={{ minWidth: "auto", fontSize: 11 }}>⌘P</span>
+      </button>
 
       <div className="top-actions shrink-0">
         <div

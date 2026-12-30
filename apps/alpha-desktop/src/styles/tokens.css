@@ -875,24 +875,25 @@ input[type="range"]::-webkit-slider-thumb:hover {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  height: 34px;
+  padding: 0 14px;
   border-radius: var(--radius-md);
   font-weight: 500;
+  font-size: 13px;
   font-size: 13px;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .btn-sm {
-  height: 26px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 12px;
   font-size: 12.5px;
 }
 
 .btn-lg {
-  height: 34px;
-  padding: 0 16px;
+  height: 38px;
+  padding: 0 18px;
 }
 
 .btn-primary {

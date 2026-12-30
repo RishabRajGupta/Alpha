@@ -599,6 +599,16 @@ export function WorkspaceView({
     };
   }, [quickOpenOpen, renameModal, pendingDeletePath, execWarning]);
 
+  // Open file requested from Global Search / Command Palette
+  useEffect(() => {
+    const onOpenFileEvent = (e: Event) => {
+      const path = (e as CustomEvent<{ path: string }>).detail?.path;
+      if (path) void openFile(path);
+    };
+    window.addEventListener("alpha://open-file", onOpenFileEvent);
+    return () => window.removeEventListener("alpha://open-file", onOpenFileEvent);
+  });
+
   // Execute commands dispatched from the unified Command Registry
   useEffect(() => {
     const onCommand = (e: Event) => {
@@ -1791,14 +1801,14 @@ export function WorkspaceView({
             <div
               className="pane-header"
               style={{
-                padding: "0 10px 0 0",
-                height: 36,
-                minHeight: 36,
+                padding: "0 10px 0 4px",
+                height: 38,
+                minHeight: 38,
                 background: "var(--bg-chrome-solid)",
                 gap: 8,
               }}
             >
-              <div style={{ display: "flex", alignItems: "stretch", minWidth: 0, overflowX: "auto", flex: 1, height: "100%" }}>
+              <div style={{ display: "flex", alignItems: "flex-end", minWidth: 0, overflowX: "auto", flex: 1, height: "100%", gap: 3 }}>
                 {openTabs.map((tabPath) => {
                   const active = tabPath === editingPath;
                   const buf = bufferMgrRef.current.getBuffer(tabPath);
@@ -1813,21 +1823,25 @@ export function WorkspaceView({
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: 6,
-                        padding: "0 10px",
-                        borderRadius: 0,
+                        gap: 7,
+                        height: 33,
+                        padding: "0 12px",
+                        borderTopLeftRadius: 8,
+                        borderTopRightRadius: 8,
+                        borderBottomLeftRadius: 0,
+                        borderBottomRightRadius: 0,
                         fontSize: 13,
                         fontFamily: "var(--font-sans)",
                         cursor: "pointer",
-                        background: active ? "var(--bg-canvas)" : "var(--bg-chrome-solid)",
-                        borderRight: "1px solid var(--border-hairline)",
-                        borderTop: active ? "2px solid var(--accent)" : "2px solid transparent",
-                        color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                        background: active ? "var(--bg-canvas)" : "rgba(255, 255, 255, 0.03)",
+                        border: active ? "1px solid var(--border-hairline)" : "1px solid transparent",
+                        borderBottom: "none",
+                        color: active ? "#ffffff" : "var(--text-secondary)",
                         flexShrink: 0,
                       }}
                       onClick={() => void openFile(tabPath)}
                     >
-                      <FileIcon name={base} size={14} />
+                      <FileIcon name={base} size={16} />
                       {isTabDirty && (
                         <span
                           style={{

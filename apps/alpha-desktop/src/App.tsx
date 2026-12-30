@@ -152,6 +152,7 @@ export function App() {
 
   const [busy, setBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteFiles, setPaletteFiles] = useState<string[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settings, setSettings] = useState<AlphaSettings>(() => loadSettings());
@@ -617,6 +618,24 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [executeCommand, keybindings, status]);
 
+  useEffect(() => {
+    if (!paletteOpen || !status) return;
+    void alphaApi
+      .repoListTree()
+      .then((nodes) => {
+        const flat: string[] = [];
+        const walk = (arr: typeof nodes) => {
+          for (const n of arr) {
+            if (n.isDir) walk(n.children);
+            else flat.push(n.path);
+          }
+        };
+        walk(nodes);
+        setPaletteFiles(flat);
+      })
+      .catch(() => {});
+  }, [paletteOpen, status]);
+
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const base: PaletteAction[] = COMMAND_DEFS.map((def) => ({
       id: def.id,
@@ -755,6 +774,7 @@ export function App() {
           sidebarMode={sidebarMode}
           onCycleSidebar={cycleSidebarMode}
           onAddReplica={() => setActiveTab("replicas")}
+          onOpenSearch={() => setPaletteOpen(true)}
         />
 
         <main
@@ -1172,7 +1192,22 @@ export function App() {
         </main>
       </div>
 
-      <CommandPalette open={paletteOpen} actions={paletteActions} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        actions={paletteActions}
+        files={paletteFiles}
+        onOpenFile={(path) => {
+          setActiveTab("workspace");
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("alpha://open-file", { detail: { path } }));
+          }, 0);
+        }}
+        onSearchCode={async (q) => {
+          const hits = await alphaApi.repoSearchFiles(q, false);
+          return hits.map((h) => ({ path: h.path, line: h.line, text: h.preview }));
+        }}
+        onClose={() => setPaletteOpen(false)}
+      />
       <SettingsPage
         open={settingsOpen}
         initialSection={settingsSection}
