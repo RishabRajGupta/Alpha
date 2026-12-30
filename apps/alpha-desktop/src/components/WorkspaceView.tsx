@@ -32,6 +32,7 @@ import {
 import { EditorBufferManager } from "./editorBufferManager";
 import { VisualMapView } from "./ExplorerView";
 import { FileViewer } from "./FileViewer";
+import type { AlphaSettings } from "../settings/useSettings";
 
 function isBinaryViewerPath(relPath: string): boolean {
   const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
@@ -79,6 +80,7 @@ interface Props {
   status: RepoStatus;
   snapshots: SnapshotItem[];
   busy: boolean;
+  settings?: AlphaSettings;
   onCommitSnapshot: (message: string) => Promise<void>;
   onRefresh: () => void;
   onRefreshStatus?: () => void;
@@ -134,6 +136,7 @@ export function WorkspaceView({
   status,
   snapshots,
   busy,
+  settings,
   onCommitSnapshot,
   onRefresh,
   onRefreshStatus,
@@ -355,17 +358,19 @@ export function WorkspaceView({
     };
   }, []);
 
-  // Non-blocking debounced background autosave (1.5s after typing stops)
+  // Non-blocking debounced background autosave
   useEffect(() => {
+    if (settings && !settings.autoSave) return;
     if (!editingPath || !editorDirty || editorLoading) return;
     const targetPath = editingPath;
     const targetContent = editorText;
     bufferMgrRef.current.setEdit(targetPath, targetContent, editorSavedText);
+    const delay = settings?.autoSaveDelayMs ?? 1500;
     const timer = window.setTimeout(() => {
       void flushBackgroundSave(targetPath, targetContent);
-    }, 1500);
+    }, delay);
     return () => window.clearTimeout(timer);
-  }, [editingPath, editorText, editorSavedText, editorDirty, editorLoading, flushBackgroundSave]);
+  }, [editingPath, editorText, editorSavedText, editorDirty, editorLoading, flushBackgroundSave, settings]);
 
   const openFile = async (relPath: string) => {
     if (editingPath && editingPath !== relPath) {
@@ -451,8 +456,16 @@ export function WorkspaceView({
 
   const saveFile = async () => {
     const path = editingPathRef.current;
-    const text = editorTextRef.current;
+    let text = editorTextRef.current;
     if (!path || editorSaving || text === editorSavedTextRef.current) return;
+    if (settings?.trimTrailingSpaces) {
+      text = text
+        .split(/\r?\n/)
+        .map((line) => line.replace(/[ \t]+$/g, ""))
+        .join(settings.lineEndings === "crlf" ? "\r\n" : "\n");
+    } else if (settings?.lineEndings === "crlf") {
+      text = text.replace(/\r?\n/g, "\r\n");
+    }
     setEditorSaving(true);
     setEditorError(null);
     try {

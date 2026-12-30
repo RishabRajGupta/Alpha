@@ -1,0 +1,116 @@
+export interface AlphaSettings {
+  // General
+  openLastProject: boolean;
+  restoreTabs: boolean;
+  confirmBeforeDelete: boolean;
+  // Appearance
+  accent: "indigo" | "blue" | "emerald" | "violet";
+  uiTextSize: number;
+  density: "comfortable" | "compact";
+  reduceMotion: boolean;
+  // Editor
+  editorFontFamily: "sf-mono" | "menlo" | "jetbrains";
+  editorFontSize: number;
+  tabWidth: 2 | 4;
+  indentWithSpaces: boolean;
+  wordWrap: boolean;
+  lineNumbers: boolean;
+  autoSave: boolean;
+  autoSaveDelayMs: number;
+  trimTrailingSpaces: boolean;
+  lineEndings: "lf" | "crlf";
+  // Files
+  showHiddenFiles: boolean;
+  trashRetentionDays: 7 | 30 | 90;
+  // Version control
+  defaultBranch: string;
+  commitReview: boolean;
+  diffStyle: "unified" | "split";
+  // Security
+  autoLockMinutes: 0 | 5 | 15 | 30;
+  lockOnWindowHide: boolean;
+  useTouchId: boolean;
+  clipboardClearSeconds: 15 | 30 | 60;
+  // Sync & Backups
+  autoSync: boolean;
+  autoSyncIntervalSecs: 15 | 30 | 60;
+  pauseOnOffline: boolean;
+  // Notifications
+  notifyCommits: boolean;
+  notifyApprovals: boolean;
+  notifySyncErrors: boolean;
+}
+
+export const DEFAULT_SETTINGS: AlphaSettings = {
+  openLastProject: true,
+  restoreTabs: true,
+  confirmBeforeDelete: true,
+  accent: "indigo",
+  uiTextSize: 13.5,
+  density: "comfortable",
+  reduceMotion: false,
+  editorFontFamily: "sf-mono",
+  editorFontSize: 13.5,
+  tabWidth: 2,
+  indentWithSpaces: true,
+  wordWrap: false,
+  lineNumbers: true,
+  autoSave: true,
+  autoSaveDelayMs: 1500,
+  trimTrailingSpaces: false,
+  lineEndings: "lf",
+  showHiddenFiles: true,
+  trashRetentionDays: 30,
+  defaultBranch: "main",
+  commitReview: true,
+  diffStyle: "unified",
+  autoLockMinutes: 0,
+  lockOnWindowHide: false,
+  useTouchId: true,
+  clipboardClearSeconds: 30,
+  autoSync: true,
+  autoSyncIntervalSecs: 30,
+  pauseOnOffline: true,
+  notifyCommits: true,
+  notifyApprovals: true,
+  notifySyncErrors: true,
+};
+
+const SETTINGS_KEY = "alpha.settings.v1";
+
+export function loadSettings(): AlphaSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AlphaSettings>;
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export function saveSettings(s: AlphaSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const ACCENT_MAP: Record<AlphaSettings["accent"], { accent: string; hover: string; bg: string }> = {
+  indigo: { accent: "#6366f1", hover: "#4f46e5", bg: "rgba(99, 102, 241, 0.14)" },
+  blue: { accent: "#3b82f6", hover: "#2563eb", bg: "rgba(59, 130, 246, 0.14)" },
+  emerald: { accent: "#10b981", hover: "#059669", bg: "rgba(16, 185, 129, 0.14)" },
+  violet: { accent: "#8b5cf6", hover: "#7c3aed", bg: "rgba(139, 92, 246, 0.14)" },
+};
+
+export function applySettingsToDocument(s: AlphaSettings): void {
+  const root = document.documentElement;
+  const palette = ACCENT_MAP[s.accent] ?? ACCENT_MAP.indigo;
+  root.style.setProperty("--accent", palette.accent);
+  root.style.setProperty("--accent-hover", palette.hover);
+  root.style.setProperty("--accent-bg", palette.bg);
+  root.style.fontSize = `${s.uiTextSize}px`;
+  root.classList.toggle("density-compact", s.density === "compact");
+  root.classList.toggle("reduce-motion-force", s.reduceMotion);
+}

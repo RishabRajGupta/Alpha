@@ -1707,3 +1707,20 @@ html.is-resizing * {
     scroll-behavior: auto !important;
   }
 }
+
+html.reduce-motion-force *,
+html.reduce-motion-force *::before,
+html.reduce-motion-force *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+html.density-compact .list-row {
+  padding: 6px 10px;
+}
+
+html.density-compact .card {
+  padding: 14px;
+  gap: 10px;
+}

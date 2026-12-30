@@ -8,10 +8,17 @@ import { IdentityModal } from "./components/IdentityModal";
 import { InboxGrantsView } from "./components/InboxGrantsView";
 import { LeftRail, type SidebarMode } from "./components/LeftRail";
 import { ReplicasSyncView } from "./components/ReplicasSyncView";
+import { SettingsModal } from "./components/SettingsModal";
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
 import { UnlockScreen } from "./components/UnlockScreen";
 import { WorkspaceView } from "./components/WorkspaceView";
+import {
+  applySettingsToDocument,
+  loadSettings,
+  saveSettings,
+  type AlphaSettings,
+} from "./settings/useSettings";
 import type {
   AuditReport,
   BranchItem,
@@ -138,6 +145,8 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<AlphaSettings>(() => loadSettings());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [commitCelebration, setCommitCelebration] = useState<{
     shortId: string;
@@ -377,6 +386,40 @@ export function App() {
     }
   }, [pushToast]);
 
+  useEffect(() => {
+    applySettingsToDocument(settings);
+    saveSettings(settings);
+  }, [settings]);
+
+  // Idle auto-lock and window-blur/sleep lock
+  useEffect(() => {
+    if (!status) return;
+    const mins = settings.autoLockMinutes;
+    let idleTimer: number | undefined;
+    const resetTimer = () => {
+      if (idleTimer) window.clearTimeout(idleTimer);
+      if (mins > 0) {
+        idleTimer = window.setTimeout(() => {
+          void handleLock();
+        }, mins * 60_000);
+      }
+    };
+    resetTimer();
+    const events = ["mousedown", "keydown", "mousemove"] as const;
+    for (const ev of events) window.addEventListener(ev, resetTimer, { passive: true });
+    const onVis = () => {
+      if (settings.lockOnWindowHide && document.hidden) {
+        void handleLock();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      if (idleTimer) window.clearTimeout(idleTimer);
+      for (const ev of events) window.removeEventListener(ev, resetTimer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [status, settings.autoLockMinutes, settings.lockOnWindowHide, handleLock]);
+
   const handleRunVerify = useCallback(async () => {
     setVerifying(true);
     try {
@@ -396,6 +439,11 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
+        return;
+      }
       if (!status) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -557,6 +605,13 @@ export function App() {
         label: "Sidebar: Hide",
         hint: "Hide sidebar completely",
         run: () => setSidebarMode("hidden"),
+      },
+      {
+        id: "open-settings",
+        label: "Open Settings",
+        hint: "Preferences, Editor, Security, Sync & Shortcuts",
+        shortcut: "⌘,",
+        run: () => setSettingsOpen(true),
       },
       {
         id: "lock-vault",
@@ -760,6 +815,7 @@ export function App() {
                 status={status}
                 snapshots={snapshots}
                 busy={busy}
+                settings={settings}
                 onRefresh={() => void refreshAll().catch((e) => handleError("Refresh failed", e))}
                 onRefreshStatus={refreshStatus}
                 onCopy={copyText}
@@ -1095,6 +1151,19 @@ export function App() {
       </div>
 
       <CommandPalette open={paletteOpen} actions={paletteActions} onClose={() => setPaletteOpen(false)} />
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        sidebarMode={sidebarMode}
+        status={status}
+        onChange={setSettings}
+        onChangeSidebarMode={setSidebarMode}
+        onOpenIdentity={() => setIdentityModalOpen(true)}
+        onOpenBackups={() => setActiveTab("replicas")}
+        onVerify={() => void handleRunVerify()}
+        onCopy={copyText}
+        onClose={() => setSettingsOpen(false)}
+      />
       <ToastStack
         toasts={toasts}
         onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
