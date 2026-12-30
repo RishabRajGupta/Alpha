@@ -111,8 +111,21 @@ export function CommandPalette({
       );
     }
 
+    const isLockfile = (p: string) =>
+      p.endsWith(".lock") ||
+      p.endsWith("Cargo.lock") ||
+      p.endsWith("package-lock.json") ||
+      p.endsWith("yarn.lock") ||
+      p.endsWith("pnpm-lock.yaml");
+
+    const sortedCodeHits = [...codeHits].sort((a, b) => {
+      const aLock = isLockfile(a.path) ? 1 : 0;
+      const bLock = isLockfile(b.path) ? 1 : 0;
+      return aLock - bLock;
+    });
+
     if (lower.startsWith("%")) {
-      return codeHits.map((h, i): PaletteAction => ({
+      return sortedCodeHits.map((h, i): PaletteAction => ({
         id: `code-hit-${h.path}-${h.line}-${i}`,
         label: `${h.path}:${h.line}`,
         category: "Code Matches",
@@ -145,8 +158,8 @@ export function CommandPalette({
           : [];
 
     const codeActions: PaletteAction[] =
-      onOpenFile && codeHits.length > 0
-        ? codeHits.slice(0, 12).map((h, i) => ({
+      onOpenFile && sortedCodeHits.length > 0
+        ? sortedCodeHits.slice(0, 12).map((h, i) => ({
             id: `code-${h.path}-${h.line}-${i}`,
             label: `${h.path}:${h.line}`,
             category: "Code Matches",
@@ -231,7 +244,7 @@ export function CommandPalette({
           style={{
             maxHeight: "min(420px, 65vh)",
             overflowY: "auto",
-            padding: "6px 6px 10px",
+            padding: "6px 6px 14px",
             display: "flex",
             flexDirection: "column",
             gap: 2,

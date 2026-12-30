@@ -312,18 +312,16 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
       const pos = positions.get(node.id);
       if (!pos) continue;
       const isActive = node.id === selectedId || node.id === hoveredId;
-      const isNeighbor =
-        activeId !== null && (directImports.has(node.id) || directDependents.has(node.id));
-      const w = (node.name.length * 6.5 + 14) * invZoom;
-      const h = 16 * invZoom;
+      const w = (node.name.length * 7.2 + 22) * invZoom;
+      const h = 20 * invZoom;
       const r = isActive ? 8 : Math.min(8, 4.5 + node.dependentsCount * 0.6);
       const cx = pos.x;
-      const cy = pos.y + r + 14 * invZoom;
+      const cy = pos.y + r + 15 * invZoom;
       const box = { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
       const collides = boxes.some(
         (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
       );
-      if (isActive || !collides || (isNeighbor && zoom >= 1.15)) {
+      if (isActive || !collides) {
         visible.add(node.id);
         boxes.push(box);
       }
@@ -653,11 +651,12 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
               style={{
                 position: "absolute",
                 left: 14,
+                right: 156,
                 bottom: 14,
                 display: "flex",
                 flexWrap: "wrap",
                 alignItems: "center",
-                gap: 12,
+                gap: "6px 12px",
                 padding: "8px 12px",
                 borderRadius: "var(--radius-md)",
                 background: "rgba(18, 19, 24, 0.92)",

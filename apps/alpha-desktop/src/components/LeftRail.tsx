@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlphaVersionLoopIcon } from "./AlphaLogo";
+import { AlphaLogo } from "./AlphaLogo";
 import type { BranchItem, RepoStatus, TabId } from "../types/alpha";
 
 export type SidebarMode = "full" | "icons" | "hidden";
@@ -10,6 +10,7 @@ interface Props {
   activeTab: TabId;
   mode: SidebarMode;
   width: number;
+  logoVariant?: "dark" | "light";
   onChangeMode: (mode: SidebarMode) => void;
   onResizeWidth: (width: number) => void;
   onSelectTab: (tab: TabId) => void;
@@ -86,6 +87,7 @@ export function LeftRail({
   activeTab,
   mode,
   width,
+  logoVariant = "dark",
   onChangeMode,
   onResizeWidth,
   onSelectTab,
@@ -218,17 +220,31 @@ export function LeftRail({
       className="left-rail"
       style={{ width, minWidth: width, position: "relative" }}
     >
-      <div className="vault-card">
-        <div className="vault-card-head" style={{ alignItems: "center" }}>
+      <div className="vault-card" style={{ padding: "8px 10px" }}>
+        <div className="vault-card-head" style={{ alignItems: "center", gap: 8 }}>
           <div
             className="vault-title truncate"
             title={status.repoPath}
-            style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+            style={{ display: "inline-flex", alignItems: "center", gap: 9, fontSize: 15.5, fontWeight: 600, letterSpacing: "-0.02em" }}
           >
-            <AlphaVersionLoopIcon size={20} />
+            <AlphaLogo size={28} variant={logoVariant} />
             <span>Alpha</span>
           </div>
-          <button type="button" className="lock-btn shrink-0" onClick={onLock} title="Lock Vault (⌘L)" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            className="btn-ghost shrink-0"
+            onClick={onLock}
+            title="Lock Vault (⌘L)"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              padding: "4px 8px",
+              borderRadius: "var(--radius-sm)",
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
             <span>Lock</span>
             <span className="kbd" style={{ minWidth: "auto" }}>⌘L</span>
           </button>

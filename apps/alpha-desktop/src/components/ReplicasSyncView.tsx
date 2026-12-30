@@ -69,7 +69,7 @@ export function ReplicasSyncView({
         <div className="card-header">
           <div className="truncate">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 className="card-title">1. Backup Health &amp; Sync</h2>
+              <h2 className="card-title">Backup Health &amp; Sync</h2>
               <span
                 className={`pill ${isHealthy ? "pill-emerald" : isRed ? "pill-rose" : "pill-amber"}`}
                 style={{ fontSize: 11 }}
@@ -141,17 +141,31 @@ export function ReplicasSyncView({
         <div
           role="alert"
           style={{
-            padding: "10px 14px",
-            borderRadius: "var(--radius-md)",
-            border: `1px solid ${isRed ? "var(--rose-border)" : "var(--amber-border)"}`,
-            background: isRed ? "var(--rose-bg)" : "var(--amber-bg)",
-            color: barColor,
+            padding: "8px 12px",
+            borderRadius: "var(--radius-sm)",
+            border: `1px solid ${isRed ? "var(--rose-border)" : "var(--border-hairline)"}`,
+            background: isRed ? "var(--rose-bg)" : "var(--bg-elevated)",
+            color: isRed ? "var(--rose-text)" : "var(--text-secondary)",
             fontSize: 12.5,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
           }}
         >
-          {isRed
-            ? "Under-replicated: Main branch updates are paused below minimum redundancy. Add a backup server below."
-            : "Local only: Your encrypted snapshots live only on this Mac. Add a backup server below for redundancy."}
+          <span
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              background: barColor,
+              flexShrink: 0,
+            }}
+          />
+          <span>
+            {isRed
+              ? "Under-replicated: Main branch updates are paused below minimum redundancy. Add a backup server below."
+              : "Local only: Encrypted snapshots live only on this Mac. Add a backup server below for redundancy."}
+          </span>
         </div>
       )}
 
@@ -159,7 +173,7 @@ export function ReplicasSyncView({
         <section className="card">
           <div className="card-header">
             <div className="truncate">
-              <h2 className="card-title">2. Backup Servers</h2>
+              <h2 className="card-title">Backup Servers</h2>
               <p className="card-subtitle truncate">
                 Servers store encrypted chunks only — never plaintext code
               </p>

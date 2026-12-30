@@ -392,17 +392,27 @@ export function SettingsPage({
             overflowY: "auto",
           }}
         >
-          {filteredSections.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className={`nav-item ${section === s.id ? "active" : ""}`}
-              style={{ padding: "8px 12px", fontSize: 13 }}
-              onClick={() => setSection(s.id)}
-            >
-              {s.label}
-            </button>
-          ))}
+          {filteredSections.map((s) => {
+            const isActive = section === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                aria-current={isActive ? "page" : undefined}
+                className={`nav-item ${isActive ? "active" : ""}`}
+                style={{
+                  padding: "8px 12px",
+                  fontSize: 13,
+                  outline: "none",
+                  background: isActive ? "var(--accent-bg)" : "transparent",
+                  color: isActive ? "var(--text-primary)" : "var(--text-secondary)",
+                }}
+                onClick={() => setSection(s.id)}
+              >
+                {s.label}
+              </button>
+            );
+          })}
           {filteredSections.length === 0 && (
             <span style={{ fontSize: 12, color: "var(--text-muted)", padding: "8px 12px" }}>
               No matching sections
@@ -548,16 +558,21 @@ export function SettingsPage({
                     <option value="violet">Violet</option>
                   </select>
                 </div>
-                <div className="list-row">
-                  <span>Interface text size ({settings.uiTextSize}px)</span>
-                  <input
-                    type="range"
-                    min={13}
-                    max={16}
-                    step={0.5}
-                    value={settings.uiTextSize}
-                    onChange={(e) => set("uiTextSize", Number(e.target.value))}
-                  />
+                <div className="list-row" style={{ gap: 14 }}>
+                  <span style={{ whiteSpace: "nowrap" }}>Interface text size</span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                    <input
+                      type="range"
+                      min={13}
+                      max={16}
+                      step={0.5}
+                      value={settings.uiTextSize}
+                      onChange={(e) => set("uiTextSize", Number(e.target.value))}
+                    />
+                    <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 34, textAlign: "right" }}>
+                      {settings.uiTextSize}px
+                    </span>
+                  </div>
                 </div>
                 <div className="list-row">
                   <span>Interface font weight</span>

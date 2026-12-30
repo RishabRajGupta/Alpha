@@ -2,9 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import type { AuditReport, BranchItem, CrItem, PolicyInfo } from "../types/alpha";
 
 interface Props {
-  repoName: string;
-  activeBranch: string;
-  syncLabel: string;
   crs: CrItem[];
   branches: BranchItem[];
   audit: AuditReport | null;
@@ -40,9 +37,6 @@ function roleBadgeClass(role: string): string {
 }
 
 export function GovernanceAuditView({
-  repoName,
-  activeBranch,
-  syncLabel,
   crs,
   branches,
   audit,
@@ -131,17 +125,10 @@ export function GovernanceAuditView({
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
           <h1 className="card-title" style={{ margin: 0, fontSize: 16 }}>
-            {repoName}
+            Team &amp; Permissions
           </h1>
-          <span style={{ color: "var(--text-muted)" }}>/</span>
-          <span className="mono" style={{ fontSize: 13, color: "var(--text-secondary)" }}>
-            {activeBranch}
-          </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-            {syncLabel}
-          </span>
           <button
             type="button"
             className="btn btn-primary"
@@ -214,9 +201,11 @@ export function GovernanceAuditView({
                           <span className="truncate" style={{ fontWeight: 600, fontSize: 13 }}>
                             {m.displayName || "Collaborator"}
                           </span>
-                          <span className={`pill ${roleBadgeClass(m.role)}`} style={{ fontSize: 11 }}>
-                            {m.role}
-                          </span>
+                          {(m.displayName ?? "").trim().toLowerCase() !== m.role.toLowerCase() && (
+                            <span className={`pill ${roleBadgeClass(m.role)}`} style={{ fontSize: 11 }}>
+                              {m.role}
+                            </span>
+                          )}
                         </div>
                         <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
                           {m.branchScopes.length > 0 ? m.branchScopes.join(", ") : "All branches"}

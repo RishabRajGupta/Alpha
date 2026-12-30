@@ -748,6 +748,7 @@ export function App() {
         activeTab={activeTab}
         mode={sidebarMode}
         width={sidebarWidth}
+        logoVariant={resolveTheme(settings.theme) === "light" ? "light" : "dark"}
         onChangeMode={setSidebarMode}
         onResizeWidth={setSidebarWidth}
         onSelectTab={setActiveTab}
@@ -784,11 +785,9 @@ export function App() {
       <div className="main-col">
         <TopBar
           status={status}
-          activeTab={activeTab}
           syncStatus={syncStatus}
           sidebarMode={sidebarMode}
           onCycleSidebar={cycleSidebarMode}
-          onAddReplica={() => setActiveTab("replicas")}
           onOpenSearch={() => {
             setPaletteInitialQuery("");
             setPaletteOpen(true);
@@ -1076,9 +1075,6 @@ export function App() {
 
             {activeTab === "governance" && (
               <GovernanceAuditView
-                repoName={status.repoName}
-                activeBranch={status.activeBranch}
-                syncLabel={syncStatus.lastSyncedAt ? "Synced · just now" : status.durability.label}
                 crs={crs}
                 branches={branches}
                 audit={audit}

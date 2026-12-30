@@ -75,7 +75,7 @@ export function InboxGrantsView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">1. Send or Open a Private Drop</h2>
+            <h2 className="card-title">Send or Open a Private Drop</h2>
             <p className="card-subtitle">
               Send an encrypted patch or note to a collaborator, or open one sent to you
             </p>
@@ -131,7 +131,7 @@ export function InboxGrantsView({
             </div>
           </details>
 
-          <button type="submit" className="btn btn-primary" disabled={busy || !msg.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={busy || !msg.trim()} style={{ opacity: busy || !msg.trim() ? 0.65 : 1 }}>
             Encrypt &amp; Package Drop
           </button>
         </form>
@@ -147,7 +147,12 @@ export function InboxGrantsView({
             value={sealedHex}
             onChange={(e) => setSealedHex(e.target.value)}
           />
-          <button type="submit" className="btn btn-secondary" disabled={busy || !sealedHex.trim()}>
+          <button
+            type="submit"
+            className="btn btn-secondary"
+            disabled={busy || !sealedHex.trim()}
+            style={{ borderColor: "var(--border-strong)", opacity: busy || !sealedHex.trim() ? 0.72 : 1 }}
+          >
             Decrypt &amp; Verify Sender
           </button>
         </form>
@@ -167,7 +172,7 @@ export function InboxGrantsView({
 
       <section className="card">
         <div>
-          <h2 className="card-title">2. Share a Read-Only Link</h2>
+          <h2 className="card-title">Share a Read-Only Link</h2>
           <p className="card-subtitle">
             Create an expiring, download-capped guest link or fetch one shared with you
           </p>
