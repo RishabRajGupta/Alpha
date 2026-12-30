@@ -34,6 +34,8 @@ export interface RepoStatus {
   lastVerifiedOk: boolean | null;
   lastVerifiedMs: number | null;
   myRole: string;
+  canCommitActiveBranch: boolean;
+  commitBlockReason?: string | null;
 }
 
 export interface MemberItem {
@@ -75,6 +77,7 @@ export interface SnapshotItem {
   timestampMs: number;
   parents: string[];
   authorShort: string;
+  pending?: boolean;
 }
 
 export interface BranchItem {

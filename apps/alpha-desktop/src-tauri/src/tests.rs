@@ -1026,3 +1026,85 @@ fn rename_copy_and_search_enforce_repo_root_boundaries() {
     assert!(repo_rename_path_in_root(dir.path(), "src/b.rs", "../escape.rs").is_err());
     assert!(repo_copy_path_in_root(dir.path(), "src/b.rs", ".alpha/secret").is_err());
 }
+
+#[test]
+fn branch_commit_permissions_enforced_in_rust_and_pending_for_non_owner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+    let _owner = identity_init_labeled_inner(&vault, Some("owner")).expect("owner");
+    let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "", 1, true).expect("init");
+    fs::write(dir.path().join("README.md"), b"init\n").expect("write");
+    let owner_snap = repo_snapshot_inner(&mut vault, "owner commit").expect("owner snap");
+    assert!(!owner_snap.pending);
+
+    // Add a Reader member and switch repo keystore to Reader's identity
+    let reader = identity_init_labeled_inner(&vault, Some("reader")).expect("reader");
+    let reader_nid = reader
+        .node_id
+        .strip_prefix("alpha-id:")
+        .unwrap_or(&reader.node_id)
+        .to_string();
+    let _ = identity_switch_inner(&vault, "owner").expect("back to owner");
+    {
+        let s = require_session(&mut vault).expect("sess");
+        let id_keys = s.repo.keystore().get_identity_keys().expect("keys");
+        let owner_nid = hex_encode(&id_keys.signing_public);
+        let mut pol = alpha_store::load_or_init_policy(
+            &s.repo.alpha_dir(),
+            &owner_nid,
+            &id_keys.signing_secret,
+            1000,
+        )
+        .expect("load policy");
+        pol.members.push(alpha_store::MemberRecord {
+            node_id: reader_nid,
+            display_name: "Read Only".to_string(),
+            role: alpha_store::Role::Reader,
+            teams: vec![],
+            branch_scopes: vec![],
+            added_by: owner_nid.clone(),
+            added_at_ms: 1001,
+        });
+        pol.version += 1;
+        alpha_store::save_policy(
+            &s.repo.alpha_dir(),
+            &mut pol,
+            &owner_nid,
+            &id_keys.signing_secret,
+        )
+        .expect("save policy");
+    }
+
+    // Re-wrap temp repo to reader so reader opens it directly
+    let reader_seed = vault_keychain_store(&vault)
+        .switch_identity("reader")
+        .and_then(|_| vault_keychain_store(&vault).load_seed())
+        .expect("load")
+        .expect("seed");
+    let reader_keys = identity_from_seed(reader_seed.expose_secret());
+    {
+        let s = require_session(&mut vault).expect("sess");
+        s.repo
+            .rewrap_to_identity(&mut OsRng, &reader_keys)
+            .expect("rewrap");
+    }
+    repo_unlock_inner(&mut vault, &dir.path().to_string_lossy(), "").expect("unlock as reader");
+
+    let st = repo_status_inner(&mut vault).expect("status");
+    assert!(!st.can_commit_active_branch);
+    assert!(st.commit_block_reason.is_some());
+
+    // Reader can edit locally, but Rust backend rejects commit to main
+    fs::write(dir.path().join("README.md"), b"reader local edit\n").expect("edit");
+    let err = repo_snapshot_inner(&mut vault, "should fail").expect_err("reader blocked");
+    assert!(err.message.contains("ALPHA-E-AUTH-003"));
+}

@@ -1702,39 +1702,49 @@ export function WorkspaceView({
           className="pane-footer"
           style={{
             display: "flex",
-            alignItems: "center",
-            gap: 10,
+            flexDirection: "column",
+            gap: 6,
             padding: "10px 16px",
           }}
         >
-          <input
-            id="snapshot-msg"
-            className="input"
-            style={{ flex: 1 }}
-            placeholder={
-              status.changes.length === 0
-                ? "Working tree clean — edit a file to commit…"
-                : `Commit message for ${status.changes.length} uncommitted file${status.changes.length === 1 ? "" : "s"}…`
-            }
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                openReviewModal();
+          {!status.canCommitActiveBranch && status.commitBlockReason && (
+            <div style={{ fontSize: 12, color: "var(--amber-text)", lineHeight: 1.4 }}>
+              {status.commitBlockReason}
+            </div>
+          )}
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <input
+              id="snapshot-msg"
+              className="input"
+              style={{ flex: 1 }}
+              disabled={!status.canCommitActiveBranch}
+              placeholder={
+                !status.canCommitActiveBranch
+                  ? `Read-only on ${status.activeBranch} — local edits saved on disk only`
+                  : status.changes.length === 0
+                    ? "Working tree clean — edit a file to commit…"
+                    : `Commit message for ${status.changes.length} uncommitted file${status.changes.length === 1 ? "" : "s"}…`
               }
-            }}
-          />
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={busy || status.changes.length === 0 || !message.trim()}
-          >
-            {busy ? "Committing…" : "Commit"}
-            <span className="kbd" style={{ color: "rgba(224, 231, 255, 0.72)", width: "auto", marginLeft: 4 }}>
-              ⌘⏎
-            </span>
-          </button>
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && status.canCommitActiveBranch) {
+                  e.preventDefault();
+                  openReviewModal();
+                }
+              }}
+            />
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy || !status.canCommitActiveBranch || status.changes.length === 0 || !message.trim()}
+            >
+              {busy ? "Committing…" : "Commit"}
+              <span className="kbd" style={{ color: "rgba(224, 231, 255, 0.72)", width: "auto", marginLeft: 4 }}>
+                ⌘⏎
+              </span>
+            </button>
+          </div>
         </form>
       </section>
 
@@ -1791,12 +1801,23 @@ export function WorkspaceView({
                     }}
                   />
                   <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
-                    <div
-                      className="truncate"
-                      style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)" }}
-                      title={snap.message}
-                    >
-                      {snap.message}
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div
+                        className="truncate"
+                        style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)" }}
+                        title={snap.message}
+                      >
+                        {snap.message}
+                      </div>
+                      {snap.pending && (
+                        <span
+                          className="pill pill-amber shrink-0"
+                          style={{ fontSize: 10, padding: "1px 6px" }}
+                          title="Waiting for Owner to sequence this commit"
+                        >
+                          Pending
+                        </span>
+                      )}
                     </div>
                     <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
                       {snap.authorShort} · {formatRelativeTime(snap.timestampMs)}

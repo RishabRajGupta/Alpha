@@ -107,6 +107,8 @@ pub struct RepoStatusDto {
     pub last_verified_ok: Option<bool>,
     pub last_verified_ms: Option<u64>,
     pub my_role: String,
+    pub can_commit_active_branch: bool,
+    pub commit_block_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -158,6 +160,7 @@ pub struct SnapshotDto {
     pub timestamp_ms: u64,
     pub parents: Vec<String>,
     pub author_short: String,
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -913,7 +916,7 @@ fn build_status_dto_from_parts(
         .unwrap_or_else(|| "unborn".to_string());
 
     let (object_count, chunk_count) = repo.counters();
-    let my_role = repo
+    let (my_role, can_commit_active_branch, commit_block_reason) = repo
         .keystore()
         .get_identity_keys()
         .ok()
@@ -926,9 +929,23 @@ fn build_status_dto_from_parts(
                 unix_now_ms(),
             )
             .ok()
-            .and_then(|p| p.role_of(&nid).map(|r| r.as_str().to_string()))
+            .map(|p| {
+                let role = p
+                    .role_of(&nid)
+                    .map(|r| r.as_str().to_string())
+                    .unwrap_or_else(|| "Reader".to_string());
+                let allowed = p.can_push(&nid, &active_branch);
+                let reason = if allowed {
+                    None
+                } else {
+                    Some(format!(
+                        "Your role ({role}) cannot commit to branch '{active_branch}'. You can still edit and save files locally; sync will not overwrite your uncommitted edits."
+                    ))
+                };
+                (role, allowed, reason)
+            })
         })
-        .unwrap_or_else(|| "Owner".to_string());
+        .unwrap_or_else(|| ("Owner".to_string(), true, None));
 
     Ok(RepoStatusDto {
         unlocked: true,
@@ -945,6 +962,8 @@ fn build_status_dto_from_parts(
         last_verified_ok,
         last_verified_ms,
         my_role,
+        can_commit_active_branch,
+        commit_block_reason,
     })
 }
 
@@ -1386,6 +1405,25 @@ pub fn repo_snapshot_inner(
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let meta = open_ref_meta(&ek.metadata_key, s.repo.project_id(), &branch_ref_id, &ct)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let nid = hex_encode(&id_keys.signing_public);
+    let policy = alpha_store::load_or_init_policy(
+        &s.repo.alpha_dir(),
+        &nid,
+        &id_keys.signing_secret,
+        now_ms,
+    )
+    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if !policy.can_push(&nid, &meta.name) {
+        let role = policy
+            .role_of(&nid)
+            .map(|r| r.as_str().to_string())
+            .unwrap_or_else(|| "Reader".to_string());
+        return Err(ApiError::from_msg(format!(
+            "ALPHA-E-AUTH-003: permission denied — role '{role}' cannot commit to branch '{}'",
+            meta.name
+        )));
+    }
+    let is_owner = policy.role_of(&nid) == Some(alpha_store::Role::Owner);
     let mut sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let parent_opt = sm.head(&branch_ref_id).map(|(_, oid)| oid);
@@ -1460,6 +1498,7 @@ pub fn repo_snapshot_inner(
             .map(|p| hex_encode(p.as_bytes())[..12].to_string())
             .collect(),
         author_short: hex_encode(&id_keys.signing_public)[..12].to_string(),
+        pending: !is_owner,
     })
 }
 
@@ -1482,6 +1521,11 @@ fn repo_log_from_repo(repo: &LocalRepo, limit: usize) -> Result<Vec<SnapshotDto>
     let Some(head_oid) = head else {
         return Ok(Vec::new());
     };
+    let policy = repo.keystore().get_identity_keys().ok().and_then(|id| {
+        let nid = hex_encode(&id.signing_public);
+        alpha_store::load_or_init_policy(&repo.alpha_dir(), &nid, &id.signing_secret, unix_now_ms())
+            .ok()
+    });
     let ids = traverse_snapshot_ancestors(repo, &head_oid)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let mut out = Vec::new();
@@ -1489,6 +1533,10 @@ fn repo_log_from_repo(repo: &LocalRepo, limit: usize) -> Result<Vec<SnapshotDto>
         let snap =
             load_verified_snapshot(repo, &oid).map_err(|e| ApiError::from_msg(e.to_string()))?;
         let full = hex_encode(oid.as_bytes());
+        let author_nid = hex_encode(&snap.body.author.identity_pubkey);
+        let pending = policy
+            .as_ref()
+            .is_some_and(|p| p.role_of(&author_nid) != Some(alpha_store::Role::Owner));
         out.push(SnapshotDto {
             short_id: full[..12].to_string(),
             id: full,
@@ -1500,7 +1548,8 @@ fn repo_log_from_repo(repo: &LocalRepo, limit: usize) -> Result<Vec<SnapshotDto>
                 .iter()
                 .map(|p| hex_encode(p.as_bytes())[..12].to_string())
                 .collect(),
-            author_short: hex_encode(&snap.body.author.identity_pubkey)[..12].to_string(),
+            author_short: author_nid[..12].to_string(),
+            pending,
         });
     }
     Ok(out)
@@ -1996,6 +2045,30 @@ pub fn sync_push_inner(vault: &mut SessionVault) -> Result<SyncResultDto, ApiErr
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let meta = open_ref_meta(&ek.metadata_key, s.repo.project_id(), &branch_ref_id, &ct)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let id_keys = s
+        .repo
+        .keystore()
+        .get_identity_keys()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let now_ms = OsClock.now_ms();
+    let nid = hex_encode(&id_keys.signing_public);
+    let policy = alpha_store::load_or_init_policy(
+        &s.repo.alpha_dir(),
+        &nid,
+        &id_keys.signing_secret,
+        now_ms,
+    )
+    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if !policy.can_push(&nid, &meta.name) {
+        let role = policy
+            .role_of(&nid)
+            .map(|r| r.as_str().to_string())
+            .unwrap_or_else(|| "Reader".to_string());
+        return Err(ApiError::from_msg(format!(
+            "ALPHA-E-AUTH-003: permission denied — role '{role}' cannot push to branch '{}'",
+            meta.name
+        )));
+    }
     let local_sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let snap_id = local_sm
@@ -2938,6 +3011,25 @@ async fn repo_snapshot(app: tauri::AppHandle, message: String) -> Result<Snapsho
                     .map_err(|e| ApiError::from_msg(e.to_string()))?;
                 let meta = open_ref_meta(&ek.metadata_key, repo.project_id(), &branch_ref_id, &ct)
                     .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                let nid = hex_encode(&id_keys.signing_public);
+                let policy = alpha_store::load_or_init_policy(
+                    &repo.alpha_dir(),
+                    &nid,
+                    &id_keys.signing_secret,
+                    now_ms,
+                )
+                .map_err(|e| ApiError::from_msg(e.to_string()))?;
+                if !policy.can_push(&nid, &meta.name) {
+                    let role = policy
+                        .role_of(&nid)
+                        .map(|r| r.as_str().to_string())
+                        .unwrap_or_else(|| "Reader".to_string());
+                    return Err(ApiError::from_msg(format!(
+                        "ALPHA-E-AUTH-003: permission denied — role '{role}' cannot commit to branch '{}'",
+                        meta.name
+                    )));
+                }
+                let is_owner = policy.role_of(&nid) == Some(alpha_store::Role::Owner);
                 let mut sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)
                     .map_err(|e| ApiError::from_msg(e.to_string()))?;
                 let parent_opt = sm.head(&branch_ref_id).map(|(_, oid)| oid);
@@ -3007,6 +3099,7 @@ async fn repo_snapshot(app: tauri::AppHandle, message: String) -> Result<Snapsho
                         .map(|p| hex_encode(p.as_bytes())[..12].to_string())
                         .collect(),
                     author_short: hex_encode(&id_keys.signing_public)[..12].to_string(),
+                    pending: !is_owner,
                 };
                 Ok((dto, snap_id, id_keys, now_ms))
             })();
@@ -3470,6 +3563,30 @@ pub fn push_to_p2p_peer_inner(
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let meta = open_ref_meta(&ek.metadata_key, s.repo.project_id(), &branch_ref_id, &ct)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let id_keys = s
+        .repo
+        .keystore()
+        .get_identity_keys()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let now_ms = OsClock.now_ms();
+    let nid = hex_encode(&id_keys.signing_public);
+    let policy = alpha_store::load_or_init_policy(
+        &s.repo.alpha_dir(),
+        &nid,
+        &id_keys.signing_secret,
+        now_ms,
+    )
+    .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    if !policy.can_push(&nid, &meta.name) {
+        let role = policy
+            .role_of(&nid)
+            .map(|r| r.as_str().to_string())
+            .unwrap_or_else(|| "Reader".to_string());
+        return Err(ApiError::from_msg(format!(
+            "ALPHA-E-AUTH-003: permission denied — role '{role}' cannot push to branch '{}'",
+            meta.name
+        )));
+    }
     let sm = RefLogStateMachine::replay_signed_store(*s.repo.project_id(), &s.repo)
         .map_err(|e| ApiError::from_msg(e.to_string()))?;
     let snap_id = sm
