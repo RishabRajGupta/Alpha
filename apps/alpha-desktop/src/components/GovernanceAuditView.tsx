@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import type { AuditReport, BranchItem, CrItem, PolicyInfo } from "../types/alpha";
 
 interface Props {
+  repoName: string;
+  activeBranch: string;
+  syncLabel: string;
   crs: CrItem[];
   branches: BranchItem[];
   audit: AuditReport | null;
@@ -27,17 +30,8 @@ interface Props {
   onApproveCr: (crId: string) => Promise<void>;
   onMergeCheckCr: (crId: string) => Promise<void>;
   onVerifyAudit: () => Promise<void>;
+  onCopy: (text: string, label: string) => void;
 }
-
-type TeamTab = "members" | "teams" | "rules" | "approvals" | "activity";
-
-const TABS: Array<{ id: TeamTab; label: string }> = [
-  { id: "members", label: "Members" },
-  { id: "teams", label: "Teams" },
-  { id: "rules", label: "Branch rules" },
-  { id: "approvals", label: "Approvals" },
-  { id: "activity", label: "Activity" },
-];
 
 function roleBadgeClass(role: string): string {
   if (role === "Owner") return "pill-emerald";
@@ -46,6 +40,9 @@ function roleBadgeClass(role: string): string {
 }
 
 export function GovernanceAuditView({
+  repoName,
+  activeBranch,
+  syncLabel,
   crs,
   branches,
   audit,
@@ -60,13 +57,9 @@ export function GovernanceAuditView({
   onApproveCr,
   onMergeCheckCr,
   onVerifyAudit,
+  onCopy,
 }: Props) {
-  const [tab, setTab] = useState<TeamTab>("members");
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
-  const [selectedTeamName, setSelectedTeamName] = useState<string | null>(null);
-  const [selectedRulePattern, setSelectedRulePattern] = useState<string | null>(null);
-  const [selectedCrId, setSelectedCrId] = useState<string | null>(null);
-
   const [inviteOpen, setInviteOpen] = useState(false);
   const [teamSheetOpen, setTeamSheetOpen] = useState(false);
   const [ruleSheetOpen, setRuleSheetOpen] = useState(false);
@@ -96,37 +89,35 @@ export function GovernanceAuditView({
     }
   }, [policy, onRefreshPolicy]);
 
+  // Load Activity automatically on mount
+  useEffect(() => {
+    if (!audit) {
+      void onVerifyAudit();
+    }
+  }, [audit, onVerifyAudit]);
+
   useEffect(() => {
     if (policy && policy.members.length > 0 && !selectedMemberId) {
       setSelectedMemberId(policy.members[0].nodeId);
     }
   }, [policy, selectedMemberId]);
 
+  const ownerCount = useMemo(
+    () => (policy?.members ?? []).filter((m) => m.role === "Owner").length,
+    [policy]
+  );
+
   const selectedMember = useMemo(
-    () => policy?.members.find((m) => m.nodeId === selectedMemberId) ?? null,
+    () => policy?.members.find((m) => m.nodeId === selectedMemberId) ?? policy?.members[0] ?? null,
     [policy, selectedMemberId]
   );
 
-  const selectedTeam = useMemo(
-    () => policy?.teams.find((t) => t.name === selectedTeamName) ?? policy?.teams[0] ?? null,
-    [policy, selectedTeamName]
-  );
-
-  const selectedRule = useMemo(
-    () =>
-      policy?.branchRules.find((r) => r.pattern === selectedRulePattern) ??
-      policy?.branchRules[0] ??
-      null,
-    [policy, selectedRulePattern]
-  );
-
-  const selectedCr = useMemo(
-    () => crs.find((c) => c.id === selectedCrId) ?? crs[0] ?? null,
-    [crs, selectedCrId]
-  );
+  const isSelectedLastOwner =
+    selectedMember?.role === "Owner" && ownerCount <= 1;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 24, width: "100%" }}>
+      {/* Single header row */}
       <div
         style={{
           display: "flex",
@@ -134,191 +125,159 @@ export function GovernanceAuditView({
           justifyContent: "space-between",
           gap: 12,
           flexWrap: "wrap",
-          borderBottom: "1px solid var(--border-hairline)",
           paddingBottom: 12,
+          borderBottom: "1px solid var(--border-hairline)",
         }}
       >
-        <div className="seg-tabs" role="tablist" aria-label="Team sections">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              className={`seg-tab ${tab === t.id ? "active" : ""}`}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <h1 className="card-title" style={{ margin: 0, fontSize: 16 }}>
+            {repoName}
+          </h1>
+          <span style={{ color: "var(--text-muted)" }}>/</span>
+          <span className="mono" style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+            {activeBranch}
+          </span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {policy && (
-            <span className="pill pill-emerald mono" style={{ fontSize: 11.5 }}>
-              Policy v{policy.version} · {policy.myRole}
-            </span>
-          )}
-          {tab === "members" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setInviteOpen(true)}
-            >
-              Invite
-            </button>
-          )}
-          {tab === "teams" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setTeamSheetOpen(true)}
-            >
-              New Team
-            </button>
-          )}
-          {tab === "rules" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setRuleSheetOpen(true)}
-            >
-              Add Rule
-            </button>
-          )}
-          {tab === "approvals" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setCrSheetOpen(true)}
-            >
-              New Request
-            </button>
-          )}
-          {tab === "activity" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={onVerifyAudit}
-            >
-              Verify Chain
-            </button>
-          )}
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            {syncLabel}
+          </span>
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={busy}
-            onClick={onRefreshPolicy}
+            className="btn btn-primary"
+            onClick={() => setInviteOpen(true)}
           >
-            Refresh
+            Invite
           </button>
         </div>
       </div>
 
-      {/* MEMBERS */}
-      {tab === "members" && (
-        <div className="grid-2" style={{ alignItems: "start" }}>
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">Members</h2>
-                <p className="card-subtitle">
-                  People with signed access to read, write, or approve snapshots
-                </p>
-              </div>
-              <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                {policy?.members.length ?? 0} total
-              </span>
-            </div>
+      {/* 1. Members (on top) */}
+      <section className="card" style={{ width: "100%" }}>
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Members</h2>
+            <p className="card-subtitle">
+              Signed repository members, roles, and branch access
+            </p>
+          </div>
+          <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            {policy?.members.length ?? 0} member{(policy?.members.length ?? 0) === 1 ? "" : "s"}
+          </span>
+        </div>
 
-            <div className="list-stack" style={{ maxHeight: 420, overflowY: "auto" }}>
-              {!policy ? (
-                <div className="empty-state">Loading repository members…</div>
-              ) : policy.members.length === 0 ? (
-                <div className="empty-state">
-                  No collaborators yet. Click <strong>Invite</strong> above to add someone by Device ID.
-                </div>
-              ) : (
-                policy.members.map((m) => {
-                  const active = selectedMember?.nodeId === m.nodeId;
-                  return (
-                    <button
-                      key={m.nodeId}
-                      type="button"
-                      className="list-row"
-                      onClick={() => setSelectedMemberId(m.nodeId)}
-                      style={{
-                        width: "100%",
-                        textAlign: "left",
-                        borderColor: active ? "var(--ring-active)" : undefined,
-                        background: active ? "rgba(99, 102, 241, 0.08)" : undefined,
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
-                        <div
-                          style={{
-                            width: 32,
-                            height: 32,
-                            borderRadius: "50%",
-                            background: "var(--accent-bg)",
-                            border: "1px solid rgba(99, 102, 241, 0.35)",
-                            color: "#a5b4fc",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            fontSize: 12.5,
-                            fontWeight: 600,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {(m.displayName || m.nodeId || "M").slice(0, 1).toUpperCase()}
+        <div className="grid-2" style={{ alignItems: "start" }}>
+          <div className="list-stack" style={{ maxHeight: 340, overflowY: "auto" }}>
+            {!policy ? (
+              <div className="empty-state">Loading repository members…</div>
+            ) : policy.members.length === 0 ? (
+              <div className="empty-state">
+                No members yet. Click <strong>Invite</strong> above to add a collaborator by Device ID.
+              </div>
+            ) : (
+              policy.members.map((m) => {
+                const active = selectedMember?.nodeId === m.nodeId;
+                return (
+                  <button
+                    key={m.nodeId}
+                    type="button"
+                    className="list-row"
+                    onClick={() => setSelectedMemberId(m.nodeId)}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      borderColor: active ? "var(--ring-active)" : undefined,
+                      background: active ? "var(--bg-hover)" : undefined,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: "50%",
+                          background: "var(--accent-bg)",
+                          border: "1px solid rgba(99, 102, 241, 0.35)",
+                          color: "#a5b4fc",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {(m.displayName || m.nodeId || "M").slice(0, 1).toUpperCase()}
+                      </div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span className="truncate" style={{ fontWeight: 600, fontSize: 13 }}>
+                            {m.displayName || "Collaborator"}
+                          </span>
+                          <span className={`pill ${roleBadgeClass(m.role)}`} style={{ fontSize: 11 }}>
+                            {m.role}
+                          </span>
                         </div>
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                            <span style={{ fontWeight: 600, fontSize: 13 }}>
-                              {m.displayName || "Collaborator"}
-                            </span>
-                            <span className={`pill ${roleBadgeClass(m.role)}`} style={{ fontSize: 11 }}>
-                              {m.role}
-                            </span>
-                          </div>
-                          <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                            {m.branchScopes.length > 0 ? m.branchScopes.join(", ") : "All branches"}
-                          </div>
+                        <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                          {m.branchScopes.length > 0 ? m.branchScopes.join(", ") : "All branches"}
                         </div>
                       </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </section>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
 
-          <section className="card">
+          <div
+            style={{
+              padding: 14,
+              borderRadius: "var(--radius-md)",
+              border: "1px solid var(--border-hairline)",
+              background: "var(--bg-chrome-solid)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
             {!selectedMember ? (
               <div className="empty-state">
-                Select a member on the left to inspect their role, Device ID, and branch access.
+                Select a member to inspect their Device ID, role, branch access, and teams.
               </div>
             ) : (
               <>
-                <div className="card-header">
-                  <div>
-                    <h2 className="card-title">{selectedMember.displayName || "Collaborator"}</h2>
-                    <p className="card-subtitle mono" style={{ marginTop: 4, wordBreak: "break-all" }}>
-                      {selectedMember.nodeId}
-                    </p>
-                  </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span style={{ fontWeight: 600, fontSize: 14 }}>
+                    {selectedMember.displayName || "Collaborator"}
+                  </span>
                   <span className={`pill ${roleBadgeClass(selectedMember.role)}`}>
                     {selectedMember.role}
                   </span>
                 </div>
 
                 <div className="field">
+                  <span className="field-label">Device ID</span>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <span className="input mono truncate" style={{ flex: 1, display: "flex", alignItems: "center" }} title={selectedMember.nodeId}>
+                      {selectedMember.nodeId}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary shrink-0"
+                      onClick={() => onCopy(selectedMember.nodeId, "Member Device ID")}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
                   <span className="field-label">Role</span>
                   <select
                     className="branch-select"
+                    style={{ width: "100%" }}
                     value={selectedMember.role}
-                    disabled={busy}
+                    disabled={busy || isSelectedLastOwner}
                     onChange={(e) =>
                       void onAddMember(
                         selectedMember.nodeId,
@@ -352,7 +311,11 @@ export function GovernanceAuditView({
                   </span>
                 </div>
 
-                {selectedMember.nodeId !== policy?.myNodeId && (
+                {isSelectedLastOwner ? (
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                    This is the last Owner. Promote another member to Owner before changing this role or removing them.
+                  </div>
+                ) : (
                   <button
                     type="button"
                     className="btn btn-secondary"
@@ -365,258 +328,149 @@ export function GovernanceAuditView({
                 )}
               </>
             )}
-          </section>
+          </div>
         </div>
-      )}
+      </section>
 
-      {/* TEAMS */}
-      {tab === "teams" && (
-        <div className="grid-2" style={{ alignItems: "start" }}>
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">Teams</h2>
-                <p className="card-subtitle">Named groups with shared branch permissions</p>
-              </div>
+      {/* 2. Teams beside Branch rules */}
+      <div className="grid-2" style={{ alignItems: "start" }}>
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Teams</h2>
+              <p className="card-subtitle">Groups with shared branch access</p>
             </div>
-            <div className="list-stack" style={{ maxHeight: 400, overflowY: "auto" }}>
-              {(policy?.teams ?? []).length === 0 ? (
-                <div className="empty-state">
-                  No teams yet. Click <strong>New Team</strong> above to group collaborators by branch scope.
-                </div>
-              ) : (
-                (policy?.teams ?? []).map((t) => (
-                  <button
-                    key={t.name}
-                    type="button"
-                    className="list-row"
-                    onClick={() => setSelectedTeamName(t.name)}
-                    style={{
-                      width: "100%",
-                      textAlign: "left",
-                      borderColor: selectedTeam?.name === t.name ? "var(--ring-active)" : undefined,
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>{t.name}</div>
-                      <div className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {t.memberNodeIds.length} member(s)
-                      </div>
-                    </div>
-                    <span className="pill mono" style={{ fontSize: 11 }}>
-                      {t.allowedBranchPatterns.join(", ") || "All"}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </section>
-          <section className="card">
-            {!selectedTeam ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setTeamSheetOpen(true)}>
+              New Team
+            </button>
+          </div>
+          <div className="list-stack" style={{ maxHeight: 280, overflowY: "auto" }}>
+            {(policy?.teams ?? []).length === 0 ? (
               <div className="empty-state">
-                Select a team to inspect its lead, members, and allowed branch patterns.
+                No teams configured. Create a team to grant a group shared branch patterns.
               </div>
             ) : (
-              <>
-                <h2 className="card-title">{selectedTeam.name}</h2>
-                <div className="list-row">
-                  <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>Lead Device ID</span>
-                  <span className="mono" style={{ fontSize: 12 }}>{selectedTeam.leadNodeId.slice(0, 18)}…</span>
-                </div>
-                <div className="list-row">
-                  <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>Allowed branches</span>
-                  <span className="mono" style={{ fontSize: 12 }}>
-                    {selectedTeam.allowedBranchPatterns.join(", ") || "None"}
+              (policy?.teams ?? []).map((t) => (
+                <div key={t.name} className="list-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{t.name}</div>
+                    <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      {t.memberNodeIds.length} member(s) · lead {t.leadNodeId.slice(0, 12)}…
+                    </div>
+                  </div>
+                  <span className="pill mono shrink-0" style={{ fontSize: 11.5 }}>
+                    {t.allowedBranchPatterns.join(", ") || "All"}
                   </span>
                 </div>
-              </>
+              ))
             )}
-          </section>
-        </div>
-      )}
+          </div>
+        </section>
 
-      {/* BRANCH RULES */}
-      {tab === "rules" && (
-        <div className="grid-2" style={{ alignItems: "start" }}>
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">Branch rules</h2>
-                <p className="card-subtitle">Required roles and approval counts per branch pattern</p>
-              </div>
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Branch rules</h2>
+              <p className="card-subtitle">Required roles and approvals per branch</p>
             </div>
-            <div className="list-stack" style={{ maxHeight: 400, overflowY: "auto" }}>
-              {(policy?.branchRules ?? []).length === 0 ? (
-                <div className="empty-state">
-                  No branch rules configured. Click <strong>Add Rule</strong> to protect <span className="mono">main</span>.
-                </div>
-              ) : (
-                (policy?.branchRules ?? []).map((r) => (
-                  <button
-                    key={r.pattern}
-                    type="button"
-                    className="list-row"
-                    onClick={() => setSelectedRulePattern(r.pattern)}
-                    style={{
-                      width: "100%",
-                      textAlign: "left",
-                      borderColor: selectedRule?.pattern === r.pattern ? "var(--ring-active)" : undefined,
-                    }}
-                  >
-                    <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{r.pattern}</span>
-                    <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                      {r.minApprovals} approval(s)
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </section>
-          <section className="card">
-            {!selectedRule ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRuleSheetOpen(true)}>
+              Add Rule
+            </button>
+          </div>
+          <div className="list-stack" style={{ maxHeight: 280, overflowY: "auto" }}>
+            {(policy?.branchRules ?? []).length === 0 ? (
               <div className="empty-state">
-                Select a branch rule to inspect required push roles and approvers.
+                No branch rules configured. Add a rule for <span className="mono">main</span> to require approvals.
               </div>
             ) : (
-              <>
-                <h2 className="card-title mono">{selectedRule.pattern}</h2>
-                <div className="list-row">
-                  <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>Minimum approvals</span>
-                  <span className="mono" style={{ fontSize: 13 }}>{selectedRule.minApprovals}</span>
-                </div>
-                <div className="list-row">
-                  <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>Approver roles</span>
-                  <span className="mono" style={{ fontSize: 12.5 }}>
-                    {selectedRule.requiredApproverRoles.join(", ")}
+              (policy?.branchRules ?? []).map((r) => (
+                <div key={r.pattern} className="list-row">
+                  <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{r.pattern}</span>
+                  <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                    {r.minApprovals} {r.requiredApproverRoles.join("/")} approval(s)
                   </span>
                 </div>
-              </>
+              ))
             )}
-          </section>
-        </div>
-      )}
+          </div>
+        </section>
+      </div>
 
-      {/* APPROVALS */}
-      {tab === "approvals" && (
-        <div className="grid-2" style={{ alignItems: "start" }}>
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">Approvals</h2>
-                <p className="card-subtitle">Signed collaborator approvals &amp; merge readiness</p>
-              </div>
+      {/* 3. Approvals beside Activity */}
+      <div className="grid-2" style={{ alignItems: "start" }}>
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Approvals</h2>
+              <p className="card-subtitle">Signed change requests and merge checks</p>
             </div>
-            <div className="list-stack" style={{ maxHeight: 400, overflowY: "auto" }}>
-              {crs.length === 0 ? (
-                <div className="empty-state">
-                  No change requests yet. Click <strong>New Request</strong> above to start a signed approval flow.
-                </div>
-              ) : (
-                crs.map((cr) => (
-                  <button
-                    key={cr.id}
-                    type="button"
-                    className="list-row"
-                    onClick={() => setSelectedCrId(cr.id)}
-                    style={{
-                      width: "100%",
-                      textAlign: "left",
-                      borderColor: selectedCr?.id === cr.id ? "var(--ring-active)" : undefined,
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>{cr.title}</div>
-                      <div className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>{cr.id}</div>
-                    </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCrSheetOpen(true)}>
+              New Request
+            </button>
+          </div>
+          <div className="list-stack" style={{ maxHeight: 320, overflowY: "auto" }}>
+            {crs.length === 0 ? (
+              <div className="empty-state">
+                No change requests yet. Create one to collect signed approvals before merging.
+              </div>
+            ) : (
+              crs.map((cr) => (
+                <div key={cr.id} className="list-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>{cr.title}</span>
                     <span className={`pill ${cr.readyToMerge ? "pill-emerald" : "pill-amber"} mono`}>
                       {cr.approvalsCount}/{cr.requiredApprovals}
                     </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </section>
-          <section className="card">
-            {!selectedCr ? (
-              <div className="empty-state">
-                Select a change request to sign an approval or verify merge readiness.
-              </div>
-            ) : (
-              <>
-                <div className="card-header">
-                  <div>
-                    <h2 className="card-title">{selectedCr.title}</h2>
-                    <p className="card-subtitle mono">{selectedCr.id}</p>
                   </div>
-                  <span className={`pill ${selectedCr.readyToMerge ? "pill-emerald" : "pill-amber"} mono`}>
-                    {selectedCr.approvalsCount}/{selectedCr.requiredApprovals} approvals
-                  </span>
+                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => onApproveCr(cr.id)}>
+                      Sign Approval
+                    </button>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => onMergeCheckCr(cr.id)}>
+                      Verify Merge
+                    </button>
+                  </div>
                 </div>
-                <div className="progress-track">
-                  <div
-                    className="progress-fill"
-                    style={{
-                      width: `${Math.min(100, Math.round((selectedCr.approvalsCount / Math.max(1, selectedCr.requiredApprovals)) * 100))}%`,
-                      background: selectedCr.readyToMerge ? "var(--emerald-text)" : "var(--accent)",
-                    }}
-                  />
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    disabled={busy}
-                    onClick={() => onApproveCr(selectedCr.id)}
-                  >
-                    Sign Approval
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busy}
-                    onClick={() => onMergeCheckCr(selectedCr.id)}
-                  >
-                    Verify Merge Readiness
-                  </button>
-                </div>
-              </>
+              ))
             )}
-          </section>
-        </div>
-      )}
+          </div>
+        </section>
 
-      {/* ACTIVITY */}
-      {tab === "activity" && (
         <section className="card">
           <div className="card-header">
             <div>
               <h2 className="card-title">Activity</h2>
-              <p className="card-subtitle">Tamper-evident hash-chained security log</p>
+              <p className="card-subtitle">Hash-chained security log</p>
             </div>
-            {audit && (
-              <span className={`pill ${audit.verified ? "pill-emerald" : "pill-rose"}`}>
-                {audit.verified ? `Chain Intact (${audit.recordCount})` : "Chain Broken"}
-              </span>
-            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {audit && (
+                <span className={`pill ${audit.verified ? "pill-emerald" : "pill-rose"}`}>
+                  {audit.verified ? `Intact (${audit.recordCount})` : "Broken"}
+                </span>
+              )}
+              <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onVerifyAudit}>
+                Verify chain
+              </button>
+            </div>
           </div>
-          <div className="list-stack" style={{ maxHeight: 420, overflowY: "auto" }}>
+          <div className="list-stack" style={{ maxHeight: 320, overflowY: "auto" }}>
             {!audit || audit.records.length === 0 ? (
               <div className="empty-state">
-                No audit records loaded yet. Click <strong>Verify Chain</strong> above to inspect and verify the log.
+                No audit records yet. Commits and policy changes appear here automatically.
               </div>
             ) : (
               audit.records.map((r) => (
                 <div key={r.seq} className="list-row">
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 500, fontSize: 13 }}>
                       <span className="mono" style={{ color: "var(--text-muted)", marginRight: 8 }}>#{r.seq}</span>
                       {r.eventKind}
                     </div>
-                    <div className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      actor:{r.actorShort} · target:{r.targetShort} · prev:{r.prevHashShort}
+                    <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      actor:{r.actorShort} · target:{r.targetShort}
                     </div>
                   </div>
-                  <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                  <span className="mono shrink-0" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
                     {new Date(r.timestampMs).toLocaleTimeString()}
                   </span>
                 </div>
@@ -624,7 +478,7 @@ export function GovernanceAuditView({
             )}
           </div>
         </section>
-      )}
+      </div>
 
       {/* INVITE SHEET */}
       {inviteOpen && (
@@ -651,7 +505,7 @@ export function GovernanceAuditView({
             }}
             style={{
               width: "min(460px, 92vw)",
-              background: "#121318",
+              background: "var(--bg-elevated)",
               border: "1px solid var(--border-strong)",
               borderRadius: "var(--radius-lg)",
               padding: 20,
@@ -661,49 +515,24 @@ export function GovernanceAuditView({
             }}
           >
             <h3 className="card-title">Invite Collaborator</h3>
-            <input
-              autoFocus
-              className="input mono"
-              placeholder="Person's Device ID (alpha-id:... or hex)"
-              value={memberNodeId}
-              onChange={(e) => setMemberNodeId(e.target.value)}
-              required
-            />
-            <input
-              className="input"
-              placeholder="Display name"
-              value={memberName}
-              onChange={(e) => setMemberName(e.target.value)}
-            />
+            <input autoFocus className="input mono" placeholder="Person's Device ID (alpha-id:... or hex)" value={memberNodeId} onChange={(e) => setMemberNodeId(e.target.value)} required />
+            <input className="input" placeholder="Display name" value={memberName} onChange={(e) => setMemberName(e.target.value)} />
             <select className="branch-select" value={memberRole} onChange={(e) => setMemberRole(e.target.value)}>
               <option value="Owner">Owner</option>
               <option value="Lead">Lead</option>
               <option value="Writer">Writer</option>
               <option value="Reader">Reader</option>
             </select>
-            <input
-              className="input"
-              placeholder="Team (optional)"
-              value={memberTeam}
-              onChange={(e) => setMemberTeam(e.target.value)}
-            />
-            <input
-              className="input mono"
-              placeholder="Branch scopes (optional, e.g. main, team/*)"
-              value={memberBranches}
-              onChange={(e) => setMemberBranches(e.target.value)}
-            />
+            <input className="input" placeholder="Team (optional)" value={memberTeam} onChange={(e) => setMemberTeam(e.target.value)} />
+            <input className="input mono" placeholder="Branch scopes (optional, e.g. main, team/*)" value={memberBranches} onChange={(e) => setMemberBranches(e.target.value)} />
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button type="button" className="btn btn-secondary" onClick={() => setInviteOpen(false)}>Cancel</button>
-              <button type="submit" className="btn btn-primary" disabled={busy || !memberNodeId.trim()}>
-                Send Invite / Save Role
-              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !memberNodeId.trim()}>Send Invite</button>
             </div>
           </form>
         </div>
       )}
 
-      {/* TEAM SHEET */}
       {teamSheetOpen && (
         <div className="modal-backdrop" style={{ paddingTop: 0, alignItems: "center" }} onClick={() => setTeamSheetOpen(false)}>
           <form
@@ -713,18 +542,14 @@ export function GovernanceAuditView({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!teamName.trim() || !teamLead.trim() || busy) return;
-              await onCreateTeam(
-                teamName.trim(),
-                teamLead.trim(),
-                teamBranches.split(",").map((s) => s.trim()).filter(Boolean)
-              );
+              await onCreateTeam(teamName.trim(), teamLead.trim(), teamBranches.split(",").map((s) => s.trim()).filter(Boolean));
               setTeamName("");
               setTeamLead("");
               setTeamSheetOpen(false);
             }}
             style={{
               width: "min(440px, 92vw)",
-              background: "#121318",
+              background: "var(--bg-elevated)",
               border: "1px solid var(--border-strong)",
               borderRadius: "var(--radius-lg)",
               padding: 20,
@@ -745,7 +570,6 @@ export function GovernanceAuditView({
         </div>
       )}
 
-      {/* RULE SHEET */}
       {ruleSheetOpen && (
         <div className="modal-backdrop" style={{ paddingTop: 0, alignItems: "center" }} onClick={() => setRuleSheetOpen(false)}>
           <form
@@ -755,17 +579,12 @@ export function GovernanceAuditView({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!rulePattern.trim() || busy) return;
-              await onProtectBranch(
-                rulePattern.trim(),
-                ruleRole,
-                ruleMinApprovals,
-                ruleTeams.split(",").map((s) => s.trim()).filter(Boolean)
-              );
+              await onProtectBranch(rulePattern.trim(), ruleRole, ruleMinApprovals, ruleTeams.split(",").map((s) => s.trim()).filter(Boolean));
               setRuleSheetOpen(false);
             }}
             style={{
               width: "min(440px, 92vw)",
-              background: "#121318",
+              background: "var(--bg-elevated)",
               border: "1px solid var(--border-strong)",
               borderRadius: "var(--radius-lg)",
               padding: 20,
@@ -791,7 +610,6 @@ export function GovernanceAuditView({
         </div>
       )}
 
-      {/* CR SHEET */}
       {crSheetOpen && (
         <div className="modal-backdrop" style={{ paddingTop: 0, alignItems: "center" }} onClick={() => setCrSheetOpen(false)}>
           <form
@@ -807,7 +625,7 @@ export function GovernanceAuditView({
             }}
             style={{
               width: "min(440px, 92vw)",
-              background: "#121318",
+              background: "var(--bg-elevated)",
               border: "1px solid var(--border-strong)",
               borderRadius: "var(--radius-lg)",
               padding: 20,

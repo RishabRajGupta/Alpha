@@ -753,7 +753,9 @@ export function App() {
             style={
               activeTab === "workspace" || activeTab === "dependencies"
                 ? { maxWidth: "none", width: "100%", flex: 1, minHeight: 0, gap: 0 }
-                : undefined
+                : activeTab === "governance"
+                  ? { maxWidth: "none", width: "100%" }
+                  : undefined
             }
           >
             {syncStatus.state === "update_available" && (
@@ -1020,11 +1022,15 @@ export function App() {
 
             {activeTab === "governance" && (
               <GovernanceAuditView
+                repoName={status.repoName}
+                activeBranch={status.activeBranch}
+                syncLabel={syncStatus.lastSyncedAt ? "Synced · just now" : status.durability.label}
                 crs={crs}
                 branches={branches}
                 audit={audit}
                 policy={policy}
                 busy={busy}
+                onCopy={copyText}
                 onRefreshPolicy={async () => {
                   try {
                     const p = await alphaApi.policyGet();

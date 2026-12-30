@@ -6958,6 +6958,93 @@ async fn policy_get(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<Poli
     .map_err(|e| ApiError::from_msg(e.to_string()))?
 }
 
+pub fn policy_set_member_in_dir(
+    alpha_dir: &Path,
+    actor_nid: &str,
+    sk: &SecretKey,
+    node_id: &str,
+    display_name: &str,
+    role: &str,
+    teams: Vec<String>,
+    branch_scopes: Vec<String>,
+) -> Result<PolicyDto, ApiError> {
+    let parsed_role =
+        alpha_store::Role::parse(role).map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let mut pm = alpha_store::load_or_init_policy(alpha_dir, actor_nid, sk, unix_now_ms())
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let clean_id = node_id.trim().to_string();
+    let owner_count = pm
+        .members
+        .iter()
+        .filter(|m| m.role == alpha_store::Role::Owner)
+        .count();
+    if let Some(existing) = pm.members.iter_mut().find(|m| m.node_id == clean_id) {
+        if existing.role == alpha_store::Role::Owner
+            && parsed_role != alpha_store::Role::Owner
+            && owner_count <= 1
+        {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-AUTH-004: cannot change the last Owner's role — promote another Owner first",
+            ));
+        }
+        existing.role = parsed_role;
+        if !display_name.trim().is_empty() {
+            existing.display_name = display_name.trim().to_string();
+        }
+        existing.teams = teams;
+        existing.branch_scopes = branch_scopes;
+    } else {
+        pm.members.push(alpha_store::MemberRecord {
+            node_id: clean_id.clone(),
+            display_name: if display_name.trim().is_empty() {
+                clean_id.chars().take(12).collect()
+            } else {
+                display_name.trim().to_string()
+            },
+            role: parsed_role,
+            teams,
+            branch_scopes,
+            added_by: actor_nid.to_string(),
+            added_at_ms: unix_now_ms(),
+        });
+    }
+    pm.version += 1;
+    alpha_store::save_policy(alpha_dir, &mut pm, actor_nid, sk)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(policy_to_dto(&pm, actor_nid))
+}
+
+pub fn policy_remove_member_in_dir(
+    alpha_dir: &Path,
+    actor_nid: &str,
+    sk: &SecretKey,
+    node_id: &str,
+) -> Result<PolicyDto, ApiError> {
+    let mut pm = alpha_store::load_or_init_policy(alpha_dir, actor_nid, sk, unix_now_ms())
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let clean_id = node_id.trim();
+    let owner_count = pm
+        .members
+        .iter()
+        .filter(|m| m.role == alpha_store::Role::Owner)
+        .count();
+    if pm
+        .members
+        .iter()
+        .any(|m| m.node_id == clean_id && m.role == alpha_store::Role::Owner)
+        && owner_count <= 1
+    {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-AUTH-004: cannot remove the last Owner — add another Owner first",
+        ));
+    }
+    pm.members.retain(|m| m.node_id != clean_id);
+    pm.version += 1;
+    alpha_store::save_policy(alpha_dir, &mut pm, actor_nid, sk)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    Ok(policy_to_dto(&pm, actor_nid))
+}
+
 #[tauri::command]
 async fn policy_add_member(
     state: tauri::State<'_, Mutex<SessionVault>>,
@@ -6969,37 +7056,16 @@ async fn policy_add_member(
 ) -> Result<PolicyDto, ApiError> {
     let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let parsed_role =
-            alpha_store::Role::parse(&role).map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let clean_id = node_id.trim().to_string();
-        if let Some(existing) = pm.members.iter_mut().find(|m| m.node_id == clean_id) {
-            existing.role = parsed_role;
-            if !display_name.trim().is_empty() {
-                existing.display_name = display_name.trim().to_string();
-            }
-            existing.teams = teams;
-            existing.branch_scopes = branch_scopes;
-        } else {
-            pm.members.push(alpha_store::MemberRecord {
-                node_id: clean_id.clone(),
-                display_name: if display_name.trim().is_empty() {
-                    clean_id.chars().take(12).collect()
-                } else {
-                    display_name.trim().to_string()
-                },
-                role: parsed_role,
-                teams,
-                branch_scopes,
-                added_by: nid.clone(),
-                added_at_ms: unix_now_ms(),
-            });
-        }
-        pm.version += 1;
-        alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        Ok(policy_to_dto(&pm, &nid))
+        policy_set_member_in_dir(
+            &alpha_dir,
+            &nid,
+            &sk,
+            &node_id,
+            &display_name,
+            &role,
+            teams,
+            branch_scopes,
+        )
     })
     .await
     .map_err(|e| ApiError::from_msg(e.to_string()))?
@@ -7010,6 +7076,28 @@ async fn policy_remove_member(
     state: tauri::State<'_, Mutex<SessionVault>>,
     node_id: String,
 ) -> Result<PolicyDto, ApiError> {
+    // Check last-owner invariant before rotating epoch key.
+    let (alpha_dir, nid, sk) = extract_policy_ctx(&state)?;
+    {
+        let pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let clean_id = node_id.trim();
+        let owner_count = pm
+            .members
+            .iter()
+            .filter(|m| m.role == alpha_store::Role::Owner)
+            .count();
+        if pm
+            .members
+            .iter()
+            .any(|m| m.node_id == clean_id && m.role == alpha_store::Role::Owner)
+            && owner_count <= 1
+        {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-AUTH-004: cannot remove the last Owner — add another Owner first",
+            ));
+        }
+    }
     // Rotate epoch key first; block member removal if rotation fails.
     let (alpha_dir, nid, sk) = {
         let mut vault = state
@@ -7028,13 +7116,7 @@ async fn policy_remove_member(
         extract_policy_ctx(&state)?
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let mut pm = alpha_store::load_or_init_policy(&alpha_dir, &nid, &sk, unix_now_ms())
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        pm.members.retain(|m| m.node_id != node_id);
-        pm.version += 1;
-        alpha_store::save_policy(&alpha_dir, &mut pm, &nid, &sk)
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        Ok(policy_to_dto(&pm, &nid))
+        policy_remove_member_in_dir(&alpha_dir, &nid, &sk, &node_id)
     })
     .await
     .map_err(|e| ApiError::from_msg(e.to_string()))?

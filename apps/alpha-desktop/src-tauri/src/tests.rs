@@ -1108,3 +1108,44 @@ fn branch_commit_permissions_enforced_in_rust_and_pending_for_non_owner() {
     let err = repo_snapshot_inner(&mut vault, "should fail").expect_err("reader blocked");
     assert!(err.message.contains("ALPHA-E-AUTH-003"));
 }
+
+#[test]
+fn last_owner_cannot_be_demoted_or_removed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+    let _ = identity_init_labeled_inner(&vault, Some("owner")).expect("owner");
+    let _ = repo_init_inner(&mut vault, &dir.path().to_string_lossy(), "", 1, true).expect("init");
+    let s = require_session(&mut vault).expect("sess");
+    let id_keys = s.repo.keystore().get_identity_keys().expect("keys");
+    let owner_nid = hex_encode(&id_keys.signing_public);
+    let alpha_dir = s.repo.alpha_dir();
+
+    // Demoting the sole Owner fails
+    let demote_err = policy_set_member_in_dir(
+        &alpha_dir,
+        &owner_nid,
+        &id_keys.signing_secret,
+        &owner_nid,
+        "Owner",
+        "Writer",
+        vec![],
+        vec![],
+    )
+    .expect_err("demote last owner");
+    assert!(demote_err.message.contains("ALPHA-E-AUTH-004"));
+
+    // Removing the sole Owner fails
+    let remove_err =
+        policy_remove_member_in_dir(&alpha_dir, &owner_nid, &id_keys.signing_secret, &owner_nid)
+            .expect_err("remove last owner");
+    assert!(remove_err.message.contains("ALPHA-E-AUTH-004"));
+}
