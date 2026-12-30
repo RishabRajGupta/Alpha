@@ -73,7 +73,7 @@ function filterTreeNodes(nodes: FileTreeNode[], query: string): FileTreeNode[] {
   return out;
 }
 
-function VisualMapView({
+export function VisualMapView({
   nodes,
   expanded,
   selectedPath,

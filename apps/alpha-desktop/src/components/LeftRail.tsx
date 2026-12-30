@@ -31,13 +31,6 @@ function NavIcon({ id }: { id: TabId }) {
     strokeLinecap: "round" as const,
     strokeLinejoin: "round" as const,
   };
-  if (id === "explorer") {
-    return (
-      <svg {...common}>
-        <path d="M2 4.5h4.2l1.3 1.5H14v6.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.5Z" />
-      </svg>
-    );
-  }
   if (id === "workspace") {
     return (
       <svg {...common}>
@@ -81,12 +74,11 @@ function NavIcon({ id }: { id: TabId }) {
 }
 
 const NAV_ITEMS: { id: TabId; label: string; kbd: string }[] = [
-  { id: "explorer", label: "Files", kbd: "⌘1" },
-  { id: "workspace", label: "Code", kbd: "⌘2" },
-  { id: "replicas", label: "Backups", kbd: "⌘3" },
-  { id: "inbox", label: "Share", kbd: "⌘4" },
-  { id: "governance", label: "Team", kbd: "⌘5" },
-  { id: "dependencies", label: "Code Map", kbd: "⌘6" },
+  { id: "workspace", label: "Code", kbd: "⌘1" },
+  { id: "replicas", label: "Backups", kbd: "⌘2" },
+  { id: "inbox", label: "Share", kbd: "⌘3" },
+  { id: "governance", label: "Team", kbd: "⌘4" },
+  { id: "dependencies", label: "Code Map", kbd: "⌘5" },
 ];
 
 export function LeftRail({

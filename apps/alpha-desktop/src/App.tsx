@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "./api/tauri";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { DependenciesView } from "./components/DependenciesView";
-import { ExplorerView } from "./components/ExplorerView";
 import { GovernanceAuditView } from "./components/GovernanceAuditView";
 import { IdentityModal } from "./components/IdentityModal";
 import { InboxGrantsView } from "./components/InboxGrantsView";
@@ -397,20 +396,17 @@ export function App() {
         void handleLock();
       } else if ((e.metaKey || e.ctrlKey) && e.key === "1") {
         e.preventDefault();
-        setActiveTab("explorer");
+        setActiveTab("workspace");
       } else if ((e.metaKey || e.ctrlKey) && e.key === "2") {
         e.preventDefault();
-        setActiveTab("workspace");
+        setActiveTab("replicas");
       } else if ((e.metaKey || e.ctrlKey) && e.key === "3") {
         e.preventDefault();
-        setActiveTab("replicas");
+        setActiveTab("inbox");
       } else if ((e.metaKey || e.ctrlKey) && e.key === "4") {
         e.preventDefault();
-        setActiveTab("inbox");
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "5") {
-        e.preventDefault();
         setActiveTab("governance");
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "6") {
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "5") {
         e.preventDefault();
         setActiveTab("dependencies");
       }
@@ -422,45 +418,38 @@ export function App() {
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const base: PaletteAction[] = [
       {
-        id: "tab-explorer",
-        label: "Go to Files",
-        hint: "Repository file tree, visual map & details",
-        shortcut: "⌘1",
-        run: () => setActiveTab("explorer"),
-      },
-      {
         id: "tab-workspace",
-        label: "Go to Code",
-        hint: "Inline editor, uncommitted changes, Trash & commits",
-        shortcut: "⌘2",
+        label: "Go to Code & Files",
+        hint: "File tree, Visual Map, inline editor, viewers, Search & Commits",
+        shortcut: "⌘1",
         run: () => setActiveTab("workspace"),
       },
       {
         id: "tab-replicas",
         label: "Go to Backups",
         hint: "Device ID, backup servers & encrypted sync",
-        shortcut: "⌘3",
+        shortcut: "⌘2",
         run: () => setActiveTab("replicas"),
       },
       {
         id: "tab-inbox",
         label: "Go to Share",
         hint: "Private drops & expiring guest share links",
-        shortcut: "⌘4",
+        shortcut: "⌘3",
         run: () => setActiveTab("inbox"),
       },
       {
         id: "tab-gov",
         label: "Go to Team",
         hint: "Members, teams, branch rules, approvals & activity",
-        shortcut: "⌘5",
+        shortcut: "⌘4",
         run: () => setActiveTab("governance"),
       },
       {
         id: "tab-deps",
         label: "Go to Code Map",
         hint: "Interactive dependency graph & blast radius",
-        shortcut: "⌘6",
+        shortcut: "⌘5",
         run: () => setActiveTab("dependencies"),
       },
       {
@@ -687,7 +676,7 @@ export function App() {
         <main
           className="canvas-scroll"
           style={
-            activeTab === "workspace" || activeTab === "explorer" || activeTab === "dependencies"
+            activeTab === "workspace" || activeTab === "dependencies"
               ? { padding: 0, display: "flex", flexDirection: "column" }
               : undefined
           }
@@ -695,7 +684,7 @@ export function App() {
           <div
             className="canvas-inner"
             style={
-              activeTab === "workspace" || activeTab === "explorer" || activeTab === "dependencies"
+              activeTab === "workspace" || activeTab === "dependencies"
                 ? { maxWidth: "none", width: "100%", flex: 1, minHeight: 0, gap: 0 }
                 : undefined
             }
@@ -745,13 +734,6 @@ export function App() {
                   Review / Merge
                 </button>
               </div>
-            )}
-            {activeTab === "explorer" && (
-              <ExplorerView
-                status={status}
-                onCopy={copyText}
-                onNotify={(kind, title, detail) => pushToast({ kind, title, detail })}
-              />
             )}
             <div
               style={{

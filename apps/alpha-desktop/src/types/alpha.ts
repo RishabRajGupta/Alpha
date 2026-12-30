@@ -1,4 +1,4 @@
-export type TabId = "explorer" | "workspace" | "replicas" | "inbox" | "governance" | "dependencies";
+export type TabId = "workspace" | "replicas" | "inbox" | "governance" | "dependencies";
 
 export interface ApiError {
   code: string;
@@ -271,6 +271,27 @@ export interface IdentityReplaceReport {
   repos: IdentityReplaceRepoStatus[];
   canRetireOld: boolean;
   warning: string;
+}
+
+export interface SearchMatch {
+  path: string;
+  line: number;
+  column: number;
+  preview: string;
+}
+
+export interface BinaryFileData {
+  path: string;
+  mimeType: string;
+  sizeBytes: number;
+  bytes: number[];
+  isExecutableOrScript: boolean;
+}
+
+export interface MacAppInfo {
+  name: string;
+  bundlePath: string;
+  isDefault: boolean;
 }
 
 export interface SnapshotDiffFile {

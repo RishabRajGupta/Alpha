@@ -14,13 +14,66 @@ import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "../api/tauri";
-import type { FileTreeNode, RepoStatus, SnapshotInspect, SnapshotItem, TrashItem, WorkingDiff } from "../types/alpha";
+import type {
+  FileTreeNode,
+  MacAppInfo,
+  RepoStatus,
+  SearchMatch,
+  SnapshotInspect,
+  SnapshotItem,
+  TrashItem,
+  WorkingDiff,
+} from "../types/alpha";
 import {
   alphaSyntaxHighlightExtension,
   buildAlphaEditorTheme,
   languageInfoForFile,
 } from "./codeEditorTheme";
 import { EditorBufferManager } from "./editorBufferManager";
+import { VisualMapView } from "./ExplorerView";
+import { FileViewer } from "./FileViewer";
+
+function isBinaryViewerPath(relPath: string): boolean {
+  const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
+  return [
+    "pdf",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "svg",
+    "ico",
+    "bmp",
+    "mp3",
+    "wav",
+    "ogg",
+    "m4a",
+    "flac",
+    "aac",
+    "mp4",
+    "webm",
+    "mov",
+    "m4v",
+    "zip",
+    "tar",
+    "gz",
+    "wasm",
+    "exe",
+    "dmg",
+    "app",
+  ].includes(ext);
+}
+
+function previewKindForPath(relPath: string): "binary" | "markdown" | "json" | "csv" | "html" | null {
+  if (isBinaryViewerPath(relPath)) return "binary";
+  const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "md" || ext === "mdx") return "markdown";
+  if (ext === "json") return "json";
+  if (ext === "csv") return "csv";
+  if (ext === "html" || ext === "htm") return "html";
+  return null;
+}
 
 interface Props {
   status: RepoStatus;
@@ -87,16 +140,46 @@ export function WorkspaceView({
   onCopy,
   onWarn,
 }: Props) {
-  const [leftTab, setLeftTab] = useState<"files" | "changes" | "trash">("files");
+  const [leftTab, setLeftTab] = useState<"files" | "search" | "changes" | "trash">("files");
+  const [filesViewMode, setFilesViewMode] = useState<"tree" | "map">("tree");
+  const [leftPaneWidth, setLeftPaneWidth] = useState<number>(256);
+  const [draggingLeft, setDraggingLeft] = useState(false);
   const [tree, setTree] = useState<FileTreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeError, setTreeError] = useState<string | null>(null);
-  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
-  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCase, setSearchCase] = useState(false);
+  const [searchResults, setSearchResults] = useState<SearchMatch[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [quickOpenOpen, setQuickOpenOpen] = useState(false);
+  const [quickOpenQuery, setQuickOpenQuery] = useState("");
+  const [quickOpenIdx, setQuickOpenIdx] = useState(0);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    path: string;
+    isDir: boolean;
+  } | null>(null);
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [renameModal, setRenameModal] = useState<{
+    path: string;
+    value: string;
+    mode: "rename" | "move";
+  } | null>(null);
+  const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
+  const [openWithApps, setOpenWithApps] = useState<MacAppInfo[]>([]);
+  const [openWithOpen, setOpenWithOpen] = useState(false);
+  const [execWarning, setExecWarning] = useState<{
+    relPath: string;
+    appBundlePath?: string;
+  } | null>(null);
+  const [lastDeletedTrash, setLastDeletedTrash] = useState<TrashItem | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [createKind, setCreateKind] = useState<"file" | "dir" | null>(null);
   const [newPath, setNewPath] = useState("");
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
 
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [openTabs, setOpenTabs] = useState<string[]>([]);
@@ -294,6 +377,22 @@ export function WorkspaceView({
     setOpenTabs((prev) => (prev.includes(relPath) ? prev : [...prev, relPath]));
     setEditingPath(relPath);
     setEditorError(null);
+    setOpenWithOpen(false);
+    setFilesViewMode("tree");
+    const binaryMode = isBinaryViewerPath(relPath);
+    setViewMode(binaryMode ? "preview" : "edit");
+
+    void alphaApi
+      .repoListAppsForFile(relPath)
+      .then((apps) => setOpenWithApps(apps))
+      .catch(() => setOpenWithApps([]));
+
+    if (binaryMode) {
+      setEditorText("");
+      setEditorSavedText("");
+      setEditorLoading(false);
+      return;
+    }
 
     const cached = bufferMgrRef.current.getBuffer(relPath);
     if (cached && cached.text !== cached.savedText) {
@@ -312,13 +411,18 @@ export function WorkspaceView({
       setEditorSavedText(text);
     } catch (err) {
       if (!bufferMgrRef.current.isCurrentRead(seq)) return;
-      const msg =
-        err && typeof err === "object" && "message" in err
-          ? String((err as { message: string }).message)
-          : String(err);
-      setEditorError(msg);
-      setEditorText("");
-      setEditorSavedText("");
+      const msg = normalizeError(err).message;
+      // If a file is non-UTF-8 binary, fall back to built-in FileViewer instead of showing an error.
+      if (msg.toLowerCase().includes("binary")) {
+        setViewMode("preview");
+        setEditorText("");
+        setEditorSavedText("");
+        setEditorError(null);
+      } else {
+        setEditorError(msg);
+        setEditorText("");
+        setEditorSavedText("");
+      }
     } finally {
       if (bufferMgrRef.current.isCurrentRead(seq)) {
         setEditorLoading(false);
@@ -369,6 +473,72 @@ export function WorkspaceView({
       setEditorSaving(false);
     }
   };
+
+  useEffect(() => {
+    if (!draggingLeft) return;
+    document.documentElement.classList.add("is-resizing");
+    window.getSelection()?.removeAllRanges();
+    const onMove = (e: MouseEvent) => {
+      const container = document.querySelector(".split-panes")?.getBoundingClientRect();
+      const leftEdge = container ? container.left : 0;
+      const next = Math.max(200, Math.min(440, Math.round(e.clientX - leftEdge)));
+      setLeftPaneWidth(next);
+    };
+    const onUp = () => setDraggingLeft(false);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      document.documentElement.classList.remove("is-resizing");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [draggingLeft]);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setQuickOpenOpen((v) => !v);
+        setQuickOpenQuery("");
+        setQuickOpenIdx(0);
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        (e.key === "Backspace" || e.key === "Delete") &&
+        editingPath &&
+        !document.querySelector('[role="dialog"]') &&
+        document.activeElement?.tagName !== "TEXTAREA" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        !(document.activeElement as HTMLElement | null)?.closest(".cm-editor")
+      ) {
+        e.preventDefault();
+        setPendingDeletePath(editingPath);
+      } else if (e.key === "Escape") {
+        setContextMenu(null);
+        setOpenWithOpen(false);
+        if (quickOpenOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setQuickOpenOpen(false);
+        } else if (renameModal) {
+          setRenameModal(null);
+        } else if (pendingDeletePath) {
+          setPendingDeletePath(null);
+        } else if (execWarning) {
+          setExecWarning(null);
+        }
+      }
+    };
+    const onClickClose = () => {
+      setContextMenu(null);
+      setOpenWithOpen(false);
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    window.addEventListener("click", onClickClose);
+    return () => {
+      window.removeEventListener("keydown", onGlobalKey);
+      window.removeEventListener("click", onClickClose);
+    };
+  }, [editingPath, quickOpenOpen, renameModal, pendingDeletePath, execWarning]);
 
   useEffect(() => {
     if (!draggingRow) return;
@@ -540,7 +710,8 @@ export function WorkspaceView({
     if (!relPath) return;
     setPendingDeletePath(null);
     try {
-      await alphaApi.repoDeleteFile(relPath);
+      const trashed = await alphaApi.repoDeleteFile(relPath);
+      setLastDeletedTrash(trashed);
       if (editingPath === relPath || editingPath?.startsWith(`${relPath}/`)) {
         setEditingPath(null);
         setEditorText("");
@@ -551,6 +722,110 @@ export function WorkspaceView({
       void refreshWorkingDiff();
     } catch (err) {
       onWarn?.("Delete failed", normalizeError(err).message);
+    }
+  };
+
+  const handleUndoDelete = async () => {
+    if (!lastDeletedTrash) return;
+    const id = lastDeletedTrash.id;
+    setLastDeletedTrash(null);
+    await handleRestoreTrash(id);
+  };
+
+  const handleSearchFiles = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!searchQuery.trim()) {
+      setSearchResults([]);
+      return;
+    }
+    setSearching(true);
+    try {
+      const hits = await alphaApi.repoSearchFiles(searchQuery, searchCase);
+      setSearchResults(hits);
+    } catch (err) {
+      onWarn?.("Search failed", normalizeError(err).message);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleDuplicatePath = async (relPath: string) => {
+    const dotIdx = relPath.lastIndexOf(".");
+    const slashIdx = relPath.lastIndexOf("/");
+    const dest =
+      dotIdx > slashIdx
+        ? `${relPath.slice(0, dotIdx)}.copy${relPath.slice(dotIdx)}`
+        : `${relPath}.copy`;
+    try {
+      await alphaApi.repoCopyPath(relPath, dest);
+      await loadTree();
+      onRefreshStatus?.();
+      void refreshWorkingDiff();
+    } catch (err) {
+      onWarn?.("Duplicate failed", normalizeError(err).message);
+    }
+  };
+
+  const handlePasteIntoDir = async (targetDir: string) => {
+    if (!copiedPath) return;
+    const base = copiedPath.split("/").pop() ?? copiedPath;
+    const dest = targetDir ? `${targetDir}/${base}` : base;
+    try {
+      await alphaApi.repoCopyPath(copiedPath, dest);
+      await loadTree();
+      onRefreshStatus?.();
+      void refreshWorkingDiff();
+    } catch (err) {
+      onWarn?.("Paste failed", normalizeError(err).message);
+    }
+  };
+
+  const handleConfirmRenameMove = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameModal) return;
+    const nextPath = renameModal.value.trim();
+    if (!nextPath || nextPath === renameModal.path) {
+      setRenameModal(null);
+      return;
+    }
+    try {
+      await alphaApi.repoRenamePath(renameModal.path, nextPath);
+      if (editingPath === renameModal.path) {
+        setEditingPath(nextPath);
+        setOpenTabs((prev) => prev.map((p) => (p === renameModal.path ? nextPath : p)));
+      }
+      setRenameModal(null);
+      await loadTree();
+      onRefreshStatus?.();
+      void refreshWorkingDiff();
+    } catch (err) {
+      onWarn?.("Rename failed", normalizeError(err).message);
+    }
+  };
+
+  const isScriptOrExecExt = (relPath: string) => {
+    const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
+    return ["sh", "bash", "zsh", "fish", "command", "app", "exe", "bat", "cmd", "ps1", "py", "rb", "pl", "js", "mjs", "ts", "pkg", "dmg"].includes(ext);
+  };
+
+  const executeExternalOpen = async (relPath: string, appBundlePath?: string) => {
+    try {
+      if (appBundlePath) {
+        await alphaApi.repoOpenWithApp(relPath, appBundlePath);
+      } else {
+        const res = await alphaApi.repoOpenFile(relPath);
+        if (!res.opened) onWarn?.(res.message, relPath);
+      }
+    } catch (err) {
+      onWarn?.("Open failed", normalizeError(err).message);
+    }
+  };
+
+  const requestExternalOpen = (relPath: string, appBundlePath?: string, isExecHint?: boolean) => {
+    if (isExecHint || isScriptOrExecExt(relPath)) {
+      setExecWarning({ relPath, appBundlePath });
+    } else {
+      void executeExternalOpen(relPath, appBundlePath);
     }
   };
 
@@ -584,6 +859,11 @@ export function WorkspaceView({
               className="compact-row"
               style={{ paddingLeft: 8 + depth * 12, cursor: "pointer" }}
               onClick={() => setExpandedDirs((p) => ({ ...p, [node.path]: !p[node.path] }))}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setContextMenu({ x: e.clientX, y: e.clientY, path: node.path, isDir: true });
+              }}
             >
               <span className="truncate" style={{ fontSize: 13, color: "var(--text-secondary)" }}>
                 <span className="mono" style={{ marginRight: 6, color: "var(--text-muted)" }}>
@@ -607,6 +887,11 @@ export function WorkspaceView({
             background: active ? "rgba(99,102,241,0.14)" : undefined,
           }}
           onClick={() => void openFile(node.path)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setContextMenu({ x: e.clientX, y: e.clientY, path: node.path, isDir: false });
+          }}
           title={node.path}
         >
           <span
@@ -637,24 +922,31 @@ export function WorkspaceView({
 
   return (
     <div className="split-panes" style={{ position: "relative", userSelect: draggingRow ? "none" : undefined }}>
-      {/* Left Rail: Repo Files & Unsaved Changes */}
+      {/* Left Rail: Files, Search, Changes & Trash */}
       <section
         className="split-pane"
         style={{
-          width: 248,
+          width: leftPaneWidth,
           flexShrink: 0,
-          borderRight: "1px solid var(--border-hairline)",
           background: "rgba(9, 9, 11, 0.55)",
         }}
       >
-        <div className="pane-header" style={{ padding: "10px 12px" }}>
-          <div className="segmented" style={{ width: "100%" }}>
+        <div className="pane-header" style={{ padding: "8px 10px" }}>
+          <div className="segmented" style={{ width: "100%", gridTemplateColumns: "repeat(4, 1fr)" }}>
             <button
               type="button"
               className={leftTab === "files" ? "active" : ""}
               onClick={() => setLeftTab("files")}
             >
               Files
+            </button>
+            <button
+              type="button"
+              className={leftTab === "search" ? "active" : ""}
+              onClick={() => setLeftTab("search")}
+              title="Search across files"
+            >
+              Search
             </button>
             <button
               type="button"
@@ -666,7 +958,7 @@ export function WorkspaceView({
               }}
               title="Uncommitted Changes"
             >
-              Uncommitted ({status.changes.length})
+              Git ({status.changes.length})
             </button>
             <button
               type="button"
@@ -684,18 +976,18 @@ export function WorkspaceView({
 
         {leftTab === "files" && (
           <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border-hairline)", display: "flex", flexDirection: "column", gap: 6 }}>
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
               <input
                 className="input"
-                style={{ height: 30, fontSize: 12.5, flex: 1 }}
-                placeholder="Filter files…"
+                style={{ height: 28, fontSize: 12.5, flex: 1, minWidth: 0 }}
+                placeholder="Filter… (⌘P)"
                 value={fileQuery}
                 onChange={(e) => setFileQuery(e.target.value)}
               />
               <button
                 type="button"
                 className="icon-btn shrink-0"
-                style={{ height: 30, width: 30, fontSize: 14 }}
+                style={{ height: 28, width: 28, fontSize: 14 }}
                 onClick={() => setCreateKind((k) => (k === "file" ? null : "file"))}
                 title="New File"
                 aria-label="New File"
@@ -705,13 +997,59 @@ export function WorkspaceView({
               <button
                 type="button"
                 className="icon-btn shrink-0"
-                style={{ height: 30, width: 30, fontSize: 12 }}
+                style={{ height: 28, width: 28, fontSize: 12 }}
                 onClick={() => setCreateKind((k) => (k === "dir" ? null : "dir"))}
                 title="New Folder"
                 aria-label="New Folder"
               >
                 📁
               </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <div className="seg-tabs" style={{ padding: 2 }}>
+                <button
+                  type="button"
+                  className={`seg-tab ${filesViewMode === "tree" ? "active" : ""}`}
+                  style={{ padding: "2px 8px", fontSize: 11.5 }}
+                  onClick={() => setFilesViewMode("tree")}
+                >
+                  Tree
+                </button>
+                <button
+                  type="button"
+                  className={`seg-tab ${filesViewMode === "map" ? "active" : ""}`}
+                  style={{ padding: "2px 8px", fontSize: 11.5 }}
+                  onClick={() => setFilesViewMode("map")}
+                >
+                  Map
+                </button>
+              </div>
+              <div style={{ display: "flex", gap: 4 }}>
+                {lastDeletedTrash && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: "2px 6px", fontSize: 11 }}
+                    onClick={() => void handleUndoDelete()}
+                    title={`Restore ${lastDeletedTrash.name}`}
+                  >
+                    Undo
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ padding: "2px 6px", fontSize: 11 }}
+                  onClick={() => {
+                    setQuickOpenOpen(true);
+                    setQuickOpenQuery("");
+                    setQuickOpenIdx(0);
+                  }}
+                  title="Quick Open (⌘P)"
+                >
+                  ⌘P
+                </button>
+              </div>
             </div>
             {createKind && (
               <form onSubmit={(e) => void handleCreatePath(e)} style={{ display: "flex", gap: 6 }}>
@@ -770,6 +1108,59 @@ export function WorkspaceView({
             ) : (
               renderTreeNodes(tree)
             )
+          ) : leftTab === "search" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "8px 10px" }}>
+              <form onSubmit={(e) => void handleSearchFiles(e)} style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="input"
+                  style={{ height: 28, fontSize: 12.5, flex: 1, minWidth: 0 }}
+                  placeholder="Search across files…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className={`btn btn-sm ${searchCase ? "btn-primary" : "btn-secondary"}`}
+                  style={{ padding: "0 7px" }}
+                  onClick={() => setSearchCase((c) => !c)}
+                  title="Match Case"
+                >
+                  Aa
+                </button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={searching}>
+                  {searching ? "…" : "Go"}
+                </button>
+              </form>
+              {searchResults.length === 0 ? (
+                <div style={{ padding: 14, fontSize: 12.5, color: "var(--text-muted)", textAlign: "center" }}>
+                  {searchQuery.trim() ? "No matches found." : "Enter text to search across repository files."}
+                </div>
+              ) : (
+                searchResults.map((hit, idx) => (
+                  <button
+                    key={`${hit.path}:${hit.line}:${idx}`}
+                    type="button"
+                    className="compact-row"
+                    style={{
+                      width: "100%",
+                      flexDirection: "column",
+                      alignItems: "flex-start",
+                      gap: 2,
+                      padding: "6px 6px",
+                      textAlign: "left",
+                    }}
+                    onClick={() => void openFile(hit.path)}
+                  >
+                    <span className="mono truncate" style={{ fontSize: 11.5, color: "var(--text-primary)", width: "100%" }}>
+                      {hit.path}:{hit.line}
+                    </span>
+                    <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-muted)", width: "100%" }}>
+                      {hit.preview}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
           ) : leftTab === "trash" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -860,12 +1251,37 @@ export function WorkspaceView({
         </div>
       </section>
 
-      {/* Center Pane: Inline Code Editor + Bottom Commit Bar */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        title="Drag to resize left panel"
+        className={`split-resizer ${draggingLeft ? "dragging" : ""}`}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          window.getSelection()?.removeAllRanges();
+          setDraggingLeft(true);
+        }}
+      />
+
+      {/* Center Pane: Inline Code Editor / Viewer / Visual Map + Bottom Commit Bar */}
       <section
         className="split-pane"
         style={{ flex: 1, minWidth: 320 }}
       >
-        {editingPath ? (
+        {leftTab === "files" && filesViewMode === "map" ? (
+          <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+            <VisualMapView
+              nodes={tree}
+              expanded={expandedDirs}
+              selectedPath={editingPath}
+              onToggleDir={(p) => setExpandedDirs((prev) => ({ ...prev, [p]: !prev[p] }))}
+              onSelect={(n) => {
+                if (!n.isDir) void openFile(n.path);
+              }}
+              onOpenFile={(p) => void openFile(p)}
+            />
+          </div>
+        ) : editingPath ? (
           <>
             <div className="pane-header" style={{ padding: "8px 14px", gap: 8 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, overflowX: "auto", flex: 1 }}>
@@ -933,15 +1349,106 @@ export function WorkspaceView({
                   );
                 })}
               </div>
-              <div style={{ display: "flex", gap: 6 }} className="shrink-0">
+              <div style={{ display: "flex", gap: 6, alignItems: "center", position: "relative" }} className="shrink-0">
+                {previewKindForPath(editingPath) && !isBinaryViewerPath(editingPath) && (
+                  <div className="seg-tabs" style={{ padding: 2 }}>
+                    <button
+                      type="button"
+                      className={`seg-tab ${viewMode === "edit" ? "active" : ""}`}
+                      style={{ padding: "2px 8px", fontSize: 11.5 }}
+                      onClick={() => setViewMode("edit")}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-tab ${viewMode === "preview" ? "active" : ""}`}
+                      style={{ padding: "2px 8px", fontSize: 11.5 }}
+                      onClick={() => setViewMode("preview")}
+                    >
+                      Preview
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={!editorDirty || editorSaving}
-                  onClick={() => void saveFile()}
+                  className="btn btn-secondary btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenWithOpen((v) => !v);
+                  }}
                 >
-                  {editorSaving ? "Saving…" : editorDirty ? "Save ⌘S" : "Saved"}
+                  Open With ▾
                 </button>
+                {openWithOpen && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      position: "absolute",
+                      top: "100%",
+                      right: 0,
+                      marginTop: 6,
+                      width: 230,
+                      zIndex: 90,
+                      background: "#16171d",
+                      border: "1px solid var(--border-strong)",
+                      borderRadius: "var(--radius-md)",
+                      padding: 6,
+                      boxShadow: "0 16px 40px rgba(0,0,0,0.6)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 2,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="compact-row"
+                      style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+                      onClick={() => {
+                        setOpenWithOpen(false);
+                        requestExternalOpen(editingPath);
+                      }}
+                    >
+                      System Default App
+                    </button>
+                    {openWithApps.map((app) => (
+                      <button
+                        key={app.bundlePath}
+                        type="button"
+                        className="compact-row"
+                        style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+                        onClick={() => {
+                          setOpenWithOpen(false);
+                          requestExternalOpen(editingPath, app.bundlePath);
+                        }}
+                      >
+                        <span className="truncate">{app.name}</span>
+                        {app.isDefault && <span className="muted" style={{ fontSize: 11 }}>Default</span>}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="compact-row"
+                      style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5, borderTop: "1px solid var(--border-hairline)", marginTop: 2 }}
+                      onClick={() => {
+                        setOpenWithOpen(false);
+                        void alphaApi.repoRevealFile(editingPath);
+                      }}
+                    >
+                      Reveal in Finder
+                    </button>
+                  </div>
+                )}
+                {viewMode === "edit" && !isBinaryViewerPath(editingPath) && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!editorDirty || editorSaving}
+                    onClick={() => void saveFile()}
+                  >
+                    {editorSaving ? "Saving…" : editorDirty ? "Save ⌘S" : "Saved"}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -951,7 +1458,15 @@ export function WorkspaceView({
                 </button>
               </div>
             </div>
-            {editorLoading ? (
+            {viewMode === "preview" && previewKindForPath(editingPath) ? (
+              <FileViewer
+                relPath={editingPath}
+                textContent={editorText}
+                mode={previewKindForPath(editingPath) ?? "binary"}
+                onOpenWithRequest={(p, appPath, isExec) => requestExternalOpen(p, appPath, isExec)}
+                onReveal={(p) => void alphaApi.repoRevealFile(p)}
+              />
+            ) : editorLoading ? (
               <div style={{ padding: 20, fontSize: 13.5, color: "var(--text-muted)" }}>
                 Loading file…
               </div>
@@ -1418,6 +1933,316 @@ export function WorkspaceView({
         )}
 
         </aside>
+      )}
+
+      {contextMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: Math.min(contextMenu.x, window.innerWidth - 220),
+            top: Math.min(contextMenu.y, window.innerHeight - 320),
+            width: 210,
+            zIndex: 210,
+            background: "#16171d",
+            border: "1px solid var(--border-strong)",
+            borderRadius: "var(--radius-md)",
+            padding: 6,
+            boxShadow: "0 18px 44px rgba(0, 0, 0, 0.7)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 2,
+          }}
+        >
+          {!contextMenu.isDir && (
+            <button
+              type="button"
+              className="compact-row"
+              style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+              onClick={() => {
+                const p = contextMenu.path;
+                setContextMenu(null);
+                void openFile(p);
+              }}
+            >
+              Open in Built-in Viewer
+            </button>
+          )}
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+            onClick={() => {
+              const dir = contextMenu.isDir
+                ? contextMenu.path
+                : contextMenu.path.split("/").slice(0, -1).join("/");
+              setContextMenu(null);
+              setCreateKind("file");
+              setNewPath(dir ? `${dir}/` : "");
+            }}
+          >
+            New File…
+          </button>
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+            onClick={() => {
+              const dir = contextMenu.isDir
+                ? contextMenu.path
+                : contextMenu.path.split("/").slice(0, -1).join("/");
+              setContextMenu(null);
+              setCreateKind("dir");
+              setNewPath(dir ? `${dir}/` : "");
+            }}
+          >
+            New Folder…
+          </button>
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+            onClick={() => {
+              const p = contextMenu.path;
+              setContextMenu(null);
+              setRenameModal({ path: p, value: p, mode: "rename" });
+            }}
+          >
+            Rename…
+          </button>
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+            onClick={() => {
+              const p = contextMenu.path;
+              setContextMenu(null);
+              setRenameModal({ path: p, value: p, mode: "move" });
+            }}
+          >
+            Move…
+          </button>
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+            onClick={() => {
+              const p = contextMenu.path;
+              setContextMenu(null);
+              void handleDuplicatePath(p);
+            }}
+          >
+            Duplicate
+          </button>
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+            onClick={() => {
+              setCopiedPath(contextMenu.path);
+              setContextMenu(null);
+            }}
+          >
+            Copy
+          </button>
+          {copiedPath && (
+            <button
+              type="button"
+              className="compact-row"
+              style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+              onClick={() => {
+                const dir = contextMenu.isDir
+                  ? contextMenu.path
+                  : contextMenu.path.split("/").slice(0, -1).join("/");
+                setContextMenu(null);
+                void handlePasteIntoDir(dir);
+              }}
+            >
+              Paste Here
+            </button>
+          )}
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5 }}
+            onClick={() => {
+              const p = contextMenu.path;
+              setContextMenu(null);
+              void alphaApi.repoRevealFile(p);
+            }}
+          >
+            Reveal in Finder
+          </button>
+          <button
+            type="button"
+            className="compact-row"
+            style={{ width: "100%", textAlign: "left", padding: "6px 8px", fontSize: 12.5, color: "var(--rose-text)", borderTop: "1px solid var(--border-hairline)", marginTop: 2 }}
+            onClick={() => {
+              const p = contextMenu.path;
+              setContextMenu(null);
+              setPendingDeletePath(p);
+            }}
+          >
+            Move to Trash (⌘⌫)
+          </button>
+        </div>
+      )}
+
+      {quickOpenOpen && (() => {
+        const allFiles = flattenFiles(tree);
+        const q = quickOpenQuery.trim().toLowerCase();
+        const matches = (q
+          ? allFiles.filter((f) => f.path.toLowerCase().includes(q))
+          : allFiles
+        ).slice(0, 40);
+        return (
+          <div
+            className="modal-backdrop"
+            onClick={() => setQuickOpenOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setQuickOpenIdx((i) => (matches.length ? (i + 1) % matches.length : 0));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setQuickOpenIdx((i) => (matches.length ? (i - 1 + matches.length) % matches.length : 0));
+              } else if (e.key === "Enter" && matches[quickOpenIdx]) {
+                e.preventDefault();
+                const chosen = matches[quickOpenIdx].path;
+                setQuickOpenOpen(false);
+                void openFile(chosen);
+              }
+            }}
+          >
+            <div className="palette-card" style={{ background: "#121318" }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--border-hairline)" }}>
+                <input
+                  autoFocus
+                  className="input"
+                  placeholder="Quick Open file by name or path… (⌘P)"
+                  value={quickOpenQuery}
+                  onChange={(e) => {
+                    setQuickOpenQuery(e.target.value);
+                    setQuickOpenIdx(0);
+                  }}
+                  style={{ border: "none", background: "transparent", width: "100%" }}
+                />
+              </div>
+              <div className="list-stack" style={{ maxHeight: 340, overflowY: "auto", padding: 8 }}>
+                {matches.length === 0 ? (
+                  <div className="empty-state">No matching files</div>
+                ) : (
+                  matches.map((f, idx) => (
+                    <button
+                      key={f.path}
+                      type="button"
+                      onClick={() => {
+                        setQuickOpenOpen(false);
+                        void openFile(f.path);
+                      }}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        width: "100%",
+                        flexShrink: 0,
+                        padding: "8px 12px",
+                        borderRadius: "var(--radius-sm)",
+                        background: idx === quickOpenIdx ? "var(--accent-bg)" : "transparent",
+                        textAlign: "left",
+                      }}
+                    >
+                      <span className="mono truncate" style={{ fontSize: 12.5 }}>{f.path}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {renameModal && (
+        <div className="modal-backdrop" style={{ paddingTop: 0, alignItems: "center" }} onClick={() => setRenameModal(null)}>
+          <form
+            role="dialog"
+            aria-modal="true"
+            onSubmit={(e) => void handleConfirmRenameMove(e)}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(440px, 90vw)",
+              background: "#121318",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "var(--radius-lg)",
+              padding: 20,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600 }}>
+              {renameModal.mode === "move" ? "Move File or Folder" : "Rename File or Folder"}
+            </div>
+            <input
+              autoFocus
+              className="input mono"
+              value={renameModal.value}
+              onChange={(e) => setRenameModal((prev) => (prev ? { ...prev, value: e.target.value } : null))}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setRenameModal(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary">
+                {renameModal.mode === "move" ? "Move" : "Rename"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {execWarning && (
+        <div className="modal-backdrop" style={{ paddingTop: 0, alignItems: "center" }} onClick={() => setExecWarning(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(440px, 90vw)",
+              background: "#121318",
+              border: "1px solid var(--amber-border)",
+              borderRadius: "var(--radius-lg)",
+              padding: 20,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600, color: "var(--amber-text)" }}>
+              Open Script or Executable Externally?
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              <span className="mono" style={{ color: "var(--text-primary)" }}>{execWarning.relPath}</span>{" "}
+              is a script or executable file. Opening it in an external application may run code on your Mac.
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setExecWarning(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const req = execWarning;
+                  setExecWarning(null);
+                  void executeExternalOpen(req.relPath, req.appBundlePath);
+                }}
+              >
+                Open Externally
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {pendingDeletePath && (

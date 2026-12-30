@@ -1001,3 +1001,28 @@ fn replace_identity_rewraps_and_verifies_repos_without_auto_deleting_old() {
         1
     );
 }
+
+#[test]
+fn rename_copy_and_search_enforce_repo_root_boundaries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(
+        dir.path().join("src/a.rs"),
+        "pub fn alpha_magic() -> i32 { 42 }\n",
+    )
+    .expect("write");
+
+    repo_copy_path_in_root(dir.path(), "src/a.rs", "src/a_copy.rs").expect("copy");
+    assert!(dir.path().join("src/a_copy.rs").exists());
+
+    repo_rename_path_in_root(dir.path(), "src/a_copy.rs", "src/b.rs").expect("rename");
+    assert!(!dir.path().join("src/a_copy.rs").exists());
+    assert!(dir.path().join("src/b.rs").exists());
+
+    let hits = repo_search_files_in_root(dir.path(), "alpha_magic", true).expect("search");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].line, 1);
+
+    assert!(repo_rename_path_in_root(dir.path(), "src/b.rs", "../escape.rs").is_err());
+    assert!(repo_copy_path_in_root(dir.path(), "src/b.rs", ".alpha/secret").is_err());
+}

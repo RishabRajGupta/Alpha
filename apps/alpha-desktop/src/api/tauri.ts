@@ -139,6 +139,18 @@ export const alphaApi = {
   repoCreateFile: (relPath: string, isDir: boolean) =>
     call<void>("repo_create_file", { relPath, isDir }),
   repoDeleteFile: (relPath: string) => call<import("../types/alpha").TrashItem>("repo_delete_file", { relPath }),
+  repoRenamePath: (oldRel: string, newRel: string) =>
+    call<void>("repo_rename_path", { oldRel, newRel }),
+  repoCopyPath: (srcRel: string, destRel: string) =>
+    call<void>("repo_copy_path", { srcRel, destRel }),
+  repoSearchFiles: (query: string, caseSensitive = false) =>
+    call<import("../types/alpha").SearchMatch[]>("repo_search_files", { query, caseSensitive }),
+  repoReadFileBytes: (relPath: string) =>
+    call<import("../types/alpha").BinaryFileData>("repo_read_file_bytes", { relPath }),
+  repoListAppsForFile: (relPath: string) =>
+    call<import("../types/alpha").MacAppInfo[]>("repo_list_apps_for_file", { relPath }),
+  repoOpenWithApp: (relPath: string, appBundlePath: string) =>
+    call<void>("repo_open_with_app", { relPath, appBundlePath }),
   repoTrashList: () => call<import("../types/alpha").TrashItem[]>("repo_trash_list"),
   repoTrashRestore: (trashId: string) => call<string>("repo_trash_restore", { trashId }),
   repoTrashPurge: (trashId?: string) => call<number>("repo_trash_purge", { trashId: trashId ?? null }),

@@ -6212,6 +6212,419 @@ pub fn repo_trash_purge_in_root(
     }
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchMatchDto {
+    pub path: String,
+    pub line: usize,
+    pub column: usize,
+    pub preview: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryFileDto {
+    pub path: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub bytes: Vec<u8>,
+    pub is_executable_or_script: bool,
+}
+
+fn is_executable_or_script_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        ext.as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "command"
+            | "app"
+            | "exe"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "py"
+            | "rb"
+            | "pl"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "mts"
+            | "pkg"
+            | "dmg"
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(path)
+            && !meta.is_dir()
+            && (meta.permissions().mode() & 0o111) != 0
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn mime_type_for_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "md" | "mdx" => "text/markdown",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn repo_rename_path_in_root(
+    repo_path: &Path,
+    old_rel: &str,
+    new_rel: &str,
+) -> Result<(), ApiError> {
+    let old_p = validate_safe_rel_path(old_rel)?;
+    let new_p = validate_safe_rel_path(new_rel)?;
+    let root = fs::canonicalize(repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let src = fs::canonicalize(root.join(&old_p))
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    if !src.starts_with(&root) || src == root {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: source escapes repository root",
+        ));
+    }
+    let dest = root.join(&new_p);
+    if dest.exists() {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: destination already exists",
+        ));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        let canon_parent = fs::canonicalize(parent)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        if !canon_parent.starts_with(&root) {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: destination escapes repository root",
+            ));
+        }
+    }
+    fs::rename(&src, &dest).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), ApiError> {
+    fs::create_dir_all(dst).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    for entry in fs::read_dir(src)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?
+        .flatten()
+    {
+        let p = entry.path();
+        if entry.file_name().to_string_lossy() == REPO_DIR_NAME {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if p.is_dir() {
+            copy_dir_recursive(&p, &target)?;
+        } else {
+            fs::copy(&p, &target)
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn repo_copy_path_in_root(
+    repo_path: &Path,
+    src_rel: &str,
+    dest_rel: &str,
+) -> Result<(), ApiError> {
+    let src_p = validate_safe_rel_path(src_rel)?;
+    let dest_p = validate_safe_rel_path(dest_rel)?;
+    let root = fs::canonicalize(repo_path)
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    let src = fs::canonicalize(root.join(&src_p))
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+    if !src.starts_with(&root) || src == root {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: source escapes repository root",
+        ));
+    }
+    let dest = root.join(&dest_p);
+    if dest.exists() {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-STORE-001: destination already exists",
+        ));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        let canon_parent = fs::canonicalize(parent)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        if !canon_parent.starts_with(&root) {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: destination escapes repository root",
+            ));
+        }
+    }
+    if src.is_dir() {
+        copy_dir_recursive(&src, &dest)
+    } else {
+        fs::copy(&src, &dest)
+            .map(|_| ())
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
+    }
+}
+
+pub fn repo_search_files_in_root(
+    repo_path: &Path,
+    query: &str,
+    case_sensitive: bool,
+) -> Result<Vec<SearchMatchDto>, ApiError> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let needle = if case_sensitive {
+        q.to_string()
+    } else {
+        q.to_lowercase()
+    };
+    let mut matches = Vec::new();
+    let mut stack = vec![repo_path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == REPO_DIR_NAME || name == ".git" || name == "target" || name == "node_modules"
+            {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&p) else {
+                continue;
+            };
+            if meta.len() > 512 * 1024 {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&p) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            let rel = p
+                .strip_prefix(repo_path)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or(name);
+            for (idx, line) in text.lines().enumerate() {
+                let hay = if case_sensitive {
+                    line.to_string()
+                } else {
+                    line.to_lowercase()
+                };
+                if let Some(col) = hay.find(&needle) {
+                    let preview = if line.len() > 160 {
+                        format!("{}…", &line[..160])
+                    } else {
+                        line.to_string()
+                    };
+                    matches.push(SearchMatchDto {
+                        path: rel.clone(),
+                        line: idx + 1,
+                        column: col + 1,
+                        preview,
+                    });
+                    if matches.len() >= 250 {
+                        return Ok(matches);
+                    }
+                }
+            }
+        }
+    }
+    Ok(matches)
+}
+
+#[tauri::command]
+async fn repo_rename_path(
+    app: tauri::AppHandle,
+    old_rel: String,
+    new_rel: String,
+) -> Result<(), ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        repo_rename_path_in_root(&repo_path, &old_rel, &new_rel)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_copy_path(
+    app: tauri::AppHandle,
+    src_rel: String,
+    dest_rel: String,
+) -> Result<(), ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        repo_copy_path_in_root(&repo_path, &src_rel, &dest_rel)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_search_files(
+    app: tauri::AppHandle,
+    query: String,
+    case_sensitive: Option<bool>,
+) -> Result<Vec<SearchMatchDto>, ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        repo_search_files_in_root(&repo_path, &query, case_sensitive.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_read_file_bytes(
+    app: tauri::AppHandle,
+    rel_path: String,
+) -> Result<BinaryFileDto, ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_existing_safe_path(&repo_path, &rel_path)?;
+        let meta = fs::metadata(&target)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        if meta.len() > 32 * 1024 * 1024 {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: file exceeds 32 MB viewer limit",
+            ));
+        }
+        let bytes =
+            fs::read(&target).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
+        Ok(BinaryFileDto {
+            path: rel_path,
+            mime_type: mime_type_for_path(&target).to_string(),
+            size_bytes: meta.len(),
+            bytes,
+            is_executable_or_script: is_executable_or_script_path(&target),
+        })
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_list_apps_for_file(
+    app: tauri::AppHandle,
+    rel_path: String,
+) -> Result<Vec<alpha_macos::MacAppInfo>, ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_existing_safe_path(&repo_path, &rel_path)?;
+        Ok(alpha_macos::list_apps_for_file(&target))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn repo_open_with_app(
+    app: tauri::AppHandle,
+    rel_path: String,
+    app_bundle_path: String,
+) -> Result<(), ApiError> {
+    let repo_path = {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        require_session(&mut vault)?.repo_path.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_existing_safe_path(&repo_path, &rel_path)?;
+        let app_path = PathBuf::from(&app_bundle_path);
+        if !app_path.exists() {
+            return Err(ApiError::from_msg(
+                "ALPHA-E-STORE-001: application not found",
+            ));
+        }
+        alpha_macos::open_file_with_app(&target, &app_path)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-001: {e}")))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
 #[tauri::command]
 async fn repo_delete_file(
     app: tauri::AppHandle,
@@ -6941,6 +7354,12 @@ pub fn run() {
             repo_open_file,
             repo_create_file,
             repo_delete_file,
+            repo_rename_path,
+            repo_copy_path,
+            repo_search_files,
+            repo_read_file_bytes,
+            repo_list_apps_for_file,
+            repo_open_with_app,
             repo_trash_list,
             repo_trash_restore,
             repo_trash_purge,
