@@ -8,6 +8,7 @@ import type {
   RepoStatus,
 } from "../types/alpha";
 import type { SidebarMode } from "./LeftRail";
+import { AlphaLogo } from "./AlphaLogo";
 import { ShortcutEditor } from "./ShortcutEditor";
 import {
   DEFAULT_SETTINGS,
@@ -19,7 +20,7 @@ import {
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; keywords: string }> = [
   { id: "general", label: "General", keywords: "open last project restore tabs confirm delete" },
-  { id: "appearance", label: "Appearance", keywords: "accent color text size font weight density sidebar reduce motion" },
+  { id: "appearance", label: "Appearance", keywords: "theme dark light midnight system accent color text size font weight density sidebar reduce motion" },
   { id: "editor", label: "Editor", keywords: "font size line height tab width spaces wrap line numbers autosave delay trim trailing line endings" },
   { id: "files", label: "Files", keywords: "hidden dotfiles ignore patterns default app trash retention recycle bin" },
   { id: "vcs", label: "Version Control", keywords: "default branch commit review diff unified split" },
@@ -496,6 +497,44 @@ export function SettingsPage({
 
             {section === "appearance" && (
               <>
+                <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>Theme</span>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10 }}>
+                    {(
+                      [
+                        { id: "dark", label: "Dark", desc: "VS Code Dark+", logo: "dark" },
+                        { id: "light", label: "Light", desc: "macOS Light", logo: "light" },
+                        { id: "midnight", label: "Midnight", desc: "Deep Obsidian", logo: "dark" },
+                        { id: "system", label: "System", desc: "Match macOS", logo: "dark" },
+                      ] as const
+                    ).map((t) => {
+                      const active = settings.theme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => set("theme", t.id)}
+                          style={{
+                            padding: "10px 8px",
+                            borderRadius: "var(--radius-md)",
+                            border: active ? "1.5px solid var(--accent)" : "1px solid var(--border-hairline)",
+                            background: active ? "var(--accent-bg)" : "var(--bg-elevated)",
+                            cursor: "pointer",
+                            display: "flex",
+                            flexDirection: "column",
+                            alignItems: "center",
+                            gap: 6,
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          <AlphaLogo size={34} variant={t.logo} />
+                          <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t.label}</span>
+                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{t.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div className="list-row">
                   <span>Accent color</span>
                   <select

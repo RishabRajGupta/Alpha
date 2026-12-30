@@ -9,6 +9,7 @@ interface Props {
   projects: ProjectIndexItem[];
   identity: IdentityStatus;
   busy: boolean;
+  logoVariant?: "dark" | "light";
   onUnlock: (path: string, passphrase: string) => Promise<void>;
   onInit: (
     path: string,
@@ -27,6 +28,7 @@ export function UnlockScreen({
   projects,
   identity,
   busy,
+  logoVariant = "dark",
   onUnlock,
   onInit,
   onJoin,
@@ -165,7 +167,7 @@ export function UnlockScreen({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            <AlphaLogo size={48} />
+            <AlphaLogo size={48} variant={logoVariant} />
             <div>
               <h1 className="view-title" style={{ fontSize: 24, letterSpacing: "-0.03em" }}>
                 Alpha

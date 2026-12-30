@@ -41,14 +41,22 @@ const EDITOR_FONTS: Record<"sf-mono" | "menlo" | "jetbrains", string> = {
 export function buildAlphaEditorTheme(
   fontSizePx: number,
   fontFamily: "sf-mono" | "menlo" | "jetbrains" = "sf-mono",
-  lineHeight = 1.5
+  lineHeight = 1.5,
+  themeMode: "dark" | "light" | "midnight" = "dark"
 ): Extension {
+  const isLight = themeMode === "light";
+  const bg = isLight ? "#ffffff" : themeMode === "midnight" ? "#0d0e14" : "#1f1f1f";
+  const fg = isLight ? "#111827" : "#cccccc";
+  const gutterFg = isLight ? "#6b7280" : "#858585";
+  const activeBg = isLight ? "rgba(15, 23, 42, 0.04)" : "rgba(255, 255, 255, 0.04)";
+  const caretColor = isLight ? "#111827" : "#ffffff";
+
   return EditorView.theme(
     {
       "&": {
         height: "100%",
-        backgroundColor: "#1f1f1f",
-        color: "#cccccc",
+        backgroundColor: bg,
+        color: fg,
         fontSize: `${fontSizePx}px`,
         fontWeight: "400",
         fontFamily: EDITOR_FONTS[fontFamily] ?? EDITOR_FONTS["sf-mono"],
@@ -58,30 +66,28 @@ export function buildAlphaEditorTheme(
         fontFamily: "inherit",
         lineHeight: String(lineHeight),
       },
+      ".cm-gutters": {
+        backgroundColor: bg,
+        color: gutterFg,
+        borderRight: isLight ? "1px solid rgba(15, 23, 42, 0.08)" : "1px solid rgba(255, 255, 255, 0.06)",
+        paddingRight: "6px",
+      },
+      ".cm-activeLine": {
+        backgroundColor: activeBg,
+      },
+      ".cm-activeLineGutter": {
+        backgroundColor: activeBg,
+        color: fg,
+      },
+      ".cm-cursor, .cm-dropCursor": {
+        borderLeftColor: caretColor,
+      },
       ".cm-content": {
         padding: "10px 0",
         caretColor: "#818cf8",
       },
-      ".cm-cursor, .cm-dropCursor": {
-        borderLeftColor: "#818cf8",
-        borderLeftWidth: "2px",
-      },
       "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
         backgroundColor: "rgba(99, 102, 241, 0.28)",
-      },
-      ".cm-activeLine": {
-        backgroundColor: "rgba(255, 255, 255, 0.04)",
-      },
-      ".cm-gutters": {
-        backgroundColor: "#1f1f1f",
-        color: "#858585",
-        borderRight: "1px solid rgba(255, 255, 255, 0.07)",
-        fontVariantNumeric: "tabular-nums",
-        userSelect: "none",
-      },
-      ".cm-activeLineGutter": {
-        backgroundColor: "rgba(255, 255, 255, 0.04)",
-        color: "#a1a1aa",
       },
       ".cm-foldGutter .cm-gutterElement": {
         padding: "0 4px",

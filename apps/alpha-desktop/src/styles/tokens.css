@@ -1764,3 +1764,33 @@ html.density-compact .card {
     corner-shape: squircle;
   }
 }
+
+html[data-theme="light"] {
+  --bg-chrome-solid: #f3f4f6;
+  --bg-chrome: rgba(243, 244, 246, 0.94);
+  --bg-canvas: #ffffff;
+  --bg-elevated: #f8fafc;
+  --bg-hover: #e5e7eb;
+  --bg-input: #f1f5f9;
+  --border-hairline: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --emerald-text: #059669;
+  --amber-text: #d97706;
+  --rose-text: #e11d48;
+}
+
+html[data-theme="midnight"] {
+  --bg-chrome-solid: #09090b;
+  --bg-chrome: rgba(9, 9, 11, 0.94);
+  --bg-canvas: #0d0e14;
+  --bg-elevated: #131520;
+  --bg-hover: #1b1e2e;
+  --bg-input: #171926;
+  --text-primary: #e4e4e7;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+}

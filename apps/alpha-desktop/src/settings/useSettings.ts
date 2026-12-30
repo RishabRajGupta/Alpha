@@ -17,6 +17,7 @@ export interface AlphaSettings {
   restoreTabs: boolean;
   confirmBeforeDelete: boolean;
   // Appearance
+  theme: "dark" | "light" | "midnight" | "system";
   accent: "indigo" | "blue" | "emerald" | "violet";
   uiTextSize: number;
   uiFontWeight: 400 | 500;
@@ -62,6 +63,7 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
   openLastProject: true,
   restoreTabs: true,
   confirmBeforeDelete: true,
+  theme: "dark",
   accent: "indigo",
   uiTextSize: 13.5,
   uiFontWeight: 400,
@@ -99,7 +101,7 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
 
 export const SECTION_SETTING_KEYS: Record<SettingsSection, Array<keyof AlphaSettings>> = {
   general: ["openLastProject", "restoreTabs", "confirmBeforeDelete"],
-  appearance: ["accent", "uiTextSize", "uiFontWeight", "density", "reduceMotion"],
+  appearance: ["theme", "accent", "uiTextSize", "uiFontWeight", "density", "reduceMotion"],
   editor: [
     "editorFontFamily",
     "editorFontSize",
@@ -164,9 +166,20 @@ const ACCENT_MAP: Record<AlphaSettings["accent"], { accent: string; hover: strin
   violet: { accent: "#8b5cf6", hover: "#7c3aed", bg: "rgba(139, 92, 246, 0.14)" },
 };
 
+export function resolveTheme(theme: AlphaSettings["theme"] | undefined): "dark" | "light" | "midnight" {
+  if (theme === "light" || theme === "midnight" || theme === "dark") return theme;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return "dark";
+}
+
 export function applySettingsToDocument(s: AlphaSettings): void {
   const root = document.documentElement;
   const palette = ACCENT_MAP[s.accent] ?? ACCENT_MAP.indigo;
+  const resolved = resolveTheme(s.theme);
+  root.setAttribute?.("data-theme", resolved);
+  root.style.colorScheme = resolved === "light" ? "light" : "dark";
   root.style.setProperty("--accent", palette.accent);
   root.style.setProperty("--accent-hover", palette.hover);
   root.style.setProperty("--accent-bg", palette.bg);

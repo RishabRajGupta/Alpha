@@ -43,7 +43,7 @@ import { EditorBufferManager } from "./editorBufferManager";
 import { VisualMapView } from "./ExplorerView";
 import { FileIcon } from "./FileIcon";
 import { FileViewer } from "./FileViewer";
-import type { AlphaSettings } from "../settings/useSettings";
+import { type AlphaSettings, resolveTheme } from "../settings/useSettings";
 
 function isBinaryViewerPath(relPath: string): boolean {
   const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
@@ -292,7 +292,8 @@ export function WorkspaceView({
       buildAlphaEditorTheme(
         fontSize,
         settings?.editorFontFamily ?? "sf-mono",
-        settings?.editorLineHeight ?? 1.5
+        settings?.editorLineHeight ?? 1.5,
+        resolveTheme(settings?.theme)
       ),
       alphaSyntaxHighlightExtension,
       ...langInfo.extensions,
@@ -332,6 +333,7 @@ export function WorkspaceView({
     settings?.editorLineHeight,
     settings?.tabWidth,
     settings?.indentWithSpaces,
+    settings?.theme,
   ]);
 
   const loadTree = useCallback(async () => {

@@ -25,6 +25,7 @@ import { WorkspaceView } from "./components/WorkspaceView";
 import {
   applySettingsToDocument,
   loadSettings,
+  resolveTheme,
   saveSettings,
   type AlphaSettings,
   type SettingsSection,
@@ -392,6 +393,11 @@ export function App() {
   useEffect(() => {
     applySettingsToDocument(settings);
     saveSettings(settings);
+    if (settings.theme !== "system" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = () => applySettingsToDocument(settings);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
   }, [settings]);
 
   const autoOpenedRef = useRef(false);
@@ -672,6 +678,7 @@ export function App() {
           projects={projects}
           identity={identity}
           busy={busy}
+          logoVariant={resolveTheme(settings.theme) === "light" ? "light" : "dark"}
           onUnlock={handleUnlock}
           onInit={handleInit}
           onJoin={handleJoin}
@@ -710,7 +717,7 @@ export function App() {
         />
         {splashState !== "done" && (
           <div className={`splash-overlay ${splashState === "fading" ? "fading" : ""}`} aria-hidden="true">
-            <AlphaLogo size={68} />
+            <AlphaLogo size={68} variant={resolveTheme(settings.theme) === "light" ? "light" : "dark"} />
             <div className="splash-title">Alpha</div>
             <div className="splash-bar-track">
               <div className="splash-bar-fill" />

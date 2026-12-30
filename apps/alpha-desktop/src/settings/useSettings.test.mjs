@@ -74,10 +74,13 @@ test("saveSettings and loadSettings roundtrip via localStorage", () => {
 test("applySettingsToDocument sets CSS vars and classes", () => {
   const props = new Map();
   const classes = new Set();
+  const attrs = new Map();
   globalThis.document = {
     documentElement: {
+      setAttribute: (k, v) => attrs.set(k, v),
       style: {
         fontSize: "",
+        colorScheme: "",
         setProperty: (k, v) => props.set(k, v),
       },
       classList: {
@@ -91,6 +94,7 @@ test("applySettingsToDocument sets CSS vars and classes", () => {
 
   applySettingsToDocument({
     ...DEFAULT_SETTINGS,
+    theme: "light",
     accent: "violet",
     uiTextSize: 15,
     uiFontWeight: 500,
@@ -98,6 +102,7 @@ test("applySettingsToDocument sets CSS vars and classes", () => {
     reduceMotion: true,
   });
 
+  assert.equal(attrs.get("data-theme"), "light");
   assert.equal(props.get("--accent"), "#8b5cf6");
   assert.equal(props.get("--font-weight-ui"), "500");
   assert.equal(globalThis.document.documentElement.style.fontSize, "15px");

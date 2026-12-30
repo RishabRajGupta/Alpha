@@ -1,4 +1,15 @@
-export function AlphaLogo({ size = 40 }: { size?: number }) {
+export function AlphaLogo({
+  size = 40,
+  variant = "dark",
+}: {
+  size?: number;
+  variant?: "dark" | "light";
+}) {
+  const isLight = variant === "light";
+  const gradId = isLight ? "alpha-rib-light" : "alpha-rib-dark";
+  const bgId = isLight ? "alpha-bg-light" : "alpha-bg-dark";
+  const rimId = isLight ? "alpha-rim-light" : "alpha-rim-dark";
+
   return (
     <svg
       width={size}
@@ -9,47 +20,67 @@ export function AlphaLogo({ size = 40 }: { size?: number }) {
       aria-label="Alpha"
     >
       <defs>
-        <linearGradient id="alpha-bg" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1b1e34" />
-          <stop offset="100%" stopColor="#0b0c14" />
+        <linearGradient id={bgId} x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+          {isLight ? (
+            <>
+              <stop offset="0%" stopColor="#ffffff" />
+              <stop offset="100%" stopColor="#e5e9f2" />
+            </>
+          ) : (
+            <>
+              <stop offset="0%" stopColor="#23262f" />
+              <stop offset="100%" stopColor="#12141a" />
+            </>
+          )}
         </linearGradient>
-        <radialGradient id="alpha-glow" cx="50%" cy="32%" r="55%">
-          <stop offset="0%" stopColor="#6366f1" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="#6366f1" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id="alpha-stroke" x1="512" y1="220" x2="512" y2="800" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#eef2ff" />
-          <stop offset="50%" stopColor="#a5b4fc" />
-          <stop offset="100%" stopColor="#6366f1" />
+        <linearGradient id={rimId} x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+          {isLight ? (
+            <>
+              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+              <stop offset="100%" stopColor="#cbd5e1" stopOpacity="0.7" />
+            </>
+          ) : (
+            <>
+              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.2" />
+              <stop offset="100%" stopColor="#ffffff" stopOpacity="0.05" />
+            </>
+          )}
         </linearGradient>
-        <linearGradient id="alpha-rim" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.24" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0.04" />
+        <linearGradient id={gradId} x1="220" y1="270" x2="790" y2="750" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38bdf8" />
+          <stop offset="45%" stopColor="#4f46e5" />
+          <stop offset="100%" stopColor="#9333ea" />
         </linearGradient>
       </defs>
 
-      {/* Rounded squircle container */}
-      <rect x="64" y="64" width="896" height="896" rx="212" fill="url(#alpha-bg)" />
-      <rect x="64" y="64" width="896" height="896" rx="212" fill="url(#alpha-glow)" />
+      {/* macOS Squircle Base */}
+      <rect x="64" y="64" width="896" height="896" rx="212" fill={`url(#${bgId})`} />
       <rect
         x="67"
         y="67"
         width="890"
         height="890"
         rx="209"
-        stroke="url(#alpha-rim)"
+        stroke={`url(#${rimId})`}
         strokeWidth="6"
       />
 
-      {/* Precision Geometric Alpha 'A' */}
+      {/* Double-stroke Alpha (α) Ribbon Mark */}
       <path
-        d="M512 224L256 792H352L420 634H604L672 792H768L512 224ZM456 548L512 410L568 548H456Z"
-        fill="url(#alpha-stroke)"
+        d="M736 300C684 360 634 432 590 506C548 578 498 666 420 688C334 712 248 648 242 544C236 436 312 340 416 334C506 329 564 404 606 496C648 588 686 664 736 724"
+        stroke={`url(#${gradId})`}
+        strokeWidth="86"
+        strokeLinecap="butt"
+        strokeLinejoin="round"
       />
-
-      {/* Cryptographic Branch Node Crossbar Accent */}
-      <circle cx="512" cy="592" r="34" fill="#0b0c14" stroke="#c7d2fe" strokeWidth="14" />
-      <circle cx="512" cy="592" r="12" fill="#eef2ff" />
+      <path
+        d="M736 300C684 360 634 432 590 506C548 578 498 666 420 688C334 712 248 648 242 544C236 436 312 340 416 334C506 329 564 404 606 496C648 588 686 664 736 724"
+        stroke={isLight ? "#eef2ff" : "#181a22"}
+        strokeOpacity={isLight ? "0.55" : "0.75"}
+        strokeWidth="12"
+        strokeLinecap="butt"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
