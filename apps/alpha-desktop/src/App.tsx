@@ -93,6 +93,18 @@ export function App() {
     }
   }, [sidebarWidth]);
 
+  // Auto-collapse sidebar to compact icons on smaller windows (>= 1024x640).
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 1120) {
+        setSidebarMode((prev) => (prev === "full" ? "icons" : prev));
+      }
+    };
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   const cycleSidebarMode = useCallback(() => {
     setSidebarMode((prev) =>
       prev === "full" ? "icons" : prev === "icons" ? "hidden" : "full"

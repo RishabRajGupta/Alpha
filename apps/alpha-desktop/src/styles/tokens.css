@@ -19,10 +19,10 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* Text Hierarchy (WCAG AA on #09090b) */
+  /* Text Hierarchy (WCAG AA+ on #09090b) */
   --text-primary: #f4f4f5;
-  --text-secondary: #b4b4be;
-  --text-muted: #868692;
+  --text-secondary: #c4c4ce;
+  --text-muted: #9898a6;
 
   /* Semantic Status Palette (status-only) */
   --emerald-text: #10b981;
@@ -1325,13 +1325,12 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .commit-celebration-backdrop {
   position: fixed;
   top: 54px;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 16px;
   z-index: 260;
   pointer-events: none;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: flex-start;
+  justify-content: flex-end;
   animation: viewEnter 180ms var(--ease-out) both;
 }
 
@@ -1681,6 +1680,12 @@ html.is-resizing * {
   user-select: none !important;
   -webkit-user-select: none !important;
   cursor: col-resize !important;
+}
+
+@media (max-width: 1120px) {
+  .grid-2 {
+    grid-template-columns: 1fr !important;
+  }
 }
 
 @supports (backdrop-filter: blur(20px)) {
