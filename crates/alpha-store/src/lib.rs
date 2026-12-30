@@ -1036,6 +1036,24 @@ impl LocalRepo {
             .unwrap_or(false)
     }
 
+    /// Re-wraps this repository's `.alpha/keystore.bin` to `new_identity` atomically.
+    pub fn rewrap_to_identity<R: Rng>(
+        &mut self,
+        rng: &mut R,
+        new_identity: &IdentityKeys,
+    ) -> Result<(), StoreError> {
+        self.keystore.put_identity_keys(new_identity.duplicate())?;
+        let sealed_ks = self.keystore.seal_to_identity(rng, new_identity)?;
+        let alpha_dir = self.root.join(REPO_DIR_NAME);
+        atomic_write(
+            &alpha_dir,
+            &alpha_dir.join("keystore.bin"),
+            &mut self.write_seq,
+            &sealed_ks,
+        )?;
+        Ok(())
+    }
+
     /// Opens an identity-wrapped `.alpha/` repository using `identity` (no passphrase).
     pub fn open_with_identity<R: Rng>(
         worktree_root: &Path,

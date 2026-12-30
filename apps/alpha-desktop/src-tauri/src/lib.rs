@@ -2753,9 +2753,18 @@ async fn repo_unlock(
     app: tauri::AppHandle,
     path: String,
     passphrase: String,
+    use_touch_id: Option<bool>,
 ) -> Result<RepoStatusDto, ApiError> {
     let app_bg = app.clone();
+    let trimmed_path = path.trim().to_string();
+    let needs_touch_id = use_touch_id.unwrap_or(true)
+        && LocalRepo::is_identity_wrapped(&PathBuf::from(&trimmed_path))
+        && alpha_macos::auth_status().device_auth_available;
     let dto = tauri::async_runtime::spawn_blocking(move || {
+        if needs_touch_id {
+            alpha_macos::authenticate_user("Unlock Alpha encrypted repository")
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-AUTH-002: {e}")))?;
+        }
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
             .lock()
@@ -4310,6 +4319,151 @@ pub fn identity_import_labeled_inner(
     })
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityReplaceRepoStatusDto {
+    pub path: String,
+    pub name: String,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityReplaceReportDto {
+    pub old_id: String,
+    pub old_node_id: String,
+    pub new_id: String,
+    pub new_node_id: String,
+    pub new_mnemonic: String,
+    pub repos: Vec<IdentityReplaceRepoStatusDto>,
+    pub can_retire_old: bool,
+    pub warning: String,
+}
+
+pub fn identity_replace_inner(
+    vault: &mut SessionVault,
+    label: Option<&str>,
+    extra_paths: &[String],
+) -> Result<IdentityReplaceReportDto, ApiError> {
+    let store = vault_keychain_store(vault);
+    let (active_opt, list) = store
+        .list_identities()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let old_seed = store
+        .load_seed()
+        .map_err(|e| ApiError::from_msg(e.to_string()))?
+        .ok_or_else(|| ApiError::from_msg("ALPHA-E-CRYPTO-002: no active identity to replace"))?;
+    let old_keys = identity_from_seed(old_seed.expose_secret());
+    let old_node_id = format_node_id(&old_keys.signing_public);
+    let old_id = active_opt
+        .or_else(|| list.first().map(|r| r.id.clone()))
+        .unwrap_or_else(|| hex_encode(&old_keys.signing_public[..8]));
+
+    let lbl = label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("replacement");
+    let (new_rec, new_keys, new_mnemonic) = store
+        .create_identity_with_label(&mut OsRng, lbl, OsClock.now_ms(), None)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+
+    let mut candidate_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    for raw in extra_paths {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            candidate_paths.insert(fs::canonicalize(&p).unwrap_or(p));
+        }
+    }
+    if let Ok(projects) = projects_list_inner(vault) {
+        for proj in projects {
+            let p = PathBuf::from(&proj.local_path);
+            if p.exists() {
+                candidate_paths.insert(fs::canonicalize(&p).unwrap_or(p));
+            }
+        }
+    }
+    if let Some(ref sess) = vault.session {
+        candidate_paths
+            .insert(fs::canonicalize(&sess.repo_path).unwrap_or_else(|_| sess.repo_path.clone()));
+    }
+
+    let mut repo_statuses = Vec::new();
+    let mut any_failed = false;
+    for path in candidate_paths {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let path_str = path.to_string_lossy().into_owned();
+        if !path.join(REPO_DIR_NAME).join("format").exists() {
+            continue;
+        }
+        if !LocalRepo::is_identity_wrapped(&path) {
+            repo_statuses.push(IdentityReplaceRepoStatusDto {
+                path: path_str,
+                name,
+                status: "passphrase_wrapped_skipped".to_string(),
+                error: None,
+            });
+            continue;
+        }
+        let outcome =
+            LocalRepo::open_with_identity(&path, &mut OsRng, &old_keys).and_then(|mut repo| {
+                repo.rewrap_to_identity(&mut OsRng, &new_keys)?;
+                let _verified = LocalRepo::open_with_identity(&path, &mut OsRng, &new_keys)?;
+                Ok(())
+            });
+        match outcome {
+            Ok(()) => {
+                if let Some(ref mut sess) = vault.session {
+                    let sess_canon = fs::canonicalize(&sess.repo_path)
+                        .unwrap_or_else(|_| sess.repo_path.clone());
+                    if sess_canon == path
+                        && let Ok(reopened) =
+                            LocalRepo::open_with_identity(&path, &mut OsRng, &new_keys)
+                    {
+                        sess.repo = reopened;
+                    }
+                }
+                repo_statuses.push(IdentityReplaceRepoStatusDto {
+                    path: path_str,
+                    name,
+                    status: "rewrapped_and_verified".to_string(),
+                    error: None,
+                });
+            }
+            Err(e) => {
+                any_failed = true;
+                repo_statuses.push(IdentityReplaceRepoStatusDto {
+                    path: path_str,
+                    name,
+                    status: "failed".to_string(),
+                    error: Some(e.to_string()),
+                });
+            }
+        }
+    }
+
+    Ok(IdentityReplaceReportDto {
+        old_id: old_id.clone(),
+        old_node_id,
+        new_id: new_rec.id.clone(),
+        new_node_id: new_rec.node_id,
+        new_mnemonic,
+        repos: repo_statuses,
+        can_retire_old: !any_failed && old_id != new_rec.id,
+        warning: "Replacing your identity re-wraps local repository keys to the new key and verifies each opens. It cannot revoke access to snapshots or keys already decrypted or copied by peers or backup servers before replacement, and collaborators must update their allowlists to your new Device ID.".to_string(),
+    })
+}
+
+pub fn identity_retire_inner(vault: &SessionVault, id: &str) -> Result<bool, ApiError> {
+    vault_keychain_store(vault)
+        .retire_identity(id)
+        .map_err(|e| ApiError::from_msg(e.to_string()))
+}
+
 pub fn projects_list_inner(vault: &SessionVault) -> Result<Vec<ProjectIndexDto>, ApiError> {
     let expected_node = vault_keychain_store(vault)
         .load_seed()
@@ -4354,14 +4508,31 @@ fn identity_init(
 }
 
 #[tauri::command]
-fn identity_export(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn identity_export(
+    app: tauri::AppHandle,
     confirm: bool,
+    use_touch_id: Option<bool>,
 ) -> Result<IdentityExportDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_export_inner(&vault, confirm)
+    if !confirm {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-CRYPTO-002: explicit confirmation required to reveal recovery phrase",
+        ));
+    }
+    let needs_touch_id =
+        use_touch_id.unwrap_or(true) && alpha_macos::auth_status().device_auth_available;
+    tauri::async_runtime::spawn_blocking(move || {
+        if needs_touch_id {
+            alpha_macos::authenticate_user("Reveal Alpha recovery phrase")
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-AUTH-002: {e}")))?;
+        }
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_export_inner(&vault, confirm)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -4423,15 +4594,84 @@ fn identity_init_labeled(
 }
 
 #[tauri::command]
-fn identity_export_format(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn identity_export_format(
+    app: tauri::AppHandle,
     confirm: bool,
     format: String,
+    use_touch_id: Option<bool>,
 ) -> Result<IdentityExportDto, ApiError> {
+    if !confirm {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-CRYPTO-002: explicit confirmation required to reveal recovery phrase",
+        ));
+    }
+    let needs_touch_id =
+        use_touch_id.unwrap_or(true) && alpha_macos::auth_status().device_auth_available;
+    tauri::async_runtime::spawn_blocking(move || {
+        if needs_touch_id {
+            alpha_macos::authenticate_user("Reveal Alpha recovery phrase")
+                .map_err(|e| ApiError::from_msg(format!("ALPHA-E-AUTH-002: {e}")))?;
+        }
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_export_format_inner(&vault, confirm, &format)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn identity_replace(
+    app: tauri::AppHandle,
+    label: Option<String>,
+    extra_paths: Option<Vec<String>>,
+) -> Result<IdentityReplaceReportDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_replace_inner(
+            &mut vault,
+            label.as_deref(),
+            &extra_paths.unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+fn identity_retire(
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    id: String,
+) -> Result<bool, ApiError> {
     let vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_export_format_inner(&vault, confirm, &format)
+    identity_retire_inner(&vault, &id)
+}
+
+#[tauri::command]
+fn mac_auth_status() -> alpha_macos::MacAuthStatus {
+    alpha_macos::auth_status()
+}
+
+#[tauri::command]
+async fn mac_authenticate(reason: String) -> Result<(), ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        alpha_macos::authenticate_user(&reason)
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-AUTH-002: {e}")))
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+fn clipboard_clear_if_matches(expected: String) -> bool {
+    alpha_macos::clear_clipboard_if_matches(&expected)
 }
 
 pub fn run_auto_pull_cycle(vault: &mut SessionVault) -> SyncStatusEvent {
@@ -6690,6 +6930,11 @@ pub fn run() {
             identity_init_labeled,
             identity_export_format,
             identity_import_labeled,
+            identity_replace,
+            identity_retire,
+            mac_auth_status,
+            mac_authenticate,
+            clipboard_clear_if_matches,
             repo_apply_remote_update,
             repo_snapshot_inspect,
             repo_list_tree,

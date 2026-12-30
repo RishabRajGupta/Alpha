@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
-import { alphaApi } from "../api/tauri";
-import type { IdentityRecordItem, IdentityShow } from "../types/alpha";
+import { alphaApi, normalizeError } from "../api/tauri";
+import type {
+  IdentityRecordItem,
+  IdentityReplaceReport,
+  IdentityShow,
+  MacAuthStatus,
+} from "../types/alpha";
 
 interface Props {
   open: boolean;
@@ -14,20 +19,28 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [identities, setIdentities] = useState<IdentityRecordItem[]>([]);
+  const [authStatus, setAuthStatus] = useState<MacAuthStatus | null>(null);
   const [newLabel, setNewLabel] = useState("");
   const [showNewForm, setShowNewForm] = useState(false);
   const [createdMnemonic, setCreatedMnemonic] = useState<string | null>(null);
   const [confirmReveal, setConfirmReveal] = useState(false);
   const [exportFormat, setExportFormat] = useState<"mnemonic" | "hex">("mnemonic");
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
+  const [revealSecondsLeft, setRevealSecondsLeft] = useState(0);
+  const [replaceReport, setReplaceReport] = useState<IdentityReplaceReport | null>(null);
+  const [retiredOld, setRetiredOld] = useState(false);
   const [importInput, setImportInput] = useState("");
   const [importLabel, setImportLabel] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadList = async () => {
     try {
-      const res = await alphaApi.identityList();
+      const [res, mac] = await Promise.all([
+        alphaApi.identityList(),
+        alphaApi.macAuthStatus().catch(() => null),
+      ]);
       setIdentities(res.identities);
+      if (mac) setAuthStatus(mac);
     } catch {
       // ignore outside Tauri
     }
@@ -42,6 +55,28 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+
+  // Auto-hide revealed secret after 30s and clear clipboard if it still matches.
+  useEffect(() => {
+    if (!revealedSecret) {
+      setRevealSecondsLeft(0);
+      return;
+    }
+    setRevealSecondsLeft(30);
+    const interval = window.setInterval(() => {
+      setRevealSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          const secretToClear = revealedSecret;
+          setRevealedSecret(null);
+          void alphaApi.clipboardClearIfMatches(secretToClear).catch(() => {});
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [revealedSecret]);
 
   if (!open) return null;
 
@@ -63,7 +98,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
       await loadList();
       await onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String((err as { message?: string }).message ?? err));
+      setError(normalizeError(err).message);
     } finally {
       setBusy(false);
     }
@@ -79,7 +114,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
       await loadList();
       await onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String((err as { message?: string }).message ?? err));
+      setError(normalizeError(err).message);
     } finally {
       setBusy(false);
     }
@@ -90,10 +125,41 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
     setBusy(true);
     setError(null);
     try {
-      const res = await alphaApi.identityExport(true, fmt);
+      const res = await alphaApi.identityExport(true, fmt, true);
       setRevealedSecret(res.mnemonic);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String((err as { message?: string }).message ?? err));
+      setError(normalizeError(err).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReplaceIdentity = async () => {
+    setBusy(true);
+    setError(null);
+    setRetiredOld(false);
+    try {
+      const report = await alphaApi.identityReplace();
+      setReplaceReport(report);
+      await loadList();
+      await onChanged();
+    } catch (err) {
+      setError(normalizeError(err).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetireOld = async () => {
+    if (!replaceReport) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await alphaApi.identityRetire(replaceReport.oldId);
+      setRetiredOld(true);
+      await loadList();
+    } catch (err) {
+      setError(normalizeError(err).message);
     } finally {
       setBusy(false);
     }
@@ -114,11 +180,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
       await loadList();
       await onChanged();
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setError(msg);
+      setError(normalizeError(err).message);
     } finally {
       setBusy(false);
     }
@@ -126,27 +188,21 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
 
   return (
     <div
-      className="palette-backdrop"
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 50,
-        background: "rgba(0, 0, 0, 0.62)",
-        backdropFilter: "blur(6px)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 20,
-      }}
+      className="modal-backdrop"
+      style={{ paddingTop: 0, alignItems: "center", padding: 20 }}
       onClick={onClose}
     >
       <div
-        className="palette-modal"
+        className="palette-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Device Identities and Recovery"
         style={{
           width: "100%",
-          maxWidth: 600,
+          maxWidth: 640,
           maxHeight: "88vh",
           overflowY: "auto",
+          background: "#121318",
           padding: 24,
           display: "flex",
           flexDirection: "column",
@@ -155,18 +211,42 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-          <div className="truncate">
+          <div style={{ minWidth: 0 }}>
             <h2 className="card-title" style={{ margin: 0 }}>
-              Device Identities & Recovery
+              Device Identities &amp; Recovery
             </h2>
-            <p className="card-subtitle truncate" style={{ marginTop: 4 }}>
-              Persistent Ed25519 NodeIds & cross-platform keychain storage
+            <p className="card-subtitle" style={{ marginTop: 4 }}>
+              Persistent Ed25519 Device IDs &amp; OS keychain storage
             </p>
           </div>
           <button type="button" className="btn btn-secondary shrink-0" onClick={onClose}>
             Close
           </button>
         </div>
+
+        {authStatus && (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "var(--radius-md)",
+              border: "1px solid var(--border-hairline)",
+              background: "var(--bg-elevated)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Unlock &amp; Reveal Protection</span>
+              <span className="pill pill-amber" style={{ fontSize: 11 }}>
+                {authStatus.label}
+              </span>
+            </div>
+            <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+              {authStatus.note}
+            </span>
+          </div>
+        )}
 
         {error && (
           <div
@@ -179,16 +259,27 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
 
         {/* Identity Switcher */}
         <div className="field">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span className="field-label">Saved Identities</span>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ fontSize: 11, padding: "4px 10px" }}
-              onClick={() => setShowNewForm((v) => !v)}
-            >
-              + New Identity
-            </button>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="field-label">Saved Identities ({identities.length})</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              {identity.exists && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleReplaceIdentity()}
+                >
+                  Replace Identity
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowNewForm((v) => !v)}
+              >
+                + New Identity
+              </button>
+            </div>
           </div>
 
           {showNewForm && (
@@ -206,7 +297,14 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
           )}
 
           {identities.length > 0 && (
-            <div className="list-stack" style={{ maxHeight: 150, overflowY: "auto" }}>
+            <div
+              className="list-stack"
+              style={{
+                maxHeight: 200,
+                overflowY: "auto",
+                paddingRight: 2,
+              }}
+            >
               {identities.map((item) => (
                 <button
                   key={item.id}
@@ -215,15 +313,18 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
                   disabled={busy}
                   onClick={() => void handleSwitch(item.id)}
                   style={{
+                    flexShrink: 0,
+                    width: "100%",
                     borderColor: item.active ? "var(--ring-active)" : undefined,
+                    background: item.active ? "rgba(99, 102, 241, 0.08)" : undefined,
                   }}
                 >
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0, flex: 1 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>
                       {item.active ? "● " : ""}
                       {item.label}
                     </span>
-                    <span className="mono truncate" style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: "100%" }}>
+                    <span className="mono truncate" style={{ fontSize: 11.5, color: "var(--text-muted)", maxWidth: "100%" }}>
                       {item.nodeId}
                     </span>
                   </div>
@@ -236,12 +337,67 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
           )}
         </div>
 
+        {/* Replace Identity Report */}
+        {replaceReport && (
+          <div
+            style={{
+              padding: 12,
+              borderRadius: "var(--radius-md)",
+              border: "1px solid var(--amber-border)",
+              background: "var(--amber-bg)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <strong style={{ fontSize: 13 }}>Identity Replaced &amp; Verified</strong>
+              {replaceReport.canRetireOld && !retiredOld && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleRetireOld()}
+                >
+                  Retire Old Identity
+                </button>
+              )}
+              {retiredOld && (
+                <span className="pill pill-emerald" style={{ fontSize: 11 }}>
+                  Old Identity Retired
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+              {replaceReport.warning}
+            </div>
+            <div className="mono" style={{ fontSize: 11.5, wordBreak: "break-word" }}>
+              Save new 24-word phrase: {replaceReport.newMnemonic}
+            </div>
+            {replaceReport.repos.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {replaceReport.repos.map((r) => (
+                  <div key={r.path} className="list-row" style={{ padding: "6px 10px" }}>
+                    <span className="mono truncate" style={{ fontSize: 12 }}>{r.name}</span>
+                    <span
+                      className={`pill ${r.status === "rewrapped_and_verified" ? "pill-emerald" : r.status === "failed" ? "pill-rose" : "pill-amber"}`}
+                      style={{ fontSize: 11 }}
+                    >
+                      {r.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Active Permanent NodeId */}
         {identity.exists && identity.nodeId ? (
           <div className="field">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span className="field-label">
-                Permanent NodeId {identity.label ? `(${identity.label})` : ""}
+                Permanent Device ID {identity.label ? `(${identity.label})` : ""}
               </span>
               {identity.backend && (
                 <span className="pill pill-emerald" style={{ fontSize: 11 }}>
@@ -260,7 +416,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
               <button
                 type="button"
                 className="btn btn-secondary shrink-0"
-                onClick={() => copyWithFeedback(identity.nodeId!, "NodeId", "nodeid")}
+                onClick={() => copyWithFeedback(identity.nodeId!, "Device ID", "nodeid")}
               >
                 {copiedKey === "nodeid" ? "Copied!" : "Copy"}
               </button>
@@ -268,7 +424,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
           </div>
         ) : (
           <div className="banner-amber" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-            <span style={{ fontSize: 12 }}>No persistent identity found in OS keychain.</span>
+            <span style={{ fontSize: 12.5 }}>No persistent identity found in OS keychain.</span>
             <button type="button" className="btn btn-primary shrink-0" disabled={busy} onClick={() => void handleInit()}>
               Create 24-Word Identity
             </button>
@@ -277,7 +433,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
 
         {createdMnemonic && (
           <div className="banner-amber" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <strong style={{ fontSize: 12 }}>Save this 24-word recovery phrase offline:</strong>
+            <strong style={{ fontSize: 12.5 }}>Save this 24-word recovery phrase offline:</strong>
             <div className="mono" style={{ fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" }}>
               {createdMnemonic}
             </div>
@@ -295,8 +451,8 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
         {/* Backup / Export Section */}
         {identity.exists && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, borderTop: "1px solid var(--border-hairline)", paddingTop: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5 }}>
                 <input
                   type="checkbox"
                   checked={confirmReveal}
@@ -330,7 +486,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
                 </button>
               </div>
             </div>
-            <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -340,19 +496,24 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
                 Reveal {exportFormat === "hex" ? "Private Key (Hex)" : "24-Word Recovery Phrase"}
               </button>
               {revealedSecret && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    copyWithFeedback(
-                      revealedSecret,
-                      exportFormat === "hex" ? "Private Key (Hex)" : "24-word phrase",
-                      "revealed"
-                    )
-                  }
-                >
-                  {copiedKey === "revealed" ? "Copied!" : "Copy"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() =>
+                      copyWithFeedback(
+                        revealedSecret,
+                        exportFormat === "hex" ? "Private Key (Hex)" : "24-word phrase",
+                        "revealed"
+                      )
+                    }
+                  >
+                    {copiedKey === "revealed" ? "Copied!" : "Copy"}
+                  </button>
+                  <span className="mono" style={{ fontSize: 11.5, color: "var(--amber-text)" }}>
+                    Hides &amp; clears clipboard in {revealSecondsLeft}s
+                  </span>
+                </>
               )}
             </div>
             {revealedSecret && (

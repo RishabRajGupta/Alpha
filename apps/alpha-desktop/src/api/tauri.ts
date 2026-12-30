@@ -57,8 +57,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export const alphaApi = {
   repoInit: (path: string, passphrase: string, rMin: number, acceptSingleCopy: boolean) =>
     call<RepoStatus>("repo_init", { path, passphrase, rMin, acceptSingleCopy }),
-  repoUnlock: (path: string, passphrase: string) =>
-    call<RepoStatus>("repo_unlock", { path, passphrase }),
+  repoUnlock: (path: string, passphrase: string, useTouchId = true) =>
+    call<RepoStatus>("repo_unlock", { path, passphrase, useTouchId }),
   repoLock: () => call<void>("repo_lock"),
   repoStatus: () => call<RepoStatus>("repo_status"),
   repoSnapshot: (message: string) => call<SnapshotItem>("repo_snapshot", { message }),
@@ -115,8 +115,18 @@ export const alphaApi = {
   identitySwitch: (target: string) => call<IdentityShow>("identity_switch", { target }),
   identityInit: (label?: string) =>
     call<IdentityInit>("identity_init_labeled", { label: label || null }),
-  identityExport: (confirm: boolean, format: "mnemonic" | "hex" = "mnemonic") =>
-    call<IdentityExport>("identity_export_format", { confirm, format }),
+  identityExport: (confirm: boolean, format: "mnemonic" | "hex" = "mnemonic", useTouchId = true) =>
+    call<IdentityExport>("identity_export_format", { confirm, format, useTouchId }),
+  identityReplace: (label?: string, extraPaths?: string[]) =>
+    call<import("../types/alpha").IdentityReplaceReport>("identity_replace", {
+      label: label || null,
+      extraPaths: extraPaths ?? null,
+    }),
+  identityRetire: (id: string) => call<boolean>("identity_retire", { id }),
+  macAuthStatus: () => call<import("../types/alpha").MacAuthStatus>("mac_auth_status"),
+  macAuthenticate: (reason: string) => call<void>("mac_authenticate", { reason }),
+  clipboardClearIfMatches: (expected: string) =>
+    call<boolean>("clipboard_clear_if_matches", { expected }),
   identityImport: (input: string, label?: string) =>
     call<IdentityShow>("identity_import_labeled", { input, label: label || null }),
   projectsList: () => call<ProjectIndexItem[]>("projects_list"),

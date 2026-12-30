@@ -247,6 +247,32 @@ export interface TrashItem {
   deletedAtMs: number;
 }
 
+export interface MacAuthStatus {
+  biometryAvailable: boolean;
+  deviceAuthAvailable: boolean;
+  keychainUserPresenceEnforced: boolean;
+  label: string;
+  note: string;
+}
+
+export interface IdentityReplaceRepoStatus {
+  path: string;
+  name: string;
+  status: string;
+  error?: string | null;
+}
+
+export interface IdentityReplaceReport {
+  oldId: string;
+  oldNodeId: string;
+  newId: string;
+  newNodeId: string;
+  newMnemonic: string;
+  repos: IdentityReplaceRepoStatus[];
+  canRetireOld: boolean;
+  warning: string;
+}
+
 export interface SnapshotDiffFile {
   path: string;
   status: "added" | "modified" | "deleted";

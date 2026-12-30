@@ -949,3 +949,55 @@ fn recycle_bin_moves_restores_and_purges_safely() {
     assert!(repo_delete_file_in_root(dir.path(), "../outside.txt").is_err());
     assert!(repo_trash_restore_in_root(dir.path(), "../bad").is_err());
 }
+
+#[test]
+fn replace_identity_rewraps_and_verifies_repos_without_auto_deleting_old() {
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let repo1 = tempfile::tempdir().expect("repo1");
+    let repo2 = tempfile::tempdir().expect("repo2");
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+    let old_created = identity_init_labeled_inner(&vault, Some("old-key")).expect("init old");
+    let _ = repo_init_inner(&mut vault, &repo1.path().to_string_lossy(), "", 1, true).expect("r1");
+    let _ = repo_init_inner(&mut vault, &repo2.path().to_string_lossy(), "", 1, true).expect("r2");
+
+    let extra = vec![
+        repo1.path().to_string_lossy().into_owned(),
+        repo2.path().to_string_lossy().into_owned(),
+    ];
+    let report = identity_replace_inner(&mut vault, Some("rotated-key"), &extra).expect("replace");
+    assert_ne!(report.old_id, report.new_id);
+    assert_ne!(report.old_node_id, report.new_node_id);
+    assert!(report.can_retire_old);
+    assert_eq!(report.repos.len(), 2);
+    assert!(
+        report
+            .repos
+            .iter()
+            .all(|r| r.status == "rewrapped_and_verified")
+    );
+
+    // Old identity is NOT automatically deleted
+    let listed = identity_list_inner(&vault).expect("list");
+    assert_eq!(listed.identities.len(), 2);
+    assert_eq!(listed.active_id.as_deref(), Some(report.new_id.as_str()));
+
+    // Both repos unlock with the new identity
+    repo_unlock_inner(&mut vault, &repo1.path().to_string_lossy(), "").expect("unlock r1");
+    repo_unlock_inner(&mut vault, &repo2.path().to_string_lossy(), "").expect("unlock r2");
+
+    // Cannot retire active identity, can retire old identity explicitly
+    assert!(identity_retire_inner(&vault, &report.new_id).is_err());
+    assert!(identity_retire_inner(&vault, &old_created.node_id).expect("retire old"));
+    assert_eq!(
+        identity_list_inner(&vault).expect("list2").identities.len(),
+        1
+    );
+}

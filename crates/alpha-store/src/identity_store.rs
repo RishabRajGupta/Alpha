@@ -286,6 +286,37 @@ impl KeychainIdentityStore {
         Ok(found)
     }
 
+    /// Permanently retires an *inactive* identity by `id` or `label`.
+    /// Refuses to retire the currently active identity so the user cannot lock themselves out.
+    pub fn retire_identity(&self, target: &str) -> Result<bool, StoreError> {
+        let q = target.trim();
+        let mut manifest = self.maybe_migrate_legacy()?;
+        let Some(pos) = manifest.identities.iter().position(|r| {
+            r.id.eq_ignore_ascii_case(q) || r.label.eq_ignore_ascii_case(q) || r.node_id == q
+        }) else {
+            return Ok(false);
+        };
+        let rec = manifest.identities[pos].clone();
+        if manifest.active_id.as_deref() == Some(rec.id.as_str()) {
+            return Err(StoreError::KeyStoreAuthFailed);
+        }
+        manifest.identities.remove(pos);
+        self.save_manifest(&manifest)?;
+        if self.use_keychain {
+            let account = format!("identity:{}", rec.id);
+            if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &account) {
+                let _ = entry.delete_credential();
+            }
+        }
+        if let Some(path) = self.enc_path(&rec.id) {
+            if path.exists() {
+                let _ = fs::write(&path, [0u8; 32]);
+                let _ = fs::remove_file(&path);
+            }
+        }
+        Ok(true)
+    }
+
     fn save_seed_for_id(
         &self,
         short_id: &str,
@@ -615,5 +646,12 @@ mod tests {
                 .expose_secret(),
             &[0x77u8; 32]
         );
+
+        // Cannot retire active identity; can retire inactive identity
+        assert!(store.retire_identity(&personal.id).is_err());
+        assert!(store.retire_identity(&work.id).expect("retire work"));
+        let (_, after) = store.list_identities().expect("list after");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, personal.id);
     }
 }

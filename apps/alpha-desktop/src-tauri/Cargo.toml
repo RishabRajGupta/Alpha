@@ -26,6 +26,7 @@ serde_json = "1"
 getrandom = "0.4"
 similar = "2"
 zeroize = { version = "1.9", features = ["alloc", "derive"] }
+alpha-macos = { path = "../alpha-macos" }
 
 alpha-crypto = { path = "../../../crates/alpha-crypto" }
 alpha-format = { path = "../../../crates/alpha-format" }
