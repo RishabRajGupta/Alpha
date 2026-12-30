@@ -338,11 +338,13 @@ export function LeftRail({
             gap: 6,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-            <span style={{ color: "var(--text-secondary)" }}>Backups</span>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, gap: 8 }}>
+            <span className="truncate" style={{ color: "var(--text-secondary)" }}>Backups</span>
             <span
+              className="shrink-0"
               style={{
                 fontWeight: 600,
+                whiteSpace: "nowrap",
                 color:
                   status.durability.state === "Healthy"
                     ? "var(--emerald-text)"
@@ -358,16 +360,16 @@ export function LeftRail({
                   : "Single copy"}
             </span>
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-            <span style={{ color: "var(--text-secondary)" }}>Uncommitted</span>
-            <span className="mono" style={{ color: "var(--text-primary)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, gap: 8 }}>
+            <span className="truncate" style={{ color: "var(--text-secondary)" }}>Uncommitted</span>
+            <span className="mono shrink-0" style={{ color: "var(--text-primary)", whiteSpace: "nowrap" }}>
               {status.changes.length} file{status.changes.length === 1 ? "" : "s"}
             </span>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
             <span
               title={
                 status.lastVerifiedOk === true
@@ -395,7 +397,11 @@ export function LeftRail({
                       : "0 0 6px rgba(245,158,11,0.5)",
               }}
             />
-            <span className="mono truncate" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <span
+              className="mono truncate"
+              style={{ fontSize: 12, color: "var(--text-secondary)" }}
+              title={`${status.objectCount} objects · ${status.chunkCount} chunks`}
+            >
               {status.objectCount} obj · {status.chunkCount} chk
             </span>
           </div>

@@ -408,7 +408,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <span
                 className="input mono truncate"
-                style={{ flex: 1, fontSize: 12, display: "block" }}
+                style={{ flex: 1, fontSize: 12, display: "flex", alignItems: "center" }}
                 title={identity.nodeId}
               >
                 {identity.nodeId}
@@ -547,7 +547,7 @@ export function IdentityModal({ open, identity, onClose, onChanged, onCopy }: Pr
             onChange={(e) => setImportLabel(e.target.value)}
           />
           <textarea
-            className="input mono"
+            className="textarea mono"
             rows={2}
             placeholder="word1 word2 ... word24  OR  64-char hex private key"
             value={importInput}

@@ -733,6 +733,7 @@ export function App() {
       <div className="main-col">
         <TopBar
           status={status}
+          activeTab={activeTab}
           syncStatus={syncStatus}
           sidebarMode={sidebarMode}
           onCycleSidebar={cycleSidebarMode}

@@ -1,8 +1,9 @@
-import type { RepoStatus, SyncStatusEvent } from "../types/alpha";
+import type { RepoStatus, SyncStatusEvent, TabId } from "../types/alpha";
 import type { SidebarMode } from "./LeftRail";
 
 interface Props {
   status: RepoStatus;
+  activeTab: TabId;
   syncStatus: SyncStatusEvent;
   sidebarMode?: SidebarMode;
   onCycleSidebar?: () => void;
@@ -12,6 +13,7 @@ interface Props {
 
 export function TopBar({
   status,
+  activeTab,
   syncStatus,
   sidebarMode,
   onCycleSidebar,
@@ -124,7 +126,7 @@ export function TopBar({
           />
           <span className="mono">{syncLabel}</span>
         </div>
-        {!isHealthy && (
+        {activeTab === "replicas" && !isHealthy && (
           <button
             type="button"
             className="btn btn-secondary shrink-0"
