@@ -30,6 +30,17 @@ interface Props {
   onCopy: (text: string, label: string) => void;
 }
 
+function formatBranchScopes(scopes: string[]): string {
+  if (scopes.length === 0) return "All branches";
+  const mapped = scopes.map((s) => (s.trim() === "*" ? "All branches" : s.trim())).filter(Boolean);
+  return mapped.length > 0 ? mapped.join(", ") : "All branches";
+}
+
+function shortMiddleId(id: string): string {
+  if (id.length <= 22) return id;
+  return `${id.slice(0, 10)}…${id.slice(-8)}`;
+}
+
 function roleBadgeClass(role: string): string {
   if (role === "Owner") return "pill-emerald";
   if (role === "Lead") return "pill-amber";
@@ -208,7 +219,7 @@ export function GovernanceAuditView({
                           )}
                         </div>
                         <div className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                          {m.branchScopes.length > 0 ? m.branchScopes.join(", ") : "All branches"}
+                          {formatBranchScopes(m.branchScopes)}
                         </div>
                       </div>
                     </div>
@@ -248,7 +259,7 @@ export function GovernanceAuditView({
                   <span className="field-label">Device ID</span>
                   <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                     <span className="input mono truncate" style={{ flex: 1, display: "flex", alignItems: "center" }} title={selectedMember.nodeId}>
-                      {selectedMember.nodeId}
+                      {shortMiddleId(selectedMember.nodeId)}
                     </span>
                     <button
                       type="button"
@@ -288,8 +299,8 @@ export function GovernanceAuditView({
                   <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>Branch access</span>
                   <span className="mono" style={{ fontSize: 12.5 }}>
                     {selectedMember.branchScopes.length > 0
-                      ? selectedMember.branchScopes.join(", ")
-                      : "Default for role"}
+                      ? formatBranchScopes(selectedMember.branchScopes)
+                      : "All branches (default)"}
                   </span>
                 </div>
 
@@ -348,7 +359,7 @@ export function GovernanceAuditView({
                     </div>
                   </div>
                   <span className="pill mono shrink-0" style={{ fontSize: 11.5 }}>
-                    {t.allowedBranchPatterns.join(", ") || "All"}
+                    {formatBranchScopes(t.allowedBranchPatterns)}
                   </span>
                 </div>
               ))
@@ -374,7 +385,9 @@ export function GovernanceAuditView({
             ) : (
               (policy?.branchRules ?? []).map((r) => (
                 <div key={r.pattern} className="list-row">
-                  <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{r.pattern}</span>
+                  <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                    {r.pattern.trim() === "*" ? "All branches" : r.pattern}
+                  </span>
                   <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
                     {r.minApprovals} {r.requiredApproverRoles.join("/")} approval(s)
                   </span>
@@ -504,16 +517,16 @@ export function GovernanceAuditView({
             }}
           >
             <h3 className="card-title">Invite Collaborator</h3>
-            <input autoFocus className="input mono" placeholder="Person's Device ID (alpha-id:... or hex)" value={memberNodeId} onChange={(e) => setMemberNodeId(e.target.value)} required />
-            <input className="input" placeholder="Display name" value={memberName} onChange={(e) => setMemberName(e.target.value)} />
+            <input autoFocus className="input mono" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Person's Device ID (alpha-id:... or hex)" value={memberNodeId} onChange={(e) => setMemberNodeId(e.target.value)} required />
+            <input className="input" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Display name" value={memberName} onChange={(e) => setMemberName(e.target.value)} />
             <select className="branch-select" value={memberRole} onChange={(e) => setMemberRole(e.target.value)}>
               <option value="Owner">Owner</option>
               <option value="Lead">Lead</option>
               <option value="Writer">Writer</option>
               <option value="Reader">Reader</option>
             </select>
-            <input className="input" placeholder="Team (optional)" value={memberTeam} onChange={(e) => setMemberTeam(e.target.value)} />
-            <input className="input mono" placeholder="Branch scopes (optional, e.g. main, team/*)" value={memberBranches} onChange={(e) => setMemberBranches(e.target.value)} />
+            <input className="input" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Team (optional)" value={memberTeam} onChange={(e) => setMemberTeam(e.target.value)} />
+            <input className="input mono" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Branch scopes (optional, e.g. main, team/*)" value={memberBranches} onChange={(e) => setMemberBranches(e.target.value)} />
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button type="button" className="btn btn-secondary" onClick={() => setInviteOpen(false)}>Cancel</button>
               <button type="submit" className="btn btn-primary" disabled={busy || !memberNodeId.trim()}>Send Invite</button>
@@ -548,9 +561,9 @@ export function GovernanceAuditView({
             }}
           >
             <h3 className="card-title">New Team</h3>
-            <input autoFocus className="input" placeholder="Team name" value={teamName} onChange={(e) => setTeamName(e.target.value)} required />
-            <input className="input mono" placeholder="Lead Device ID" value={teamLead} onChange={(e) => setTeamLead(e.target.value)} required />
-            <input className="input mono" placeholder="Allowed branches (team/*)" value={teamBranches} onChange={(e) => setTeamBranches(e.target.value)} />
+            <input autoFocus className="input" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Team name" value={teamName} onChange={(e) => setTeamName(e.target.value)} required />
+            <input className="input mono" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Lead Device ID" value={teamLead} onChange={(e) => setTeamLead(e.target.value)} required />
+            <input className="input mono" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Allowed branches (team/*)" value={teamBranches} onChange={(e) => setTeamBranches(e.target.value)} />
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button type="button" className="btn btn-secondary" onClick={() => setTeamSheetOpen(false)}>Cancel</button>
               <button type="submit" className="btn btn-primary" disabled={busy || !teamName.trim() || !teamLead.trim()}>Create Team</button>
@@ -583,7 +596,7 @@ export function GovernanceAuditView({
             }}
           >
             <h3 className="card-title">Add Branch Rule</h3>
-            <input autoFocus className="input mono" placeholder="Branch pattern (e.g. main)" value={rulePattern} onChange={(e) => setRulePattern(e.target.value)} required />
+            <input autoFocus className="input mono" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="Branch pattern (e.g. main)" value={rulePattern} onChange={(e) => setRulePattern(e.target.value)} required />
             <select className="branch-select" value={ruleRole} onChange={(e) => setRuleRole(e.target.value)}>
               <option value="Owner">Owner</option>
               <option value="Lead">Lead</option>

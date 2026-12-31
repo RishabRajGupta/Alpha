@@ -69,6 +69,10 @@ export function ImportFromGithubModal({ open, busy, onImport, onClose }: Props) 
             <input
               id="gh-ext-url"
               className="input mono"
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
               placeholder="https://github.com/owner/alpha-theme"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
@@ -84,6 +88,10 @@ export function ImportFromGithubModal({ open, busy, onImport, onClose }: Props) 
               <input
                 id="gh-ext-ref"
                 className="input mono"
+                autoCorrect="off"
+                autoCapitalize="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="main or v1.0.0"
                 value={gitRef}
                 onChange={(e) => setGitRef(e.target.value)}
@@ -96,6 +104,10 @@ export function ImportFromGithubModal({ open, busy, onImport, onClose }: Props) 
               <input
                 id="gh-ext-asset"
                 className="input mono"
+                autoCorrect="off"
+                autoCapitalize="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="theme.vsix"
                 value={asset}
                 onChange={(e) => setAsset(e.target.value)}

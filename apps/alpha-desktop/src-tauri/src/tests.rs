@@ -1166,3 +1166,107 @@ fn last_owner_cannot_be_demoted_or_removed() {
     let retire_err = identity_retire_inner(&vault, &owner_rec.id).expect_err("retire owner");
     assert!(retire_err.message.contains("ALPHA-E-AUTH-005"));
 }
+
+#[test]
+fn finder_icon_file_ignored_by_worktree_search_and_codemap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+    let path_str = dir.path().to_str().expect("utf8 path");
+    repo_init_inner(&mut vault, path_str, "pass-1234", 1, true).expect("init");
+
+    // Simulate macOS Finder custom icon file + .git/info/exclude
+    std::fs::write(dir.path().join("Icon\r"), b"icns-stub").expect("write Icon\\r");
+    std::fs::write(
+        dir.path().join("main.rs"),
+        "fn alpha_unique_finder_test() {}\n",
+    )
+    .expect("write main.rs");
+    std::fs::create_dir_all(dir.path().join(".git")).expect("create .git");
+    ensure_git_exclude_icon(dir.path());
+
+    let exclude = std::fs::read_to_string(dir.path().join(".git/info/exclude")).expect("exclude");
+    assert!(exclude.contains("Icon\r"));
+    // Calling again should not duplicate
+    ensure_git_exclude_icon(dir.path());
+    let exclude2 = std::fs::read_to_string(dir.path().join(".git/info/exclude")).expect("exclude2");
+    assert_eq!(exclude, exclude2);
+
+    // Working tree must ignore Icon\r (only main.rs shows as uncommitted)
+    let status = repo_status_inner(&mut vault).expect("status");
+    assert_eq!(status.changes.len(), 1);
+    assert_eq!(status.changes[0].path, "main.rs");
+
+    // Search and fuzzy file list must ignore Icon\r
+    let fuzzy = repo_fuzzy_files_in_root(dir.path(), "Icon", None).expect("fuzzy");
+    assert!(fuzzy.is_empty());
+    let matches = repo_search_files_in_root(dir.path(), "icns-stub", false).expect("search");
+    assert!(matches.is_empty());
+
+    // Code map excludes dot-folders by default and includes when toggled
+    std::fs::create_dir_all(dir.path().join(".agents")).expect("mkdir .agents");
+    std::fs::write(
+        dir.path().join(".agents/helper.ts"),
+        "export const x = 1;\n",
+    )
+    .expect("write .agents/helper.ts");
+    let graph_default = repo_dependency_graph_from_path_opts(dir.path(), false).expect("graph");
+    assert!(
+        !graph_default
+            .nodes
+            .iter()
+            .any(|n| n.id.starts_with(".agents/"))
+    );
+    let graph_with_dots =
+        repo_dependency_graph_from_path_opts(dir.path(), true).expect("graph dots");
+    assert!(
+        graph_with_dots
+            .nodes
+            .iter()
+            .any(|n| n.id == ".agents/helper.ts")
+    );
+}
+
+#[test]
+fn search_finds_function_only_inside_file_and_respects_alphaignore() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join(".alphaignore"), "ignored_dir/\n*.secret\n")
+        .expect("write .alphaignore");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+    std::fs::create_dir_all(dir.path().join("ignored_dir")).expect("mkdir ignored_dir");
+    std::fs::write(
+        dir.path().join("src/engine.rs"),
+        "pub fn compute_merkle_root_v2() -> u64 {\n    42\n}\n",
+    )
+    .expect("write engine.rs");
+    std::fs::write(
+        dir.path().join("ignored_dir/skip.rs"),
+        "pub fn compute_merkle_root_v2() -> u64 { 0 }\n",
+    )
+    .expect("write skip.rs");
+    std::fs::write(
+        dir.path().join("src/notes.secret"),
+        "compute_merkle_root_v2\n",
+    )
+    .expect("write notes.secret");
+    std::fs::write(
+        dir.path().join("src/bin.dat"),
+        b"compute_merkle_root_v2\x00binary",
+    )
+    .expect("write bin.dat");
+
+    let hits =
+        repo_search_files_in_root(dir.path(), "compute_merkle_root_v2", false).expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, "src/engine.rs");
+    assert_eq!(hits[0].line, 1);
+    assert!(hits[0].preview.contains("compute_merkle_root_v2"));
+}

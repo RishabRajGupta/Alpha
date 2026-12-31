@@ -153,6 +153,9 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
       }>
     >
   >({});
+  const [undoStack, setUndoStack] = useState<Array<typeof pdfAnnotations>>([]);
+  const [redoStack, setRedoStack] = useState<Array<typeof pdfAnnotations>>([]);
+  const [isErasing, setIsErasing] = useState(false);
   const [activeStroke, setActiveStroke] = useState<{
     page: number;
     points: Array<{ x: number; y: number }>;
@@ -226,21 +229,85 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
     } catch {
       setPdfAnnotations({});
     }
+    setUndoStack([]);
+    setRedoStack([]);
   }, [relPath]);
 
+  const persistAnnotations = (next: typeof pdfAnnotations) => {
+    try {
+      localStorage.setItem(`alpha.pdfAnnot.v1:${relPath}`, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const updateAnnotations = (
-    updater: (prev: typeof pdfAnnotations) => typeof pdfAnnotations
+    updater: (prev: typeof pdfAnnotations) => typeof pdfAnnotations,
+    recordHistory = true
   ) => {
     setPdfAnnotations((prev) => {
       const next = updater(prev);
-      try {
-        localStorage.setItem(`alpha.pdfAnnot.v1:${relPath}`, JSON.stringify(next));
-      } catch {
-        // ignore storage errors
+      if (next === prev) return prev;
+      if (recordHistory) {
+        setUndoStack((u) => [...u.slice(-49), prev]);
+        setRedoStack([]);
       }
+      persistAnnotations(next);
       return next;
     });
   };
+
+  const handlePdfUndo = () => {
+    setUndoStack((u) => {
+      if (u.length === 0) return u;
+      const previous = u[u.length - 1];
+      setPdfAnnotations((curr) => {
+        setRedoStack((r) => [...r.slice(-49), curr]);
+        persistAnnotations(previous);
+        return previous;
+      });
+      return u.slice(0, -1);
+    });
+  };
+
+  const handlePdfRedo = () => {
+    setRedoStack((r) => {
+      if (r.length === 0) return r;
+      const next = r[r.length - 1];
+      setPdfAnnotations((curr) => {
+        setUndoStack((u) => [...u.slice(-49), curr]);
+        persistAnnotations(next);
+        return next;
+      });
+      return r.slice(0, -1);
+    });
+  };
+
+  useEffect(() => {
+    if (!pdfDoc) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable ||
+          target.closest(".cm-editor"))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        handlePdfRedo();
+      } else {
+        handlePdfUndo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pdfDoc, relPath]);
 
   useEffect(() => {
     if (!pdfDoc) return;
@@ -380,16 +447,73 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
       const strokes = pdfAnnotations[pNo] ?? [];
       const inProgress = activeStroke && activeStroke.page === pNo ? activeStroke.points : null;
 
+      const screenToPageNorm = (sx: number, sy: number) => {
+        const rot = ((pdfRotation % 360) + 360) % 360;
+        if (rot === 90) return { x: sy, y: 1 - sx };
+        if (rot === 180) return { x: 1 - sx, y: 1 - sy };
+        if (rot === 270) return { x: 1 - sy, y: sx };
+        return { x: sx, y: sy };
+      };
+
+      const pageNormToScreen = (ux: number, uy: number) => {
+        const rot = ((pdfRotation % 360) + 360) % 360;
+        if (rot === 90) return { x: 1 - uy, y: ux };
+        if (rot === 180) return { x: 1 - ux, y: 1 - uy };
+        if (rot === 270) return { x: uy, y: 1 - ux };
+        return { x: ux, y: uy };
+      };
+
       const toNorm = (e: React.MouseEvent<SVGSVGElement>) => {
         const rect = e.currentTarget.getBoundingClientRect();
-        return {
-          x: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
-          y: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height))),
-        };
+        const sx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+        const sy = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+        return screenToPageNorm(sx, sy);
+      };
+
+      const distToSegment = (
+        px: number,
+        py: number,
+        ax: number,
+        ay: number,
+        bx: number,
+        by: number
+      ) => {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+        const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+        return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+      };
+
+      const eraseAtPoint = (pt: { x: number; y: number }) => {
+        const threshold = 0.022;
+        updateAnnotations((prev) => {
+          const pageList = prev[pNo] ?? [];
+          const filtered = pageList.filter((st) => {
+            const pts = st.points;
+            const hitRadius = st.kind === "highlight" ? threshold * 1.4 : threshold;
+            for (let i = 0; i < pts.length; i++) {
+              const a = pts[i];
+              const b = pts[Math.min(i + 1, pts.length - 1)];
+              if (distToSegment(pt.x, pt.y, a.x, a.y, b.x, b.y) <= hitRadius) {
+                return false;
+              }
+            }
+            return true;
+          });
+          if (filtered.length === pageList.length) return prev;
+          return { ...prev, [pNo]: filtered };
+        });
       };
 
       const ptsToPath = (pts: Array<{ x: number; y: number }>) =>
-        pts.map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x * 1000} ${pt.y * 1000}`).join(" ");
+        pts
+          .map((pt, i) => {
+            const sp = pageNormToScreen(pt.x, pt.y);
+            return `${i === 0 ? "M" : "L"} ${sp.x * 1000} ${sp.y * 1000}`;
+          })
+          .join(" ");
 
       return (
         <div key={pNo} style={{ position: "relative", display: "inline-block", flexShrink: 0 }}>
@@ -413,23 +537,34 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
                 pdfTool === "select"
                   ? "default"
                   : pdfTool === "eraser"
-                    ? "pointer"
+                    ? "cell"
                     : "crosshair",
               pointerEvents: pdfTool === "select" ? "none" : "auto",
             }}
             onMouseDown={(e) => {
+              const pt = toNorm(e);
+              if (pdfTool === "eraser") {
+                setIsErasing(true);
+                eraseAtPoint(pt);
+                return;
+              }
               if (pdfTool === "highlight" || pdfTool === "pen") {
-                setActiveStroke({ page: pNo, points: [toNorm(e)] });
+                setActiveStroke({ page: pNo, points: [pt] });
               }
             }}
             onMouseMove={(e) => {
-              if (!activeStroke || activeStroke.page !== pNo) return;
               const pt = toNorm(e);
+              if (pdfTool === "eraser" && isErasing) {
+                eraseAtPoint(pt);
+                return;
+              }
+              if (!activeStroke || activeStroke.page !== pNo) return;
               setActiveStroke((prev) =>
                 prev && prev.page === pNo ? { ...prev, points: [...prev.points, pt] } : prev
               );
             }}
             onMouseUp={() => {
+              if (isErasing) setIsErasing(false);
               if (!activeStroke || activeStroke.page !== pNo) return;
               const kind = pdfTool === "highlight" ? "highlight" : "pen";
               const pts = activeStroke.points;
@@ -443,6 +578,9 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
                 ],
               }));
             }}
+            onMouseLeave={() => {
+              if (isErasing) setIsErasing(false);
+            }}
           >
             {strokes.map((st) => (
               <path
@@ -454,14 +592,7 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
                 strokeWidth={st.kind === "highlight" ? 26 : 4}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                style={{ pointerEvents: pdfTool === "eraser" ? "stroke" : "none" }}
-                onClick={() => {
-                  if (pdfTool !== "eraser") return;
-                  updateAnnotations((prev) => ({
-                    ...prev,
-                    [pNo]: (prev[pNo] ?? []).filter((x) => x.id !== st.id),
-                  }));
-                }}
+                style={{ pointerEvents: "none" }}
               />
             ))}
             {inProgress && inProgress.length > 1 && (
@@ -487,15 +618,16 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            flexWrap: "wrap",
-            padding: "8px 14px",
+            flexWrap: "nowrap",
+            overflowX: "auto",
+            padding: "6px 10px",
             borderBottom: "1px solid var(--border-hairline)",
             background: "var(--bg-elevated)",
-            gap: 10,
+            gap: 8,
           }}
         >
           {/* Page Controls */}
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -516,10 +648,10 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
                 }
               }}
               className="input mono"
-              style={{ width: 54, height: 30, textAlign: "center", padding: "0 4px" }}
+              style={{ width: 46, height: 28, textAlign: "center", padding: "0 4px" }}
             />
-            <span className="mono" style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-              / {numPages || 1}
+            <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              /{numPages || 1}
             </span>
             <button
               type="button"
@@ -532,7 +664,7 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
           </div>
 
           {/* Annotation Tools */}
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
             {(["select", "highlight", "pen", "eraser"] as const).map((tool) => (
               <button
                 key={tool}
@@ -549,23 +681,49 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
                       : "Eraser"}
               </button>
             ))}
-            {["#facc15", "#4ade80", "#f472b6", "#60a5fa"].map((c) => (
-              <button
-                key={c}
-                type="button"
-                aria-label={`Annotation color ${c}`}
-                onClick={() => setPdfColor(c)}
-                style={{
-                  width: 18,
-                  height: 18,
-                  borderRadius: "50%",
-                  background: c,
-                  border: pdfColor === c ? "2px solid #ffffff" : "1px solid rgba(255,255,255,0.25)",
-                  cursor: "pointer",
-                  padding: 0,
-                }}
-              />
-            ))}
+            {(pdfTool === "highlight" || pdfTool === "pen") &&
+              ["#facc15", "#4ade80", "#f472b6", "#60a5fa"].map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={`Annotation color ${c}`}
+                  title={`Color ${c}`}
+                  onClick={() => setPdfColor(c)}
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: "50%",
+                    background: c,
+                    border:
+                      pdfColor === c
+                        ? "2px solid var(--text-primary)"
+                        : "1px solid var(--border-strong)",
+                    cursor: "pointer",
+                    padding: 0,
+                    flexShrink: 0,
+                  }}
+                />
+              ))}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={undoStack.length === 0}
+              onClick={handlePdfUndo}
+              title="Undo (⌘Z)"
+              aria-label="Undo"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={redoStack.length === 0}
+              onClick={handlePdfRedo}
+              title="Redo (⇧⌘Z)"
+              aria-label="Redo"
+            >
+              Redo
+            </button>
             {(pdfAnnotations[pageNum]?.length ?? 0) > 0 && (
               <button
                 type="button"
@@ -584,20 +742,21 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
           </div>
 
           {/* Layout, Rotate & Zoom */}
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
             <button
               type="button"
               className={`btn btn-sm ${twoPageView ? "btn-primary" : "btn-secondary"}`}
               onClick={() => setTwoPageView((v) => !v)}
               title="Toggle 1-page or 2-page spread"
             >
-              {twoPageView ? "2 Pages" : "1 Page"}
+              {twoPageView ? "2P" : "1P"}
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => setPdfRotation((r) => (r + 270) % 360)}
               title="Rotate Left 90°"
+              aria-label="Rotate Left 90°"
             >
               ↺
             </button>
@@ -606,6 +765,7 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
               className="btn btn-secondary btn-sm"
               onClick={() => setPdfRotation((r) => (r + 90) % 360)}
               title="Rotate Right 90°"
+              aria-label="Rotate Right 90°"
             >
               ↻
             </button>
@@ -613,6 +773,8 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => setPdfScale((s) => Math.max(0.5, Number((s - 0.2).toFixed(2))))}
+              title="Zoom Out"
+              aria-label="Zoom Out"
             >
               −
             </button>
@@ -628,6 +790,8 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => setPdfScale((s) => Math.min(2.6, Number((s + 0.2).toFixed(2))))}
+              title="Zoom In"
+              aria-label="Zoom In"
             >
               +
             </button>

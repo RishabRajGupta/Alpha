@@ -86,7 +86,7 @@ export function FileIcon({ name, isDir = false, isOpen = false, size = 15 }: Pro
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
       <path
         d="M3 2.2A1.2 1.2 0 0 1 4.2 1h5.3L13 4.5v9.3a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 13.8V2.2Z"
-        fill="#252526"
+        fill="var(--bg-elevated)"
         stroke={color}
         strokeWidth="1.15"
       />

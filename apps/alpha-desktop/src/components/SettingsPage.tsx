@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { alphaApi, normalizeError } from "../api/tauri";
 import type {
   IdentityRecordItem,
@@ -10,6 +10,7 @@ import type {
 import type { SidebarMode } from "./LeftRail";
 import { AlphaLogo } from "./AlphaLogo";
 import { ShortcutEditor } from "./ShortcutEditor";
+import { Button, Input, Panel, Switch } from "./ui";
 import {
   DEFAULT_SETTINGS,
   SECTION_SETTING_KEYS,
@@ -17,6 +18,101 @@ import {
   type AlphaSettings,
   type SettingsSection,
 } from "../settings/useSettings";
+
+function SectionIcon({ id }: { id: SettingsSection }) {
+  const common = {
+    width: 15,
+    height: 15,
+    viewBox: "0 0 16 16",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.5,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    style: { flexShrink: 0 },
+  };
+  switch (id) {
+    case "general":
+      return <svg {...common}><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.4M8 12.8v1.4M3.6 3.6l1 1M11.4 11.4l1 1M1.8 8h1.4M12.8 8h1.4M3.6 12.4l1-1M11.4 4.6l1-1" /></svg>;
+    case "appearance":
+      return <svg {...common}><circle cx="8" cy="8" r="5.5" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11V2.5Z" fill="currentColor" fillOpacity="0.25" /></svg>;
+    case "editor":
+      return <svg {...common}><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3.5l-2 9" /></svg>;
+    case "files":
+      return <svg {...common}><path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.5h4.7a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5Z" /></svg>;
+    case "vcs":
+      return <svg {...common}><circle cx="4.5" cy="4" r="1.7" /><circle cx="11.5" cy="6" r="1.7" /><circle cx="4.5" cy="12" r="1.7" /><path d="M4.5 5.7v4.6M6.2 4.5c2.2.2 3.6.7 4 1.5" /></svg>;
+    case "identity":
+      return <svg {...common}><circle cx="6" cy="6" r="2.8" /><path d="M8.2 7.8 13.5 13M11.5 11v2" /></svg>;
+    case "security":
+      return <svg {...common}><path d="M8 2.2 13 4.5v3.7c0 3-2.1 4.9-5 5.6-2.9-.7-5-2.6-5-5.6V4.5L8 2.2Z" /></svg>;
+    case "sync":
+      return <svg {...common}><path d="M12.5 6.5A4.8 4.8 0 0 0 4 5.2M3.5 9.5A4.8 4.8 0 0 0 12 10.8" /><path d="M3.5 3.5v2.2h2.2M12.5 12.5v-2.2h-2.2" /></svg>;
+    case "notifications":
+      return <svg {...common}><path d="M4.2 10.8h7.6l-.8-1.4V6.8a3 3 0 1 0-6 0v2.6l-.8 1.4ZM6.8 12.6a1.4 1.4 0 0 0 2.4 0" /></svg>;
+    case "shortcuts":
+      return <svg {...common}><rect x="1.8" y="3.5" width="12.4" height="9" rx="1.8" /><path d="M4.5 6.5h1M7.5 6.5h1M10.5 6.5h1M5 9.5h6" /></svg>;
+    case "advanced":
+      return <svg {...common}><path d="M2.5 5h11M2.5 8h11M2.5 11h7" /></svg>;
+  }
+}
+
+function SettingGroup({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <h2
+        style={{
+          margin: "0 2px",
+          fontSize: 11.5,
+          fontWeight: 600,
+          textTransform: "uppercase",
+          letterSpacing: "0.05em",
+          color: "var(--text-muted)",
+        }}
+      >
+        {title}
+      </h2>
+      <Panel style={{ padding: 0, gap: 0, overflow: "hidden" }}>{children}</Panel>
+    </div>
+  );
+}
+
+function SettingRow({
+  title,
+  description,
+  control,
+  last = false,
+}: {
+  title: string;
+  description: string;
+  control: ReactNode;
+  last?: boolean;
+}) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 16,
+        padding: "12px 16px",
+        borderBottom: last ? "none" : "1px solid var(--border-hairline)",
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+        <span style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)" }}>{title}</span>
+        <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>{description}</span>
+      </div>
+      <div style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 8 }}>{control}</div>
+    </div>
+  );
+}
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; keywords: string }> = [
   { id: "general", label: "General", keywords: "open last project restore tabs confirm delete" },
@@ -69,6 +165,7 @@ export function SettingsPage({
 }: Props) {
   const [section, setSection] = useState<SettingsSection>(initialSection ?? "general");
   const [searchQuery, setSearchQuery] = useState("");
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [diagText, setDiagText] = useState<string | null>(null);
   const [diagErr, setDiagErr] = useState<string | null>(null);
 
@@ -358,9 +455,9 @@ export function SettingsPage({
           Settings
         </span>
         <div style={{ flex: 1, maxWidth: 420, marginLeft: 12 }}>
-          <input
+          <Input
             type="search"
-            className="input"
+            noAutocorrect
             placeholder="Search settings (e.g. Touch ID, font, wrap, owner)..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -401,15 +498,14 @@ export function SettingsPage({
                 aria-current={isActive ? "page" : undefined}
                 className={`nav-item ${isActive ? "active" : ""}`}
                 style={{
-                  padding: "8px 12px",
+                  padding: "8px 10px",
                   fontSize: 13,
-                  outline: "none",
-                  background: isActive ? "var(--accent-bg)" : "transparent",
-                  color: isActive ? "var(--text-primary)" : "var(--text-secondary)",
+                  gap: 9,
                 }}
                 onClick={() => setSection(s.id)}
               >
-                {s.label}
+                <SectionIcon id={s.id} />
+                <span className="truncate">{s.label}</span>
               </button>
             );
           })}
@@ -418,19 +514,57 @@ export function SettingsPage({
               No matching sections
             </span>
           )}
-          <div style={{ marginTop: "auto", paddingTop: 12 }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              style={{ width: "100%" }}
-              onClick={() => {
-                onChange(DEFAULT_SETTINGS);
-                onChangeKeybindings({});
-                onChangeSidebarMode("full");
-              }}
-            >
-              Reset All Settings
-            </button>
+          <div style={{ marginTop: "auto", paddingTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+            {confirmResetAll ? (
+              <div
+                style={{
+                  padding: 8,
+                  borderRadius: "var(--radius-md)",
+                  border: "1px solid var(--rose-border)",
+                  background: "var(--rose-bg)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
+                <span style={{ fontSize: 11.5, color: "var(--rose-text)", fontWeight: 500 }}>
+                  Reset all settings to defaults?
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    style={{ flex: 1 }}
+                    onClick={() => setConfirmResetAll(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      onChange(DEFAULT_SETTINGS);
+                      onChangeKeybindings({});
+                      onChangeSidebarMode("full");
+                      void alphaApi.repoSetFolderIconEnabled(true).catch(() => {});
+                      setConfirmResetAll(false);
+                    }}
+                  >
+                    Reset
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                style={{ width: "100%", color: "var(--rose-text)" }}
+                onClick={() => setConfirmResetAll(true)}
+              >
+                Reset All Settings
+              </Button>
+            )}
           </div>
         </aside>
 
@@ -477,39 +611,48 @@ export function SettingsPage({
             </div>
 
             {section === "general" && (
-              <>
-                <label className="list-row">
-                  <span>Open last project automatically on launch</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.openLastProject}
-                    onChange={(e) => set("openLastProject", e.target.checked)}
-                  />
-                </label>
-                <label className="list-row">
-                  <span>Restore open editor tabs</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.restoreTabs}
-                    onChange={(e) => set("restoreTabs", e.target.checked)}
-                  />
-                </label>
-                <label className="list-row">
-                  <span>Confirm before moving files to Trash</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.confirmBeforeDelete}
-                    onChange={(e) => set("confirmBeforeDelete", e.target.checked)}
-                  />
-                </label>
-              </>
+              <SettingGroup title="Startup &amp; Safety">
+                <SettingRow
+                  title="Open last project automatically"
+                  description="Reopen the most recent repository folder when Alpha launches."
+                  control={
+                    <Switch
+                      checked={settings.openLastProject}
+                      onChange={(v) => set("openLastProject", v)}
+                      aria-label="Open last project automatically"
+                    />
+                  }
+                />
+                <SettingRow
+                  title="Restore open editor tabs"
+                  description="Reopen previously viewed files after unlocking a repository."
+                  control={
+                    <Switch
+                      checked={settings.restoreTabs}
+                      onChange={(v) => set("restoreTabs", v)}
+                      aria-label="Restore open editor tabs"
+                    />
+                  }
+                />
+                <SettingRow
+                  title="Confirm before moving files to Trash"
+                  description="Prompt before moving repository files into the encrypted Trash."
+                  last
+                  control={
+                    <Switch
+                      checked={settings.confirmBeforeDelete}
+                      onChange={(v) => set("confirmBeforeDelete", v)}
+                      aria-label="Confirm before moving files to Trash"
+                    />
+                  }
+                />
+              </SettingGroup>
             )}
 
             {section === "appearance" && (
               <>
-                <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>Theme</span>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10 }}>
+                <SettingGroup title="Theme">
+                  <div style={{ padding: 14, display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10 }}>
                     {(
                       [
                         { id: "dark", label: "Dark", desc: "VS Code Dark+", logo: "dark" },
@@ -528,7 +671,7 @@ export function SettingsPage({
                             padding: "10px 8px",
                             borderRadius: "var(--radius-md)",
                             border: active ? "1.5px solid var(--accent)" : "1px solid var(--border-hairline)",
-                            background: active ? "var(--accent-bg)" : "var(--bg-elevated)",
+                            background: active ? "var(--accent-bg)" : "var(--bg-canvas)",
                             cursor: "pointer",
                             display: "flex",
                             flexDirection: "column",
@@ -544,313 +687,428 @@ export function SettingsPage({
                       );
                     })}
                   </div>
-                </div>
-                <div className="list-row">
-                  <span>Accent color</span>
-                  <select
-                    className="branch-select"
-                    value={settings.accent}
-                    onChange={(e) => set("accent", e.target.value as AlphaSettings["accent"])}
-                  >
-                    <option value="indigo">Indigo</option>
-                    <option value="blue">Blue</option>
-                    <option value="emerald">Emerald</option>
-                    <option value="violet">Violet</option>
-                  </select>
-                </div>
-                <div className="list-row" style={{ gap: 14 }}>
-                  <span style={{ whiteSpace: "nowrap" }}>Interface text size</span>
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-                    <input
-                      type="range"
-                      min={13}
-                      max={16}
-                      step={0.5}
-                      value={settings.uiTextSize}
-                      onChange={(e) => set("uiTextSize", Number(e.target.value))}
-                    />
-                    <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 34, textAlign: "right" }}>
-                      {settings.uiTextSize}px
-                    </span>
-                  </div>
-                </div>
-                <div className="list-row">
-                  <span>Interface font weight</span>
-                  <select
-                    className="branch-select"
-                    value={settings.uiFontWeight}
-                    onChange={(e) => set("uiFontWeight", Number(e.target.value) as 400 | 500)}
-                  >
-                    <option value={400}>Regular (400)</option>
-                    <option value={500}>Medium (500)</option>
-                  </select>
-                </div>
-                <div className="list-row">
-                  <span>Density</span>
-                  <select
-                    className="branch-select"
-                    value={settings.density}
-                    onChange={(e) => set("density", e.target.value as AlphaSettings["density"])}
-                  >
-                    <option value="comfortable">Comfortable</option>
-                    <option value="compact">Compact</option>
-                  </select>
-                </div>
-                <div className="list-row">
-                  <span>Sidebar mode</span>
-                  <select
-                    className="branch-select"
-                    value={sidebarMode}
-                    onChange={(e) => onChangeSidebarMode(e.target.value as SidebarMode)}
-                  >
-                    <option value="full">Full</option>
-                    <option value="icons">Icons Only</option>
-                    <option value="hidden">Hidden</option>
-                  </select>
-                </div>
-                <label className="list-row">
-                  <span>Reduce motion</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.reduceMotion}
-                    onChange={(e) => set("reduceMotion", e.target.checked)}
+                </SettingGroup>
+                <SettingGroup title="Interface &amp; Layout">
+                  <SettingRow
+                    title="Accent color"
+                    description="Primary highlight color used for active controls and focus rings."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.accent}
+                        onChange={(e) => set("accent", e.target.value as AlphaSettings["accent"])}
+                      >
+                        <option value="indigo">Indigo</option>
+                        <option value="blue">Blue</option>
+                        <option value="emerald">Emerald</option>
+                        <option value="violet">Violet</option>
+                      </select>
+                    }
                   />
-                </label>
+                  <SettingRow
+                    title="Interface text size"
+                    description="Base UI font size across sidebars, panels, and toolbars."
+                    control={
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                        <input
+                          type="range"
+                          min={13}
+                          max={16}
+                          step={0.5}
+                          style={{ width: 110 }}
+                          value={settings.uiTextSize}
+                          onChange={(e) => set("uiTextSize", Number(e.target.value))}
+                        />
+                        <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 36, textAlign: "right" }}>
+                          {settings.uiTextSize}px
+                        </span>
+                      </div>
+                    }
+                  />
+                  <SettingRow
+                    title="Interface font weight"
+                    description="Switch between Regular (400) and Medium (500) UI labels."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.uiFontWeight}
+                        onChange={(e) => set("uiFontWeight", Number(e.target.value) as 400 | 500)}
+                      >
+                        <option value={400}>Regular (400)</option>
+                        <option value={500}>Medium (500)</option>
+                      </select>
+                    }
+                  />
+                  <SettingRow
+                    title="Density"
+                    description="Adjust list row and panel padding for comfortable or compact layouts."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.density}
+                        onChange={(e) => set("density", e.target.value as AlphaSettings["density"])}
+                      >
+                        <option value="comfortable">Comfortable</option>
+                        <option value="compact">Compact</option>
+                      </select>
+                    }
+                  />
+                  <SettingRow
+                    title="Sidebar mode"
+                    description="Display full labels, icon-only rail, or hide the left sidebar."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={sidebarMode}
+                        onChange={(e) => onChangeSidebarMode(e.target.value as SidebarMode)}
+                      >
+                        <option value="full">Full</option>
+                        <option value="icons">Icons Only</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                    }
+                  />
+                  <SettingRow
+                    title="Reduce motion"
+                    description="Minimize UI transitions and view entrance animations."
+                    control={
+                      <Switch
+                        checked={settings.reduceMotion}
+                        onChange={(v) => set("reduceMotion", v)}
+                        aria-label="Reduce motion"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    title="Gray folder icon for repositories"
+                    description="Show a gray Alpha folder badge in macOS Finder without replacing user-set icons."
+                    last
+                    control={
+                      <Switch
+                        checked={settings.folderIconEnabled}
+                        onChange={(v) => {
+                          set("folderIconEnabled", v);
+                          let recentPaths: string[] = [];
+                          try {
+                            const raw = localStorage.getItem("alpha.recentPaths.v1");
+                            if (raw) recentPaths = JSON.parse(raw) as string[];
+                          } catch {
+                            recentPaths = [];
+                          }
+                          void alphaApi.repoSetFolderIconEnabled(v, recentPaths).catch(() => {});
+                        }}
+                        aria-label="Gray folder icon for repositories"
+                      />
+                    }
+                  />
+                </SettingGroup>
               </>
             )}
 
             {section === "editor" && (
               <>
-                <div className="list-row">
-                  <span>Editor font</span>
-                  <select
-                    className="branch-select"
-                    value={settings.editorFontFamily}
-                    onChange={(e) =>
-                      set("editorFontFamily", e.target.value as AlphaSettings["editorFontFamily"])
+                <SettingGroup title="Typography">
+                  <SettingRow
+                    title="Editor font"
+                    description="Monospace font family used in the code editor and diff viewer."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.editorFontFamily}
+                        onChange={(e) =>
+                          set("editorFontFamily", e.target.value as AlphaSettings["editorFontFamily"])
+                        }
+                      >
+                        <option value="sf-mono">SF Mono</option>
+                        <option value="menlo">Menlo</option>
+                        <option value="jetbrains">JetBrains Mono</option>
+                      </select>
                     }
-                  >
-                    <option value="sf-mono">SF Mono</option>
-                    <option value="menlo">Menlo</option>
-                    <option value="jetbrains">JetBrains Mono</option>
-                  </select>
-                </div>
-                <div className="list-row">
-                  <span>Editor font size ({settings.editorFontSize}px)</span>
-                  <input
-                    type="range"
-                    min={12}
-                    max={20}
-                    step={0.5}
-                    value={settings.editorFontSize}
-                    onChange={(e) => set("editorFontSize", Number(e.target.value))}
                   />
-                </div>
-                <div className="list-row">
-                  <span>Editor line height</span>
-                  <select
-                    className="branch-select"
-                    value={settings.editorLineHeight}
-                    onChange={(e) =>
-                      set("editorLineHeight", Number(e.target.value) as 1.4 | 1.5 | 1.65)
+                  <SettingRow
+                    title="Editor font size"
+                    description="Code editor text size in pixels."
+                    control={
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                        <input
+                          type="range"
+                          min={12}
+                          max={20}
+                          step={0.5}
+                          style={{ width: 110 }}
+                          value={settings.editorFontSize}
+                          onChange={(e) => set("editorFontSize", Number(e.target.value))}
+                        />
+                        <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 36, textAlign: "right" }}>
+                          {settings.editorFontSize}px
+                        </span>
+                      </div>
                     }
-                  >
-                    <option value={1.4}>Compact (1.4)</option>
-                    <option value={1.5}>Standard (1.5)</option>
-                    <option value={1.65}>Relaxed (1.65)</option>
-                  </select>
-                </div>
-                <div className="list-row">
-                  <span>Tab width</span>
-                  <select
-                    className="branch-select"
-                    value={settings.tabWidth}
-                    onChange={(e) => set("tabWidth", Number(e.target.value) as 2 | 4)}
-                  >
-                    <option value={2}>2 spaces</option>
-                    <option value={4}>4 spaces</option>
-                  </select>
-                </div>
-                <label className="list-row">
-                  <span>Indent with spaces</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.indentWithSpaces}
-                    onChange={(e) => set("indentWithSpaces", e.target.checked)}
                   />
-                </label>
-                <label className="list-row">
-                  <span>Word wrap</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.wordWrap}
-                    onChange={(e) => set("wordWrap", e.target.checked)}
+                  <SettingRow
+                    title="Line height"
+                    description="Vertical spacing between lines of code."
+                    last
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.editorLineHeight}
+                        onChange={(e) =>
+                          set("editorLineHeight", Number(e.target.value) as 1.4 | 1.5 | 1.65)
+                        }
+                      >
+                        <option value={1.4}>Compact (1.4)</option>
+                        <option value={1.5}>Standard (1.5)</option>
+                        <option value={1.65}>Relaxed (1.65)</option>
+                      </select>
+                    }
                   />
-                </label>
-                <label className="list-row">
-                  <span>Line numbers</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.lineNumbers}
-                    onChange={(e) => set("lineNumbers", e.target.checked)}
+                </SettingGroup>
+                <SettingGroup title="Formatting &amp; Saving">
+                  <SettingRow
+                    title="Tab width"
+                    description="Number of spaces per indentation level."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.tabWidth}
+                        onChange={(e) => set("tabWidth", Number(e.target.value) as 2 | 4)}
+                      >
+                        <option value={2}>2 spaces</option>
+                        <option value={4}>4 spaces</option>
+                      </select>
+                    }
                   />
-                </label>
-                <label className="list-row">
-                  <span>Auto-save edited files</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoSave}
-                    onChange={(e) => set("autoSave", e.target.checked)}
+                  <SettingRow
+                    title="Indent with spaces"
+                    description="Insert spaces instead of literal tab characters."
+                    control={
+                      <Switch
+                        checked={settings.indentWithSpaces}
+                        onChange={(v) => set("indentWithSpaces", v)}
+                        aria-label="Indent with spaces"
+                      />
+                    }
                   />
-                </label>
-                <div className="list-row">
-                  <span>Auto-save delay ({settings.autoSaveDelayMs}ms)</span>
-                  <input
-                    type="range"
-                    min={500}
-                    max={4000}
-                    step={250}
-                    value={settings.autoSaveDelayMs}
-                    onChange={(e) => set("autoSaveDelayMs", Number(e.target.value))}
+                  <SettingRow
+                    title="Word wrap"
+                    description="Wrap long lines to fit the editor width."
+                    control={
+                      <Switch
+                        checked={settings.wordWrap}
+                        onChange={(v) => set("wordWrap", v)}
+                        aria-label="Word wrap"
+                      />
+                    }
                   />
-                </div>
-                <label className="list-row">
-                  <span>Trim trailing spaces on save</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.trimTrailingSpaces}
-                    onChange={(e) => set("trimTrailingSpaces", e.target.checked)}
+                  <SettingRow
+                    title="Line numbers"
+                    description="Show the line-number gutter beside code."
+                    control={
+                      <Switch
+                        checked={settings.lineNumbers}
+                        onChange={(v) => set("lineNumbers", v)}
+                        aria-label="Line numbers"
+                      />
+                    }
                   />
-                </label>
-                <div className="list-row">
-                  <span>Line endings</span>
-                  <select
-                    className="branch-select"
-                    value={settings.lineEndings}
-                    onChange={(e) => set("lineEndings", e.target.value as "lf" | "crlf")}
-                  >
-                    <option value="lf">LF (macOS / Linux)</option>
-                    <option value="crlf">CRLF (Windows)</option>
-                  </select>
-                </div>
+                  <SettingRow
+                    title="Auto-save edited files"
+                    description="Write buffered changes to disk automatically after you stop typing."
+                    control={
+                      <Switch
+                        checked={settings.autoSave}
+                        onChange={(v) => set("autoSave", v)}
+                        aria-label="Auto-save edited files"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    title="Auto-save delay"
+                    description="Idle wait time before writing dirty buffers to disk."
+                    control={
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                        <input
+                          type="range"
+                          min={500}
+                          max={4000}
+                          step={250}
+                          style={{ width: 110 }}
+                          value={settings.autoSaveDelayMs}
+                          onChange={(e) => set("autoSaveDelayMs", Number(e.target.value))}
+                        />
+                        <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 46, textAlign: "right" }}>
+                          {settings.autoSaveDelayMs}ms
+                        </span>
+                      </div>
+                    }
+                  />
+                  <SettingRow
+                    title="Trim trailing spaces on save"
+                    description="Strip trailing whitespace from lines when saving."
+                    control={
+                      <Switch
+                        checked={settings.trimTrailingSpaces}
+                        onChange={(v) => set("trimTrailingSpaces", v)}
+                        aria-label="Trim trailing spaces on save"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    title="Line endings"
+                    description="Normalize line endings when saving files."
+                    last
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.lineEndings}
+                        onChange={(e) => set("lineEndings", e.target.value as "lf" | "crlf")}
+                      >
+                        <option value="lf">LF (macOS / Linux)</option>
+                        <option value="crlf">CRLF (Windows)</option>
+                      </select>
+                    }
+                  />
+                </SettingGroup>
               </>
             )}
 
             {section === "files" && (
               <>
-                <label className="list-row">
-                  <span>Show hidden dotfiles in tree</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.showHiddenFiles}
-                    onChange={(e) => set("showHiddenFiles", e.target.checked)}
-                  />
-                </label>
-                <div className="list-row" style={{ flexWrap: "wrap", gap: 10 }}>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    <span>Explorer ignore patterns</span>
-                    <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      Comma-separated substrings or *.ext patterns hidden from the file tree
-                    </span>
-                  </div>
-                  <input
-                    className="input mono"
-                    style={{ width: 260 }}
-                    placeholder="*.log, node_modules, target"
-                    value={settings.ignorePatterns}
-                    onChange={(e) => set("ignorePatterns", e.target.value)}
-                  />
-                </div>
-                <div className="list-row">
-                  <span>Trash retention</span>
-                  <select
-                    className="branch-select"
-                    value={settings.trashRetentionDays}
-                    onChange={(e) =>
-                      set("trashRetentionDays", Number(e.target.value) as 7 | 30 | 90)
+                <SettingGroup title="Explorer &amp; Trash">
+                  <SettingRow
+                    title="Show hidden dotfiles in tree"
+                    description="Display files and folders starting with a dot in the file explorer."
+                    control={
+                      <Switch
+                        checked={settings.showHiddenFiles}
+                        onChange={(v) => set("showHiddenFiles", v)}
+                        aria-label="Show hidden dotfiles in tree"
+                      />
                     }
-                  >
-                    <option value={7}>7 days</option>
-                    <option value={30}>30 days</option>
-                    <option value={90}>90 days</option>
-                  </select>
-                </div>
-                <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>Default app per file type</span>
-                  <form onSubmit={handleAddDefaultApp} style={{ display: "flex", gap: 8 }}>
-                    <input
-                      className="input mono"
-                      style={{ width: 110 }}
-                      placeholder="ext (e.g. pdf)"
-                      value={newExt}
-                      onChange={(e) => setNewExt(e.target.value)}
-                    />
-                    <input
-                      className="input"
-                      style={{ flex: 1 }}
-                      placeholder="Mac app name (e.g. Preview)"
-                      value={newAppName}
-                      onChange={(e) => setNewAppName(e.target.value)}
-                    />
-                    <button type="submit" className="btn btn-secondary btn-sm">
-                      Add
-                    </button>
-                  </form>
-                  {Object.entries(settings.defaultApps).length > 0 && (
-                    <div className="list-stack">
-                      {Object.entries(settings.defaultApps).map(([ext, app]) => (
-                        <div key={ext} className="list-row">
-                          <span className="mono">.{ext} → {app}</span>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              const next = { ...settings.defaultApps };
-                              delete next[ext];
-                              set("defaultApps", next);
-                            }}
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                  />
+                  <SettingRow
+                    title="Explorer ignore patterns"
+                    description="Comma-separated names or *.ext patterns hidden from the file tree."
+                    control={
+                      <Input
+                        noAutocorrect
+                        className="mono"
+                        style={{ width: 240 }}
+                        placeholder="*.log, node_modules, target"
+                        value={settings.ignorePatterns}
+                        onChange={(e) => set("ignorePatterns", e.target.value)}
+                      />
+                    }
+                  />
+                  <SettingRow
+                    title="Trash retention"
+                    description="How long deleted files remain recoverable in the repository Trash."
+                    last
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.trashRetentionDays}
+                        onChange={(e) =>
+                          set("trashRetentionDays", Number(e.target.value) as 7 | 30 | 90)
+                        }
+                      >
+                        <option value={7}>7 days</option>
+                        <option value={30}>30 days</option>
+                        <option value={90}>90 days</option>
+                      </select>
+                    }
+                  />
+                </SettingGroup>
+                <SettingGroup title="Default App Per File Type">
+                  <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                    <form onSubmit={handleAddDefaultApp} style={{ display: "flex", gap: 8 }}>
+                      <Input
+                        noAutocorrect
+                        className="mono"
+                        style={{ width: 110 }}
+                        placeholder="ext (e.g. pdf)"
+                        value={newExt}
+                        onChange={(e) => setNewExt(e.target.value)}
+                      />
+                      <Input
+                        noAutocorrect
+                        style={{ flex: 1 }}
+                        placeholder="Mac app name (e.g. Preview)"
+                        value={newAppName}
+                        onChange={(e) => setNewAppName(e.target.value)}
+                      />
+                      <Button type="submit" variant="secondary" size="sm">
+                        Add
+                      </Button>
+                    </form>
+                    {Object.entries(settings.defaultApps).length > 0 && (
+                      <div className="list-stack">
+                        {Object.entries(settings.defaultApps).map(([ext, app]) => (
+                          <div key={ext} className="list-row">
+                            <span className="mono">.{ext} → {app}</span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => {
+                                const next = { ...settings.defaultApps };
+                                delete next[ext];
+                                set("defaultApps", next);
+                              }}
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </SettingGroup>
               </>
             )}
 
             {section === "vcs" && (
-              <>
-                <div className="list-row">
-                  <span>Default branch name</span>
-                  <input
-                    className="input mono"
-                    style={{ width: 180 }}
-                    value={settings.defaultBranch}
-                    onChange={(e) => set("defaultBranch", e.target.value)}
-                  />
-                </div>
-                <label className="list-row">
-                  <span>Show Commit Review dialog before committing</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.commitReview}
-                    onChange={(e) => set("commitReview", e.target.checked)}
-                  />
-                </label>
-                <div className="list-row">
-                  <span>Diff view style</span>
-                  <select
-                    className="branch-select"
-                    value={settings.diffStyle}
-                    onChange={(e) => set("diffStyle", e.target.value as "unified" | "split")}
-                  >
-                    <option value="unified">Unified</option>
-                    <option value="split">Side-by-side</option>
-                  </select>
-                </div>
-              </>
+              <SettingGroup title="Commits &amp; Diff">
+                <SettingRow
+                  title="Default branch name"
+                  description="Initial branch name suggested when creating new branches."
+                  control={
+                    <Input
+                      noAutocorrect
+                      className="mono"
+                      style={{ width: 160 }}
+                      value={settings.defaultBranch}
+                      onChange={(e) => set("defaultBranch", e.target.value)}
+                    />
+                  }
+                />
+                <SettingRow
+                  title="Commit review dialog"
+                  description="Preview changed files and diffs before committing a snapshot."
+                  control={
+                    <Switch
+                      checked={settings.commitReview}
+                      onChange={(v) => set("commitReview", v)}
+                      aria-label="Commit review dialog"
+                    />
+                  }
+                />
+                <SettingRow
+                  title="Diff view style"
+                  description="Display file changes unified inline or side-by-side."
+                  last
+                  control={
+                    <select
+                      className="branch-select"
+                      value={settings.diffStyle}
+                      onChange={(e) => set("diffStyle", e.target.value as "unified" | "split")}
+                    >
+                      <option value="unified">Unified</option>
+                      <option value="split">Side-by-side</option>
+                    </select>
+                  }
+                />
+              </SettingGroup>
             )}
 
             {section === "identity" && (
@@ -1029,14 +1287,14 @@ export function SettingsPage({
                 {identity.exists && (
                   <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
                     <span style={{ fontSize: 13, fontWeight: 600 }}>Recovery Phrase &amp; Key Export</span>
-                    <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
-                      <input
-                        type="checkbox"
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                      <span style={{ fontSize: 12.5 }}>I confirm nobody is looking at my screen</span>
+                      <Switch
                         checked={confirmReveal}
-                        onChange={(e) => setConfirmReveal(e.target.checked)}
+                        onChange={setConfirmReveal}
+                        aria-label="Confirm nobody is looking at screen"
                       />
-                      <span>I confirm nobody is looking at my screen</span>
-                    </label>
+                    </div>
                     <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <select
                         className="branch-select"
@@ -1110,131 +1368,170 @@ export function SettingsPage({
                 <div className="banner-emerald" style={{ fontSize: 12.5 }}>
                   Encryption, branch permission checks, and cryptographic signature verification are always enforced by the Rust engine and cannot be disabled.
                 </div>
-                <div className="list-row">
-                  <span>Auto-lock idle timeout</span>
-                  <select
-                    className="branch-select"
-                    value={settings.autoLockMinutes}
-                    onChange={(e) =>
-                      set("autoLockMinutes", Number(e.target.value) as 0 | 5 | 15 | 30)
+                <SettingGroup title="Vault Locking &amp; Authentication">
+                  <SettingRow
+                    title="Auto-lock idle timeout"
+                    description="Lock the unlocked repository automatically after inactivity."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.autoLockMinutes}
+                        onChange={(e) =>
+                          set("autoLockMinutes", Number(e.target.value) as 0 | 5 | 15 | 30)
+                        }
+                      >
+                        <option value={0}>Off</option>
+                        <option value={5}>5 minutes</option>
+                        <option value={15}>15 minutes</option>
+                        <option value={30}>30 minutes</option>
+                      </select>
                     }
-                  >
-                    <option value={0}>Off</option>
-                    <option value={5}>5 minutes</option>
-                    <option value={15}>15 minutes</option>
-                    <option value={30}>30 minutes</option>
-                  </select>
-                </div>
-                <label className="list-row">
-                  <span>Lock vault when app sleeps or loses focus</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.lockOnWindowHide}
-                    onChange={(e) => set("lockOnWindowHide", e.target.checked)}
                   />
-                </label>
-                <label className="list-row">
-                  <span>Require Touch ID / Mac password for unlock &amp; reveal</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.useTouchId}
-                    onChange={(e) => set("useTouchId", e.target.checked)}
-                  />
-                </label>
-                <div className="list-row">
-                  <span>Clear revealed recovery phrase &amp; clipboard after</span>
-                  <select
-                    className="branch-select"
-                    value={settings.clipboardClearSeconds}
-                    onChange={(e) =>
-                      set("clipboardClearSeconds", Number(e.target.value) as 15 | 30 | 60)
+                  <SettingRow
+                    title="Lock vault when app hides"
+                    description="Zeroize in-memory keys when the window loses focus or sleeps."
+                    control={
+                      <Switch
+                        checked={settings.lockOnWindowHide}
+                        onChange={(v) => set("lockOnWindowHide", v)}
+                        aria-label="Lock vault when app hides"
+                      />
                     }
-                  >
-                    <option value={15}>15 seconds</option>
-                    <option value={30}>30 seconds</option>
-                    <option value={60}>60 seconds</option>
-                  </select>
-                </div>
+                  />
+                  <SettingRow
+                    title="Require Touch ID or Mac password"
+                    description="Prompt macOS authentication before unlocking or revealing recovery keys."
+                    control={
+                      <Switch
+                        checked={settings.useTouchId}
+                        onChange={(v) => set("useTouchId", v)}
+                        aria-label="Require Touch ID or Mac password"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    title="Clear revealed phrase &amp; clipboard"
+                    description="Automatically hide revealed recovery keys and clear matching clipboard text."
+                    last
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.clipboardClearSeconds}
+                        onChange={(e) =>
+                          set("clipboardClearSeconds", Number(e.target.value) as 15 | 30 | 60)
+                        }
+                      >
+                        <option value={15}>15 seconds</option>
+                        <option value={30}>30 seconds</option>
+                        <option value={60}>60 seconds</option>
+                      </select>
+                    }
+                  />
+                </SettingGroup>
               </>
             )}
 
             {section === "sync" && (
-              <>
-                <label className="list-row">
-                  <span>Auto-sync in background</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoSync}
-                    onChange={(e) => set("autoSync", e.target.checked)}
-                  />
-                </label>
-                <div className="list-row">
-                  <span>Auto-sync interval</span>
-                  <select
-                    className="branch-select"
-                    value={settings.autoSyncIntervalSecs}
-                    onChange={(e) =>
-                      set("autoSyncIntervalSecs", Number(e.target.value) as 15 | 30 | 60)
-                    }
-                  >
-                    <option value={15}>Every 15s</option>
-                    <option value={30}>Every 30s</option>
-                    <option value={60}>Every 60s</option>
-                  </select>
-                </div>
-                <label className="list-row">
-                  <span>Pause background sync on metered / offline connections</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.pauseOnMetered}
-                    onChange={(e) => set("pauseOnMetered", e.target.checked)}
-                  />
-                </label>
-                {onOpenBackups && (
-                  <div className="list-row">
-                    <span>Backup servers</span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        onClose();
-                        onOpenBackups();
-                      }}
+              <SettingGroup title="Background Replication">
+                <SettingRow
+                  title="Auto-sync in background"
+                  description="Periodically pull encrypted updates from configured backup peers."
+                  control={
+                    <Switch
+                      checked={settings.autoSync}
+                      onChange={(v) => set("autoSync", v)}
+                      aria-label="Auto-sync in background"
+                    />
+                  }
+                />
+                <SettingRow
+                  title="Auto-sync interval"
+                  description="How often the background worker checks backup peers for updates."
+                  control={
+                    <select
+                      className="branch-select"
+                      value={settings.autoSyncIntervalSecs}
+                      onChange={(e) =>
+                        set("autoSyncIntervalSecs", Number(e.target.value) as 15 | 30 | 60)
+                      }
                     >
-                      Open Backups
-                    </button>
-                  </div>
+                      <option value={15}>Every 15s</option>
+                      <option value={30}>Every 30s</option>
+                      <option value={60}>Every 60s</option>
+                    </select>
+                  }
+                />
+                <SettingRow
+                  title="Pause on metered or offline links"
+                  description="Skip background sync when the network reports offline."
+                  last={!onOpenBackups}
+                  control={
+                    <Switch
+                      checked={settings.pauseOnMetered}
+                      onChange={(v) => set("pauseOnMetered", v)}
+                      aria-label="Pause on metered or offline links"
+                    />
+                  }
+                />
+                {onOpenBackups && (
+                  <SettingRow
+                    title="Backup servers"
+                    description="Manage peer replicas and durability verification."
+                    last
+                    control={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          onClose();
+                          onOpenBackups();
+                        }}
+                      >
+                        Open Backups
+                      </Button>
+                    }
+                  />
                 )}
-              </>
+              </SettingGroup>
             )}
 
             {section === "notifications" && (
-              <>
-                <label className="list-row">
-                  <span>Notify on committed snapshots</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifyCommits}
-                    onChange={(e) => set("notifyCommits", e.target.checked)}
-                  />
-                </label>
-                <label className="list-row">
-                  <span>Notify on approvals &amp; team updates</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifyApprovals}
-                    onChange={(e) => set("notifyApprovals", e.target.checked)}
-                  />
-                </label>
-                <label className="list-row">
-                  <span>Notify on sync errors</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.notifySyncErrors}
-                    onChange={(e) => set("notifySyncErrors", e.target.checked)}
-                  />
-                </label>
-              </>
+              <SettingGroup title="Toast Notifications">
+                <SettingRow
+                  title="Committed snapshots"
+                  description="Show confirmation when a snapshot is committed."
+                  control={
+                    <Switch
+                      checked={settings.notifyCommits}
+                      onChange={(v) => set("notifyCommits", v)}
+                      aria-label="Notify on committed snapshots"
+                    />
+                  }
+                />
+                <SettingRow
+                  title="Approvals &amp; team updates"
+                  description="Notify when change requests or team policies are updated."
+                  control={
+                    <Switch
+                      checked={settings.notifyApprovals}
+                      onChange={(v) => set("notifyApprovals", v)}
+                      aria-label="Notify on approvals and team updates"
+                    />
+                  }
+                />
+                <SettingRow
+                  title="Sync errors"
+                  description="Show alerts when background replication or peer connections fail."
+                  last
+                  control={
+                    <Switch
+                      checked={settings.notifySyncErrors}
+                      onChange={(v) => set("notifySyncErrors", v)}
+                      aria-label="Notify on sync errors"
+                    />
+                  }
+                />
+              </SettingGroup>
             )}
 
             {section === "shortcuts" && (
@@ -1243,49 +1540,63 @@ export function SettingsPage({
 
             {section === "advanced" && (
               <>
-                <div className="list-row">
-                  <span>App Version</span>
-                  <span className="mono">Alpha Desktop v1.0.0</span>
-                </div>
-                {status && (
-                  <>
-                    <div className="list-row">
-                      <span>Repository Hash (Project ID)</span>
-                      <span className="mono">{status.projectIdHex.slice(0, 12)}</span>
-                    </div>
-                    <div className="list-row">
-                      <span>Repository Storage</span>
-                      <span className="mono">
-                        {status.objectCount} objects · {status.chunkCount} chunks
-                      </span>
-                    </div>
-                  </>
-                )}
-                {onVerify && (
-                  <div className="list-row">
-                    <span>Cryptographic Integrity Audit</span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        onClose();
-                        onVerify();
-                      }}
-                    >
-                      Run Audit
-                    </button>
-                  </div>
-                )}
-                <div className="list-row">
-                  <span>Diagnostics (secrets removed)</span>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => void handleExportLogs()}
-                  >
-                    Export &amp; Copy Logs
-                  </button>
-                </div>
+                <SettingGroup title="Diagnostics &amp; Storage">
+                  <SettingRow
+                    title="App version"
+                    description="Current Alpha Desktop release build."
+                    control={<span className="mono">Alpha Desktop v1.0.0</span>}
+                  />
+                  {status && (
+                    <>
+                      <SettingRow
+                        title="Repository Hash (Project ID)"
+                        description="Public identifier for the active encrypted repository."
+                        control={<span className="mono">{status.projectIdHex.slice(0, 12)}</span>}
+                      />
+                      <SettingRow
+                        title="Repository Storage"
+                        description="Encrypted objects and content-defined chunks stored locally."
+                        control={
+                          <span className="mono">
+                            {status.objectCount} objects · {status.chunkCount} chunks
+                          </span>
+                        }
+                      />
+                    </>
+                  )}
+                  {onVerify && (
+                    <SettingRow
+                      title="Cryptographic Integrity Audit"
+                      description="Verify ref-log signatures and encrypted DAG integrity."
+                      control={
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            onClose();
+                            onVerify();
+                          }}
+                        >
+                          Run Audit
+                        </Button>
+                      }
+                    />
+                  )}
+                  <SettingRow
+                    title="Diagnostics (secrets removed)"
+                    description="Copy sanitized repository metadata without keys or filenames."
+                    last
+                    control={
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => void handleExportLogs()}
+                      >
+                        Export &amp; Copy Logs
+                      </Button>
+                    }
+                  />
+                </SettingGroup>
                 {diagErr && (
                   <div className="banner-rose mono" style={{ fontSize: 12 }}>
                     {diagErr}

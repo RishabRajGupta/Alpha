@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "../api/tauri";
 import type { DependencyGraph, DepNode } from "../types/alpha";
+import { Button, EmptyState, Input, Toolbar } from "./ui";
 
 interface Props {
   onCopy: (text: string, label: string) => void;
   onNotify: (kind: "success" | "warning" | "error", title: string, detail?: string) => void;
+  onOpenFile?: (path: string) => void;
 }
 
-function langColor(name: string): string {
+type LangBucket = "rust" | "ts" | "python" | "cpp" | "other";
+
+function langBucket(name: string): LangBucket {
   const lower = name.toLowerCase();
-  if (lower.endsWith(".rs")) return "#38bdf8";
+  if (lower.endsWith(".rs")) return "rust";
   if (lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".js") || lower.endsWith(".jsx")) {
-    return "#10b981";
+    return "ts";
   }
-  if (lower.endsWith(".py")) return "#818cf8";
+  if (lower.endsWith(".py")) return "python";
   if (
     lower.endsWith(".c") ||
     lower.endsWith(".cpp") ||
@@ -21,27 +25,65 @@ function langColor(name: string): string {
     lower.endsWith(".h") ||
     lower.endsWith(".hpp")
   ) {
-    return "#a78bfa";
+    return "cpp";
   }
-  return "#f59e0b";
+  return "other";
 }
 
-function groupColor(_group: string, _groups: string[]): string {
-  return "#38bdf8";
+function langColor(name: string): string {
+  switch (langBucket(name)) {
+    case "rust":
+      return "#0284c7";
+    case "ts":
+      return "#059669";
+    case "python":
+      return "#6366f1";
+    case "cpp":
+      return "#7c3aed";
+    default:
+      return "#d97706";
+  }
 }
 
-export function DependenciesView({ onCopy, onNotify }: Props) {
+interface RenderItem {
+  kind: "group" | "file";
+  id: string;
+  label: string;
+  sublabel?: string;
+  group: string;
+  x: number;
+  y: number;
+  r: number;
+  color: string;
+  inCycle: boolean;
+  count?: number;
+  node?: DepNode;
+}
+
+interface RenderEdge {
+  from: string;
+  to: string;
+  circular: boolean;
+}
+
+export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
   const [graph, setGraph] = useState<DependencyGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [includeDotFolders, setIncludeDotFolders] = useState(false);
+  const [focusDepth, setFocusDepth] = useState<0 | 1 | 2>(0);
+  const [legendFilter, setLegendFilter] = useState<LangBucket | "cycle" | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorSection, setInspectorSection] = useState<"all" | "cycles">("all");
   const [inspectorTab, setInspectorTab] = useState<"imports" | "direct" | "blast">("imports");
   const [expandedDetailId, setExpandedDetailId] = useState<string | null>(null);
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("alpha.codeMapInspectorWidth"));
-      return Number.isFinite(saved) && saved >= 220 && saved <= 560 ? saved : 300;
+      return Number.isFinite(saved) && saved >= 240 && saved <= 520 ? saved : 300;
     } catch {
       return 300;
     }
@@ -56,14 +98,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
   const panRef = useRef(pan);
   zoomRef.current = zoom;
   panRef.current = pan;
-  const dragRef = useRef<{
-    active: boolean;
-    moved: boolean;
-    startClientX: number;
-    startClientY: number;
-    startPanX: number;
-    startPanY: number;
-  }>({
+  const dragRef = useRef({
     active: false,
     moved: false,
     startClientX: 0,
@@ -72,13 +107,13 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
     startPanY: 0,
   });
 
-  const BASE_W = 820;
-  const BASE_H = 540;
+  const BASE_W = 1000;
+  const BASE_H = 660;
 
   const applyZoom = useCallback((nextZoomRaw: number, clientX?: number, clientY?: number) => {
     const oldZoom = zoomRef.current;
     const oldPan = panRef.current;
-    const nextZoom = Math.max(0.35, Math.min(3.5, Number(nextZoomRaw.toFixed(3))));
+    const nextZoom = Math.max(0.3, Math.min(3.5, Number(nextZoomRaw.toFixed(3))));
     if (nextZoom === oldZoom) return;
     const rect = viewportRef.current?.getBoundingClientRect();
     let nx = 0.5;
@@ -110,32 +145,35 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
     setPan({ x: 0, y: 0 });
   }, []);
 
-  const loadGraph = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const g = await alphaApi.repoDependencyGraph();
-      setGraph(g);
-      setSelectedId((prev) => (prev && g.nodes.some((n) => n.id === prev) ? prev : null));
-    } catch (err) {
-      const msg = normalizeError(err).message;
-      setError(msg);
-      onNotify("error", "Failed to analyze dependencies", msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [onNotify]);
+  const loadGraph = useCallback(
+    async (dots: boolean) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const g = await alphaApi.repoDependencyGraph(dots);
+        setGraph(g);
+        setSelectedId((prev) => (prev && g.nodes.some((n) => n.id === prev) ? prev : null));
+      } catch (err) {
+        const msg = normalizeError(err).message;
+        setError(msg);
+        onNotify("error", "Failed to analyze dependencies", msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onNotify]
+  );
 
   useEffect(() => {
-    void loadGraph();
-  }, [loadGraph]);
+    void loadGraph(includeDotFolders);
+  }, [loadGraph, includeDotFolders]);
 
   useEffect(() => {
     if (!resizingInspector) return;
     document.documentElement.classList.add("is-resizing");
     window.getSelection()?.removeAllRanges();
     const onMove = (e: MouseEvent) => {
-      const next = Math.max(220, Math.min(560, Math.round(window.innerWidth - e.clientX)));
+      const next = Math.max(240, Math.min(520, Math.round(window.innerWidth - e.clientX)));
       setInspectorWidth(next);
     };
     const onUp = () => setResizingInspector(false);
@@ -158,6 +196,7 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
 
   useEffect(() => {
     setExpandedDetailId(null);
+    if (!selectedId) setFocusDepth(0);
   }, [selectedId, inspectorTab]);
 
   useEffect(() => {
@@ -165,8 +204,6 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      // Pinch-to-zoom (ctrlKey) or vertical scroll zooms centered on cursor;
-      // two-finger horizontal swipe without ctrlKey pans smoothly in 2D space.
       if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15) {
         const rect = el.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
@@ -208,29 +245,78 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedId, applyZoom, resetView]);
 
-  const groups = useMemo(() => {
-    if (!graph) return [];
-    return Array.from(new Set(graph.nodes.map((n) => n.group))).sort();
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of graph?.nodes ?? []) {
+      counts.set(n.name, (counts.get(n.name) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [name, c] of counts.entries()) {
+      if (c > 1) dups.add(name);
+    }
+    return dups;
   }, [graph]);
+
+  const nodeDisplayLabel = useCallback(
+    (node: DepNode) => {
+      if (duplicateNames.has(node.name)) {
+        const shortGroup = node.group.split("/").pop() ?? node.group;
+        return `${shortGroup}/${node.name}`;
+      }
+      return node.name;
+    },
+    [duplicateNames]
+  );
+
+  // Focus neighborhood (1 or 2 hops)
+  const focusNodeIds = useMemo(() => {
+    if (!graph || !selectedId || focusDepth === 0) return null;
+    const set = new Set<string>([selectedId]);
+    let frontier = new Set<string>([selectedId]);
+    for (let step = 0; step < focusDepth; step++) {
+      const next = new Set<string>();
+      for (const e of graph.edges) {
+        if (frontier.has(e.from) && !set.has(e.to)) {
+          set.add(e.to);
+          next.add(e.to);
+        }
+        if (frontier.has(e.to) && !set.has(e.from)) {
+          set.add(e.from);
+          next.add(e.from);
+        }
+      }
+      frontier = next;
+    }
+    return set;
+  }, [graph, selectedId, focusDepth]);
 
   const filteredNodes = useMemo(() => {
     if (!graph) return [];
     const q = filter.trim().toLowerCase();
-    if (!q) return graph.nodes;
-    return graph.nodes.filter(
-      (n) => n.id.toLowerCase().includes(q) || n.group.toLowerCase().includes(q)
-    );
-  }, [graph, filter]);
+    return graph.nodes.filter((n) => {
+      if (focusNodeIds && !focusNodeIds.has(n.id)) return false;
+      if (legendFilter === "cycle" && !n.inCycle) return false;
+      if (legendFilter && legendFilter !== "cycle" && langBucket(n.name) !== legendFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return n.id.toLowerCase().includes(q) || n.group.toLowerCase().includes(q);
+    });
+  }, [graph, filter, focusNodeIds, legendFilter]);
 
-  // Deterministic clustered circular/radial layout by folder group
-  const positions = useMemo(() => {
-    const map = new Map<string, { x: number; y: number }>();
-    const total = filteredNodes.length;
-    if (total === 0) return map;
-    const width = 820;
-    const height = 540;
-    const cx = width / 2;
-    const cy = height / 2;
+  // Auto-expand groups when filtering by text or focus mode
+  const effectiveExpandedGroups = useMemo(() => {
+    if (filter.trim() || focusNodeIds) {
+      return new Set(filteredNodes.map((n) => n.group));
+    }
+    return expandedGroups;
+  }, [filter, focusNodeIds, filteredNodes, expandedGroups]);
+
+  // Compute non-overlapping layout for collapsed group nodes + expanded file nodes
+  const { renderItems, renderEdges } = useMemo(() => {
+    if (!graph || filteredNodes.length === 0) {
+      return { renderItems: [] as RenderItem[], renderEdges: [] as RenderEdge[] };
+    }
     const byGroup = new Map<string, DepNode[]>();
     for (const n of filteredNodes) {
       const arr = byGroup.get(n.group) ?? [];
@@ -238,36 +324,145 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
       byGroup.set(n.group, arr);
     }
     const groupKeys = Array.from(byGroup.keys()).sort();
-    const outerRadius = Math.min(width, height) * 0.4;
-    let flatIndex = 0;
+    const cx = BASE_W / 2;
+    const cy = BASE_H / 2;
+
+    // Place group centers in a clean non-overlapping grid/ring
+    const cols = Math.max(2, Math.ceil(Math.sqrt(groupKeys.length)));
+    const rows = Math.ceil(groupKeys.length / cols);
+    const cellW = Math.max(190, (BASE_W - 140) / cols);
+    const cellH = Math.max(140, (BASE_H - 120) / Math.max(1, rows));
+
+    const items: RenderItem[] = [];
+    const nodeToRenderId = new Map<string, string>();
+
     groupKeys.forEach((gKey, gIdx) => {
-      const items = byGroup.get(gKey) ?? [];
-      if (groupKeys.length === 1) {
-        items.forEach((node, i) => {
-          const angle = (i / Math.max(items.length, 1)) * Math.PI * 2 - Math.PI / 2;
-          const r = items.length === 1 ? 0 : Math.min(235, 95 + items.length * 12);
-          map.set(node.id, {
-            x: cx + Math.cos(angle) * r,
-            y: cy + Math.sin(angle) * r,
+      const groupNodes = byGroup.get(gKey) ?? [];
+      const col = gIdx % cols;
+      const row = Math.floor(gIdx / cols);
+      const gx = cx + (col - (cols - 1) / 2) * cellW;
+      const gy = cy + (row - (rows - 1) / 2) * cellH;
+      const isExpanded = effectiveExpandedGroups.has(gKey);
+
+      if (!isExpanded) {
+        const gid = `group:${gKey}`;
+        const anyCycle = groupNodes.some((n) => n.inCycle);
+        const shortName = gKey === "." ? "(root)" : gKey.replace(/^crates\//, "").replace(/^apps\//, "");
+        items.push({
+          kind: "group",
+          id: gid,
+          label: `${shortName} (${groupNodes.length})`,
+          sublabel: gKey,
+          group: gKey,
+          x: gx,
+          y: gy,
+          r: Math.min(24, 12 + Math.sqrt(groupNodes.length) * 2.5),
+          color: anyCycle ? "#f43f5e" : "#6366f1",
+          inCycle: anyCycle,
+          count: groupNodes.length,
+        });
+        for (const n of groupNodes) {
+          nodeToRenderId.set(n.id, gid);
+        }
+      } else {
+        // Arrange expanded group files in a clean local grid so neither nodes nor labels overlap
+        const localCols = Math.max(1, Math.ceil(Math.sqrt(groupNodes.length)));
+        const spacingX = 112;
+        const spacingY = 56;
+        groupNodes.forEach((node, i) => {
+          const lc = i % localCols;
+          const lr = Math.floor(i / localCols);
+          const localRows = Math.ceil(groupNodes.length / localCols);
+          const nx = gx + (lc - (localCols - 1) / 2) * spacingX;
+          const ny = gy + (lr - (localRows - 1) / 2) * spacingY;
+          const r = Math.min(9, 5 + node.dependentsCount * 0.45);
+          items.push({
+            kind: "file",
+            id: node.id,
+            label: nodeDisplayLabel(node),
+            sublabel: node.id,
+            group: node.group,
+            x: nx,
+            y: ny,
+            r,
+            color: node.inCycle ? "#f43f5e" : langColor(node.name),
+            inCycle: node.inCycle,
+            node,
           });
+          nodeToRenderId.set(node.id, node.id);
         });
-        return;
       }
-      const gAngle = (gIdx / groupKeys.length) * Math.PI * 2 - Math.PI / 2;
-      const gx = cx + Math.cos(gAngle) * outerRadius;
-      const gy = cy + Math.sin(gAngle) * outerRadius;
-      const localR = items.length <= 1 ? 0 : Math.min(115, 36 + items.length * 12);
-      items.forEach((node, i) => {
-        const a = (i / Math.max(items.length, 1)) * Math.PI * 2 + flatIndex * 0.05;
-        map.set(node.id, {
-          x: gx + Math.cos(a) * localR,
-          y: gy + Math.sin(a) * localR,
-        });
-        flatIndex++;
-      });
     });
-    return map;
-  }, [filteredNodes]);
+
+    const edgeMap = new Map<string, RenderEdge>();
+    for (const e of graph.edges) {
+      const from = nodeToRenderId.get(e.from);
+      const to = nodeToRenderId.get(e.to);
+      if (!from || !to || from === to) continue;
+      const key = `${from}->${to}`;
+      const existing = edgeMap.get(key);
+      if (existing) {
+        if (e.circular) existing.circular = true;
+      } else {
+        edgeMap.set(key, { from, to, circular: e.circular });
+      }
+    }
+
+    return { renderItems: items, renderEdges: Array.from(edgeMap.values()) };
+  }, [graph, filteredNodes, effectiveExpandedGroups, nodeDisplayLabel]);
+
+  const itemById = useMemo(() => {
+    const m = new Map<string, RenderItem>();
+    for (const it of renderItems) m.set(it.id, it);
+    return m;
+  }, [renderItems]);
+
+  const fitToScreen = useCallback(() => {
+    if (renderItems.length === 0) {
+      resetView();
+      return;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const it of renderItems) {
+      minX = Math.min(minX, it.x - 70);
+      maxX = Math.max(maxX, it.x + 70);
+      minY = Math.min(minY, it.y - 36);
+      maxY = Math.max(maxY, it.y + 44);
+    }
+    const spanW = Math.max(120, maxX - minX);
+    const spanH = Math.max(120, maxY - minY);
+    const nextZoom = Math.max(0.3, Math.min(2.2, Math.min(BASE_W / spanW, BASE_H / spanH) * 0.9));
+    const viewW = BASE_W / nextZoom;
+    const viewH = BASE_H / nextZoom;
+    const nextPan = {
+      x: minX + spanW / 2 - viewW / 2,
+      y: minY + spanH / 2 - viewH / 2,
+    };
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  }, [renderItems, resetView]);
+
+  const selectFileNode = useCallback(
+    (nodeId: string) => {
+      const node = graph?.nodes.find((n) => n.id === nodeId);
+      if (node) {
+        setExpandedGroups((prev) => {
+          if (prev.has(node.group)) return prev;
+          const next = new Set(prev);
+          next.add(node.group);
+          return next;
+        });
+      }
+      setSelectedId(nodeId);
+      setInspectorOpen(true);
+    },
+    [graph]
+  );
 
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedId) ?? null,
@@ -284,110 +479,126 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
     return new Set(graph.edges.filter((e) => e.to === selectedId).map((e) => e.from));
   }, [graph, selectedId]);
 
-  const blastSet = useMemo(
-    () => new Set(selectedNode?.blastRadius ?? []),
-    [selectedNode]
+  const blastSet = useMemo(() => new Set(selectedNode?.blastRadius ?? []), [selectedNode]);
+
+  const cycleNodes = useMemo(
+    () => (graph?.nodes ?? []).filter((n) => n.inCycle).sort((a, b) => a.id.localeCompare(b.id)),
+    [graph]
+  );
+  const mostDependedOn = useMemo(
+    () =>
+      [...(graph?.nodes ?? [])]
+        .filter((n) => n.dependentsCount > 0)
+        .sort((a, b) => b.dependentsCount - a.dependentsCount || a.id.localeCompare(b.id))
+        .slice(0, 12),
+    [graph]
+  );
+  const unconnectedNodes = useMemo(
+    () =>
+      (graph?.nodes ?? [])
+        .filter((n) => n.importsCount === 0 && n.dependentsCount === 0)
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .slice(0, 20),
+    [graph]
   );
 
-  // Non-overlapping label visibility: prioritize active/neighbor/high-impact nodes,
-  // then admit more labels as space and zoom allow without bounding-box collisions.
-  const visibleLabelIds = useMemo(() => {
-    const visible = new Set<string>();
-    if (!graph) return visible;
-    const activeId = hoveredId ?? selectedId;
-    const boxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-    const prioritized = [...filteredNodes].sort((a, b) => {
-      const aActive = a.id === selectedId || a.id === hoveredId ? 2 : 0;
-      const bActive = b.id === selectedId || b.id === hoveredId ? 2 : 0;
-      if (aActive !== bActive) return bActive - aActive;
-      const aNeighbor =
-        activeId !== null && (directImports.has(a.id) || directDependents.has(a.id)) ? 1 : 0;
-      const bNeighbor =
-        activeId !== null && (directImports.has(b.id) || directDependents.has(b.id)) ? 1 : 0;
-      if (aNeighbor !== bNeighbor) return bNeighbor - aNeighbor;
-      return b.dependentsCount - a.dependentsCount;
-    });
-    const invZoom = 1 / Math.max(0.5, zoom);
-    for (const node of prioritized) {
-      const pos = positions.get(node.id);
-      if (!pos) continue;
-      const isActive = node.id === selectedId || node.id === hoveredId;
-      const w = (node.name.length * 7.2 + 22) * invZoom;
-      const h = 20 * invZoom;
-      const r = isActive ? 8 : Math.min(8, 4.5 + node.dependentsCount * 0.6);
-      const cx = pos.x;
-      const cy = pos.y + r + 15 * invZoom;
-      const box = { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
-      const collides = boxes.some(
-        (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
-      );
-      if (isActive || !collides) {
-        visible.add(node.id);
-        boxes.push(box);
-      }
-    }
-    return visible;
-  }, [graph, filteredNodes, positions, zoom, hoveredId, selectedId, directImports, directDependents]);
-
-  const handleOpenFile = async (relPath: string) => {
-    try {
-      const res = await alphaApi.repoOpenFile(relPath);
-      if (!res.opened) {
-        onNotify("warning", res.message, relPath);
-      }
-    } catch (err) {
-      onNotify("error", "Could not open file", normalizeError(err).message);
+  const handleOpenInEditor = (relPath: string) => {
+    if (onOpenFile) {
+      onOpenFile(relPath);
+    } else {
+      window.dispatchEvent(new CustomEvent("alpha://open-file", { detail: { path: relPath } }));
     }
   };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      {/* Header bar */}
-      <div
-        className="pane-header"
-        style={{
-          justifyContent: "space-between",
-          gap: 12,
-          padding: "8px 16px",
-          borderBottom: "1px solid var(--border-hairline)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-          <span className="card-title">Code Map</span>
-          {graph && (
-            <span className="muted mono" style={{ fontSize: 12 }}>
-              {graph.nodes.length} files · {graph.edges.length} links
-              {graph.cycleCount > 0 ? ` · ${graph.cycleCount} circular` : " · 0 cycles"}
-            </span>
-          )}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <input
-            className="input"
-            placeholder="Filter modules…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            style={{ width: 170, height: 28, fontSize: 12, padding: "4px 8px" }}
-          />
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ padding: "4px 8px", fontSize: 11 }}
-            onClick={resetView}
-          >
-            Reset View
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ padding: "4px 8px", fontSize: 11 }}
-            onClick={() => void loadGraph()}
-            disabled={loading}
-          >
-            {loading ? "Scanning…" : "Rescan"}
-          </button>
-        </div>
-      </div>
+      <Toolbar
+        left={
+          <>
+            <span className="card-title">Code Map</span>
+            {graph && (
+              <span className="muted mono" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span>{graph.nodes.length} files · {graph.edges.length} links ·</span>
+                {graph.cycleCount > 0 ? (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 4,
+                      fontSize: 12,
+                      color: "var(--rose-text)",
+                      fontWeight: 600,
+                    }}
+                    onClick={() => {
+                      setSelectedId(null);
+                      setInspectorOpen(true);
+                      setInspectorSection("cycles");
+                    }}
+                    title="Inspect circular dependencies"
+                  >
+                    {graph.cycleCount} circular
+                  </button>
+                ) : (
+                  <span>0 cycles</span>
+                )}
+              </span>
+            )}
+          </>
+        }
+        right={
+          <>
+            <Input
+              noAutocorrect
+              placeholder="Filter modules…"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              style={{ width: 150, height: 28, fontSize: 12 }}
+            />
+            <Button
+              size="sm"
+              variant={includeDotFolders ? "primary" : "secondary"}
+              onClick={() => setIncludeDotFolders((v) => !v)}
+              tooltip="Include hidden dot-folders such as .agents/"
+            >
+              Dot-folders
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                if (effectiveExpandedGroups.size > 0) {
+                  setExpandedGroups(new Set());
+                } else if (graph) {
+                  setExpandedGroups(new Set(graph.nodes.map((n) => n.group)));
+                }
+              }}
+              tooltip="Expand or collapse all folder groups"
+            >
+              {effectiveExpandedGroups.size > 0 ? "Collapse All" : "Expand All"}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={fitToScreen} tooltip="Fit graph to screen">
+              Fit
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void loadGraph(includeDotFolders)}
+              disabled={loading}
+            >
+              {loading ? "Scanning…" : "Rescan"}
+            </Button>
+            <Button
+              size="sm"
+              variant={inspectorOpen ? "primary" : "secondary"}
+              onClick={() => setInspectorOpen((v) => !v)}
+              tooltip="Toggle Inspector panel"
+            >
+              Inspector
+            </Button>
+          </>
+        }
+      />
 
       {/* Main split: Graph Canvas + Inspector */}
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
@@ -457,23 +668,28 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
           }}
         >
           {loading && !graph ? (
-            <div className="empty-state" style={{ height: "100%" }}>
-              Scanning static imports across workspace…
+            <div style={{ padding: 24 }}>
+              <EmptyState variant="loading" title="Scanning static imports across workspace…" />
             </div>
           ) : error && !graph ? (
-            <div className="empty-state" style={{ height: "100%" }}>
-              <div style={{ color: "var(--status-red)", fontWeight: 500 }}>Failed to analyze dependencies</div>
-              <div className="muted" style={{ fontSize: 12, maxWidth: 420 }}>{error}</div>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadGraph()}>
-                Retry
-              </button>
+            <div style={{ padding: 24 }}>
+              <EmptyState
+                variant="error"
+                title="Failed to analyze dependencies"
+                description={error}
+                action={
+                  <Button size="sm" variant="secondary" onClick={() => void loadGraph(includeDotFolders)}>
+                    Retry
+                  </Button>
+                }
+              />
             </div>
           ) : !graph || graph.nodes.length === 0 ? (
-            <div className="empty-state" style={{ height: "100%" }}>
-              <div>No supported source files found</div>
-              <div className="muted" style={{ fontSize: 11 }}>
-                Add .c, .cpp, .h, .hpp, .rs, .ts, .tsx, .js, .jsx, .py, or .go files to visualize module dependencies.
-              </div>
+            <div style={{ padding: 24 }}>
+              <EmptyState
+                title="No supported source files found"
+                description="Add .c, .cpp, .h, .hpp, .rs, .ts, .tsx, .js, .jsx, .py, or .go files to visualize module dependencies."
+              />
             </div>
           ) : (
             <svg
@@ -481,76 +697,76 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
               height="100%"
               viewBox={`${pan.x} ${pan.y} ${BASE_W / zoom} ${BASE_H / zoom}`}
               shapeRendering="geometricPrecision"
-              style={{
-                display: "block",
-                userSelect: "none",
-                transform: "translateZ(0)",
-                WebkitTransform: "translateZ(0)",
-                backfaceVisibility: "hidden",
-                WebkitBackfaceVisibility: "hidden",
-              }}
+              style={{ display: "block", userSelect: "none" }}
             >
               <defs>
                 <marker
                   id="arrow-muted"
                   viewBox="0 0 10 10"
-                  refX="14"
+                  refX="8"
                   refY="5"
-                  markerWidth="5"
-                  markerHeight="5"
-                  orient="auto-start-reverse"
+                  markerWidth="6.5"
+                  markerHeight="6.5"
+                  orient="auto"
                 >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="rgba(255,255,255,0.22)" />
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--svg-edge)" />
                 </marker>
                 <marker
                   id="arrow-active"
                   viewBox="0 0 10 10"
-                  refX="14"
+                  refX="8"
                   refY="5"
-                  markerWidth="5.5"
-                  markerHeight="5.5"
-                  orient="auto-start-reverse"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto"
                 >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#818cf8" />
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
                 </marker>
                 <marker
                   id="arrow-cycle"
                   viewBox="0 0 10 10"
-                  refX="14"
+                  refX="8"
                   refY="5"
-                  markerWidth="5.5"
-                  markerHeight="5.5"
-                  orient="auto-start-reverse"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto"
                 >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f43f5e" />
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e11d48" />
                 </marker>
               </defs>
 
               <g>
-                {graph.edges.map((edge, idx) => {
-                  const p1 = positions.get(edge.from);
-                  const p2 = positions.get(edge.to);
+                {renderEdges.map((edge, idx) => {
+                  const p1 = itemById.get(edge.from);
+                  const p2 = itemById.get(edge.to);
                   if (!p1 || !p2) return null;
                   const dx = p2.x - p1.x;
                   const dy = p2.y - p1.y;
-                  const mx = (p1.x + p2.x) / 2 - dy * 0.14;
-                  const my = (p1.y + p2.y) / 2 + dx * 0.14;
+                  const dist = Math.hypot(dx, dy) || 1;
+                  const ux = dx / dist;
+                  const uy = dy / dist;
+                  const sx = p1.x + ux * (p1.r + 3);
+                  const sy = p1.y + uy * (p1.r + 3);
+                  const ex = p2.x - ux * (p2.r + 6);
+                  const ey = p2.y - uy * (p2.r + 6);
+                  const mx = (sx + ex) / 2 - uy * 18;
+                  const my = (sy + ey) / 2 + ux * 18;
                   const isConnected =
                     selectedId !== null && (edge.from === selectedId || edge.to === selectedId);
                   const dimmed = selectedId !== null && !isConnected;
                   const stroke = edge.circular
-                    ? "#f43f5e"
+                    ? "#e11d48"
                     : isConnected
-                      ? "#818cf8"
-                      : "rgba(255,255,255,0.14)";
+                      ? "var(--accent)"
+                      : "var(--svg-edge)";
                   return (
                     <path
                       key={`${edge.from}->${edge.to}-${idx}`}
-                      d={`M ${p1.x} ${p1.y} Q ${mx} ${my} ${p2.x} ${p2.y}`}
+                      d={`M ${sx} ${sy} Q ${mx} ${my} ${ex} ${ey}`}
                       fill="none"
                       stroke={stroke}
-                      strokeWidth={edge.circular || isConnected ? 1.8 : 1}
-                      strokeOpacity={dimmed ? 0.14 : edge.circular ? 0.9 : isConnected ? 0.95 : 0.65}
+                      strokeWidth={edge.circular || isConnected ? 1.8 : 1.15}
+                      strokeOpacity={dimmed ? 0.16 : edge.circular ? 0.92 : isConnected ? 0.95 : 0.72}
                       markerEnd={
                         edge.circular
                           ? "url(#arrow-cycle)"
@@ -562,82 +778,84 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                   );
                 })}
 
-                {filteredNodes.map((node) => {
-                  const pos = positions.get(node.id);
-                  if (!pos) return null;
+                {renderItems.map((item) => {
                   const activeId = hoveredId ?? selectedId;
-                  const isSelected = node.id === selectedId || node.id === hoveredId;
+                  const isSelected = item.id === selectedId || item.id === hoveredId;
                   const isNeighbor =
-                    (activeId !== null &&
-                      graph.edges.some(
-                        (e) =>
-                          (e.from === activeId && e.to === node.id) ||
-                          (e.to === activeId && e.from === node.id)
-                      )) ||
-                    directImports.has(node.id) ||
-                    directDependents.has(node.id) ||
-                    blastSet.has(node.id);
+                    activeId !== null &&
+                    (directImports.has(item.id) || directDependents.has(item.id) || blastSet.has(item.id));
                   const dimmed = activeId !== null && !isSelected && !isNeighbor;
-                  const showLabel = visibleLabelIds.has(node.id);
-                  const fill = node.inCycle ? "#f43f5e" : langColor(node.name);
-                  const _unused = groupColor(node.group, groups);
-                  void _unused;
-                  const radius = isSelected ? 8 : Math.min(8, 4.5 + node.dependentsCount * 0.6);
 
                   return (
                     <g
-                      key={node.id}
-                      data-node-id={node.id}
-                      transform={`translate(${pos.x}, ${pos.y})`}
-                      style={{
-                        cursor: "pointer",
-                        opacity: dimmed ? 0.15 : 1,
-                      }}
-                      onMouseEnter={() => setHoveredId(node.id)}
-                      onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
+                      key={item.id}
+                      data-node-id={item.id}
+                      transform={`translate(${item.x}, ${item.y})`}
+                      style={{ cursor: "pointer", opacity: dimmed ? 0.2 : 1 }}
+                      onMouseEnter={() => setHoveredId(item.id)}
+                      onMouseLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedId((prev) => (prev === node.id ? null : node.id));
+                        if (item.kind === "group") {
+                          setExpandedGroups((prev) => {
+                            const next = new Set(prev);
+                            next.add(item.group);
+                            return next;
+                          });
+                        } else {
+                          setSelectedId((prev) => (prev === item.id ? null : item.id));
+                        }
                       }}
                     >
+                      <title>{item.sublabel ?? item.label}</title>
                       {isSelected && (
                         <circle
-                          r={radius + 5}
+                          r={item.r + 5}
                           fill="none"
-                          stroke="#6366f1"
-                          strokeWidth={1.5}
-                          strokeOpacity={0.85}
+                          stroke="var(--accent)"
+                          strokeWidth={1.6}
+                          strokeOpacity={0.9}
                         />
                       )}
                       <circle
-                        r={radius}
-                        fill={fill}
-                        stroke={node.inCycle ? "#fda4af" : "rgba(9,9,11,0.9)"}
-                        strokeWidth={1.5}
+                        r={item.r}
+                        fill={item.kind === "group" ? "var(--bg-elevated)" : item.color}
+                        stroke={item.kind === "group" ? item.color : "var(--bg-canvas)"}
+                        strokeWidth={item.kind === "group" ? 2 : 1.5}
                       />
-                      {showLabel && (
-                        <g transform={`translate(0, ${radius + 14})`}>
-                          <rect
-                            x={-(node.name.length * 3.5 + 6)}
-                            y={-10}
-                            width={node.name.length * 7 + 12}
-                            height={15}
-                            rx={4}
-                            fill="rgba(9, 9, 11, 0.86)"
-                            stroke="rgba(255, 255, 255, 0.08)"
-                            strokeWidth={0.75}
-                          />
-                          <text
-                            y={1}
-                            textAnchor="middle"
-                            fill={isSelected ? "#ffffff" : "rgba(244,244,245,0.88)"}
-                            fontSize={11.5}
-                            fontFamily="var(--font-mono)"
-                          >
-                            {node.name}
-                          </text>
-                        </g>
+                      {item.kind === "group" && item.count !== undefined && (
+                        <text
+                          y={3.5}
+                          textAnchor="middle"
+                          fill="var(--text-primary)"
+                          fontSize={10.5}
+                          fontWeight={600}
+                          fontFamily="var(--font-mono)"
+                        >
+                          {item.count}
+                        </text>
                       )}
+                      <g transform={`translate(0, ${item.r + 14})`}>
+                        <rect
+                          x={-(item.label.length * 3.5 + 7)}
+                          y={-10}
+                          width={item.label.length * 7 + 14}
+                          height={16}
+                          rx={4}
+                          fill="var(--svg-node-bg)"
+                          stroke="var(--border-hairline)"
+                          strokeWidth={0.85}
+                        />
+                        <text
+                          y={1.5}
+                          textAnchor="middle"
+                          fill={isSelected ? "var(--text-primary)" : "var(--svg-label)"}
+                          fontSize={11}
+                          fontFamily="var(--font-mono)"
+                        >
+                          {item.label}
+                        </text>
+                      </g>
                     </g>
                   );
                 })}
@@ -645,54 +863,87 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
             </svg>
           )}
 
-          {/* Legend overlay */}
+          {/* Legend & Filter Bar */}
           {graph && graph.nodes.length > 0 && (
             <div
+              data-hud="true"
               style={{
                 position: "absolute",
                 left: 14,
-                right: 156,
+                right: 168,
                 bottom: 14,
                 display: "flex",
                 flexWrap: "wrap",
                 alignItems: "center",
-                gap: "6px 12px",
-                padding: "8px 12px",
+                gap: "4px 8px",
+                padding: "6px 10px",
                 borderRadius: "var(--radius-md)",
-                background: "rgba(18, 19, 24, 0.92)",
+                background: "var(--bg-elevated)",
                 border: "1px solid var(--border-strong)",
-                fontSize: 12,
+                fontSize: 11.5,
                 color: "var(--text-secondary)",
-                backdropFilter: "blur(16px)",
-                boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+                boxShadow: "var(--toast-shadow)",
               }}
             >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#38bdf8" }} /> Rust (.rs)
-              </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#10b981" }} /> TS / React
-              </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#818cf8" }} /> Python (.py)
-              </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#a78bfa" }} /> C / C++
-              </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#f59e0b" }} /> Config / Other
-              </span>
+              {(
+                [
+                  { id: "rust", label: "Rust (.rs)", color: "#0284c7" },
+                  { id: "ts", label: "TS / React", color: "#059669" },
+                  { id: "python", label: "Python (.py)", color: "#6366f1" },
+                  { id: "cpp", label: "C / C++", color: "#7c3aed" },
+                  { id: "other", label: "Config / Other", color: "#d97706" },
+                ] as const
+              ).map((item) => {
+                const active = legendFilter === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setLegendFilter((prev) => (prev === item.id ? null : item.id))}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      padding: "2px 6px",
+                      borderRadius: 4,
+                      fontSize: 11.5,
+                      background: active ? "var(--accent-bg)" : "transparent",
+                      color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                      border: active ? "1px solid var(--accent)" : "1px solid transparent",
+                    }}
+                  >
+                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: item.color }} />
+                    {item.label}
+                  </button>
+                );
+              })}
               {graph.cycleCount > 0 && (
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#fb7185" }}>
-                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#f43f5e" }} /> Cycle
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setLegendFilter((prev) => (prev === "cycle" ? null : "cycle"))}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    padding: "2px 6px",
+                    borderRadius: 4,
+                    fontSize: 11.5,
+                    background: legendFilter === "cycle" ? "var(--rose-bg)" : "transparent",
+                    color: "var(--rose-text)",
+                    border: legendFilter === "cycle" ? "1px solid var(--rose-border)" : "1px solid transparent",
+                  }}
+                >
+                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#e11d48" }} />
+                  Cycle
+                </button>
               )}
-              <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
-                Arrows: imports → · Scroll to zoom · Drag to pan
+              <span style={{ color: "var(--text-muted)", fontSize: 11, marginLeft: "auto" }}>
+                Click group to expand · Scroll to zoom · Drag to pan
               </span>
             </div>
           )}
 
+          {/* Zoom HUD */}
           {graph && graph.nodes.length > 0 && (
             <div
               data-hud="true"
@@ -705,301 +956,428 @@ export function DependenciesView({ onCopy, onNotify }: Props) {
                 gap: 4,
                 padding: "4px 6px",
                 borderRadius: "var(--radius-md)",
-                background: "rgba(18, 19, 24, 0.92)",
+                background: "var(--bg-elevated)",
                 border: "1px solid var(--border-strong)",
-                backdropFilter: "blur(16px)",
-                boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+                boxShadow: "var(--toast-shadow)",
               }}
             >
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ width: 26, height: 26, borderRadius: 6, fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center" }}
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ width: 26, height: 26, padding: 0 }}
                 onClick={() => applyZoom(zoomRef.current / 1.2)}
-                title="Zoom Out (⌘-)"
+                tooltip="Zoom Out (⌘-)"
                 aria-label="Zoom Out"
               >
                 −
-              </button>
-              <button
-                type="button"
-                className="btn-ghost mono"
-                style={{ minWidth: 50, height: 26, padding: "0 6px", borderRadius: 6, fontSize: 11.5, color: "var(--text-secondary)" }}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="mono"
+                style={{ minWidth: 48, height: 26, padding: "0 6px", fontSize: 11.5 }}
                 onClick={resetView}
-                title="Reset Zoom to 100% (⌘0)"
+                tooltip="Reset Zoom to 100% (⌘0)"
               >
                 {Math.round(zoom * 100)}%
-              </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ width: 26, height: 26, borderRadius: 6, fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center" }}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ width: 26, height: 26, padding: 0 }}
                 onClick={() => applyZoom(zoomRef.current * 1.2)}
-                title="Zoom In (⌘+)"
+                tooltip="Zoom In (⌘+)"
                 aria-label="Zoom In"
               >
                 +
-              </button>
+              </Button>
             </div>
           )}
         </div>
 
-        {/* Sliding Resize Handle for Right-hand Inspector */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          title="Drag to resize Inspector"
-          className={`split-resizer ${resizingInspector ? "dragging" : ""}`}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            window.getSelection()?.removeAllRanges();
-            setResizingInspector(true);
-          }}
-        />
-
-        {/* Right-hand Inspector */}
-        <aside
-          style={{
-            width: inspectorWidth,
-            flexShrink: 0,
-            borderLeft: "1px solid var(--border-hairline)",
-            background: "var(--bg-chrome)",
-            display: "flex",
-            flexDirection: "column",
-            minHeight: 0,
-          }}
-        >
-          <div className="pane-header" style={{ padding: "8px 12px" }}>
-            <span className="section-title">Inspector</span>
-            {selectedNode && (
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ fontSize: 13, lineHeight: 1, padding: "2px 6px", borderRadius: 4 }}
-                onClick={() => setSelectedId(null)}
-                title="Close Inspector (Esc)"
-              >
-                ×
-              </button>
-            )}
-          </div>
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflowY: "auto",
-              padding: 12,
-              display: "flex",
-              flexDirection: "column",
-              gap: 12,
-            }}
-          >
-            {!selectedNode ? (
-              <div className="empty-state" style={{ padding: "28px 10px", fontSize: 12 }}>
-                Select a module node in the graph to inspect imports, dependents, and transitive blast radius.
-              </div>
-            ) : (
-              <>
-                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                    <span className="mono truncate" style={{ fontSize: 12.5, fontWeight: 600 }} title={selectedNode.id}>
-                      {selectedNode.name}
-                    </span>
-                    {selectedNode.inCycle && <span className="pill pill-rose">Cycle</span>}
-                  </div>
-                  <div className="mono muted truncate" style={{ fontSize: 11 }} title={selectedNode.id}>
-                    {selectedNode.id}
-                  </div>
+        {inspectorOpen && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title="Drag to resize Inspector"
+              className={`split-resizer ${resizingInspector ? "dragging" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                window.getSelection()?.removeAllRanges();
+                setResizingInspector(true);
+              }}
+            />
+            <aside
+              style={{
+                width: inspectorWidth,
+                flexShrink: 0,
+                borderLeft: "1px solid var(--border-hairline)",
+                background: "var(--bg-chrome-solid)",
+                display: "flex",
+                flexDirection: "column",
+                minHeight: 0,
+              }}
+            >
+              <div className="pane-header" style={{ padding: "8px 12px" }}>
+                <span className="section-title">Inspector</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  {selectedNode && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      style={{ padding: "2px 6px", height: 24, fontSize: 11.5 }}
+                      onClick={() => setSelectedId(null)}
+                      tooltip="Clear selection (Esc)"
+                    >
+                      Overview
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={{ padding: "2px 6px", height: 24 }}
+                    onClick={() => setInspectorOpen(false)}
+                    tooltip="Collapse Inspector"
+                    aria-label="Collapse Inspector"
+                  >
+                    ×
+                  </Button>
                 </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
-                  {(
-                    [
-                      { id: "imports", label: "Imports", count: directImports.size },
-                      { id: "direct", label: "Direct", count: directDependents.size },
-                      { id: "blast", label: "Blast", count: selectedNode.blastRadius.length },
-                    ] as const
-                  ).map((item) => {
-                    const active = inspectorTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setInspectorTab(item.id)}
-                        style={{
-                          padding: "6px 8px",
-                          borderRadius: 6,
-                          textAlign: "left",
-                          background: active ? "var(--accent-bg)" : "var(--bg-input)",
-                          border: active
-                            ? "1px solid rgba(99, 102, 241, 0.45)"
-                            : "1px solid var(--border-hairline)",
-                        }}
-                      >
-                        <div className="field-label">{item.label}</div>
+              </div>
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  padding: 12,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 14,
+                }}
+              >
+                {!selectedNode ? (
+                  <>
+                    {cycleNodes.length > 0 && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         <div
-                          className="mono"
+                          className="field-label"
                           style={{
-                            fontSize: 14,
-                            fontWeight: 600,
-                            color:
-                              item.id === "blast" && item.count > 0
-                                ? "var(--amber-text)"
-                                : "var(--text-primary)",
+                            color: inspectorSection === "cycles" ? "var(--rose-text)" : undefined,
                           }}
                         >
-                          {item.count}
+                          Cycles ({cycleNodes.length})
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                        {cycleNodes.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className="compact-row"
+                            style={{
+                              width: "100%",
+                              justifyContent: "space-between",
+                              padding: "5px 8px",
+                              borderRadius: 6,
+                              background: "var(--rose-bg)",
+                              border: "1px solid var(--rose-border)",
+                              textAlign: "left",
+                            }}
+                            onClick={() => selectFileNode(n.id)}
+                            title={n.id}
+                          >
+                            <span className="mono truncate" style={{ fontSize: 11.5, color: "var(--rose-text)" }}>
+                              {nodeDisplayLabel(n)}
+                            </span>
+                            <span className="mono shrink-0" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                              {n.dependentsCount} dep
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ flex: 1, padding: "5px 8px", fontSize: 11.5 }}
-                    onClick={() => void handleOpenFile(selectedNode.id)}
-                  >
-                    Open File
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ padding: "5px 8px", fontSize: 11.5 }}
-                    onClick={() => onCopy(selectedNode.id, "Module Path")}
-                  >
-                    Copy Path
-                  </button>
-                </div>
-
-                {(() => {
-                  const listIds =
-                    inspectorTab === "imports"
-                      ? Array.from(directImports).sort()
-                      : inspectorTab === "direct"
-                        ? Array.from(directDependents).sort()
-                        : [...selectedNode.blastRadius].sort();
-                  const sectionTitle =
-                    inspectorTab === "imports"
-                      ? `Imports (${listIds.length})`
-                      : inspectorTab === "direct"
-                        ? `Direct Dependents (${listIds.length})`
-                        : `Blast Radius (${listIds.length})`;
-                  const emptyText =
-                    inspectorTab === "imports"
-                      ? "No outgoing static imports."
-                      : inspectorTab === "direct"
-                        ? "No direct dependents."
-                        : "No transitive dependents (leaf module).";
-
-                  return (
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      <div className="field-label">{sectionTitle}</div>
-                      {listIds.length === 0 ? (
-                        <div className="muted" style={{ fontSize: 11.5 }}>
-                          {emptyText}
-                        </div>
+                      <div className="field-label">Most Depended-On ({mostDependedOn.length})</div>
+                      {mostDependedOn.length === 0 ? (
+                        <div className="muted" style={{ fontSize: 12 }}>No internal dependencies found.</div>
                       ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                          {listIds.map((depId) => {
-                            const depNode = graph?.nodes.find((n) => n.id === depId);
-                            const isExpanded = expandedDetailId === depId;
-                            return (
-                              <div
-                                key={depId}
-                                style={{
-                                  borderRadius: 6,
-                                  border: isExpanded
-                                    ? "1px solid rgba(99, 102, 241, 0.35)"
-                                    : "1px solid var(--border-hairline)",
-                                  background: isExpanded ? "rgba(99, 102, 241, 0.08)" : "var(--bg-elevated)",
-                                  overflow: "hidden",
-                                }}
-                              >
-                                <button
-                                  type="button"
-                                  className="compact-row"
-                                  style={{
-                                    width: "100%",
-                                    justifyContent: "space-between",
-                                    padding: "5px 8px",
-                                    textAlign: "left",
-                                    gap: 6,
-                                  }}
-                                  onClick={() =>
-                                    setExpandedDetailId((prev) => (prev === depId ? null : depId))
-                                  }
-                                  title={depId}
-                                >
-                                  <span className="mono truncate" style={{ fontSize: 11.5, flex: 1 }}>
-                                    {depNode?.name ?? depId.split("/").pop() ?? depId}
-                                  </span>
-                                  <span className="mono shrink-0" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                                    {isExpanded ? "▾" : "▸"}
-                                  </span>
-                                </button>
-                                {isExpanded && (
-                                  <div
-                                    style={{
-                                      padding: "6px 8px 8px",
-                                      borderTop: "1px solid var(--border-hairline)",
-                                      display: "flex",
-                                      flexDirection: "column",
-                                      gap: 6,
-                                      fontSize: 11,
-                                    }}
-                                  >
-                                    <div className="mono break-anywhere" style={{ color: "var(--text-secondary)" }}>
-                                      {depId}
-                                    </div>
-                                    {depNode && (
-                                      <div className="mono" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
-                                        {depNode.group} · {depNode.importsCount} imp · {depNode.dependentsCount} dir · {depNode.blastRadius.length} blast
-                                        {depNode.inCycle ? " · cycle" : ""}
-                                      </div>
-                                    )}
-                                    <div style={{ display: "flex", gap: 6 }}>
-                                      <button
-                                        type="button"
-                                        className="btn btn-primary btn-sm"
-                                        style={{ padding: "2px 8px", fontSize: 10.5 }}
-                                        onClick={() => setSelectedId(depId)}
-                                      >
-                                        Focus
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="btn btn-secondary btn-sm"
-                                        style={{ padding: "2px 8px", fontSize: 10.5 }}
-                                        onClick={() => void handleOpenFile(depId)}
-                                      >
-                                        Open
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="btn btn-secondary btn-sm"
-                                        style={{ padding: "2px 8px", fontSize: 10.5 }}
-                                        onClick={() => onCopy(depId, "Module Path")}
-                                      >
-                                        Copy
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
+                        mostDependedOn.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className="compact-row"
+                            style={{
+                              width: "100%",
+                              justifyContent: "space-between",
+                              padding: "5px 8px",
+                              borderRadius: 6,
+                              background: "var(--bg-elevated)",
+                              border: "1px solid var(--border-hairline)",
+                              textAlign: "left",
+                            }}
+                            onClick={() => selectFileNode(n.id)}
+                            title={n.id}
+                          >
+                            <span className="mono truncate" style={{ fontSize: 11.5 }}>
+                              {nodeDisplayLabel(n)}
+                            </span>
+                            <span className="mono shrink-0" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                              {n.dependentsCount}
+                            </span>
+                          </button>
+                        ))
                       )}
                     </div>
-                  );
-                })()}
-              </>
-            )}
-          </div>
-        </aside>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div className="field-label">Unconnected Files ({unconnectedNodes.length})</div>
+                      {unconnectedNodes.length === 0 ? (
+                        <div className="muted" style={{ fontSize: 12 }}>All files are connected.</div>
+                      ) : (
+                        unconnectedNodes.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className="compact-row"
+                            style={{
+                              width: "100%",
+                              justifyContent: "space-between",
+                              padding: "5px 8px",
+                              borderRadius: 6,
+                              background: "var(--bg-elevated)",
+                              border: "1px solid var(--border-hairline)",
+                              textAlign: "left",
+                            }}
+                            onClick={() => selectFileNode(n.id)}
+                            title={n.id}
+                          >
+                            <span className="mono truncate" style={{ fontSize: 11.5 }}>
+                              {nodeDisplayLabel(n)}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <span className="mono truncate" style={{ fontSize: 12.5, fontWeight: 600 }} title={selectedNode.id}>
+                          {nodeDisplayLabel(selectedNode)}
+                        </span>
+                        {selectedNode.inCycle && <span className="pill pill-rose">Cycle</span>}
+                      </div>
+                      <div className="mono muted truncate" style={{ fontSize: 11 }} title={selectedNode.id}>
+                        {selectedNode.id}
+                      </div>
+                    </div>
+
+                    {/* Focus depth selector */}
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <span className="field-label" style={{ marginRight: "auto" }}>Focus</span>
+                      {([0, 1, 2] as const).map((d) => (
+                        <Button
+                          key={d}
+                          size="sm"
+                          variant={focusDepth === d ? "primary" : "secondary"}
+                          style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                          onClick={() => setFocusDepth(d)}
+                        >
+                          {d === 0 ? "All" : `${d} level`}
+                        </Button>
+                      ))}
+                    </div>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+                      {(
+                        [
+                          { id: "imports", label: "Imports", count: directImports.size },
+                          { id: "direct", label: "Direct", count: directDependents.size },
+                          { id: "blast", label: "Blast", count: selectedNode.blastRadius.length },
+                        ] as const
+                      ).map((item) => {
+                        const active = inspectorTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setInspectorTab(item.id)}
+                            style={{
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              textAlign: "left",
+                              background: active ? "var(--accent-bg)" : "var(--bg-input)",
+                              border: active
+                                ? "1px solid var(--accent)"
+                                : "1px solid var(--border-hairline)",
+                            }}
+                          >
+                            <div className="field-label">{item.label}</div>
+                            <div
+                              className="mono"
+                              style={{
+                                fontSize: 14,
+                                fontWeight: 600,
+                                color:
+                                  item.id === "blast" && item.count > 0
+                                    ? "var(--amber-text)"
+                                    : "var(--text-primary)",
+                              }}
+                            >
+                              {item.count}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        style={{ flex: 1 }}
+                        onClick={() => handleOpenInEditor(selectedNode.id)}
+                      >
+                        Open in Editor
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onCopy(selectedNode.id, "Module Path")}
+                      >
+                        Copy Path
+                      </Button>
+                    </div>
+
+                    {(() => {
+                      const listIds =
+                        inspectorTab === "imports"
+                          ? Array.from(directImports).sort()
+                          : inspectorTab === "direct"
+                            ? Array.from(directDependents).sort()
+                            : [...selectedNode.blastRadius].sort();
+                      const sectionTitle =
+                        inspectorTab === "imports"
+                          ? `Imports (${listIds.length})`
+                          : inspectorTab === "direct"
+                            ? `Direct Dependents (${listIds.length})`
+                            : `Blast Radius (${listIds.length})`;
+                      const emptyText =
+                        inspectorTab === "imports"
+                          ? "No outgoing static imports."
+                          : inspectorTab === "direct"
+                            ? "No direct dependents."
+                            : "No transitive dependents (leaf module).";
+
+                      return (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          <div className="field-label">{sectionTitle}</div>
+                          {listIds.length === 0 ? (
+                            <div className="muted" style={{ fontSize: 11.5 }}>
+                              {emptyText}
+                            </div>
+                          ) : (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                              {listIds.map((depId) => {
+                                const depNode = graph?.nodes.find((n) => n.id === depId);
+                                const isExpanded = expandedDetailId === depId;
+                                return (
+                                  <div
+                                    key={depId}
+                                    style={{
+                                      borderRadius: 6,
+                                      border: isExpanded
+                                        ? "1px solid var(--accent)"
+                                        : "1px solid var(--border-hairline)",
+                                      background: isExpanded ? "var(--accent-bg)" : "var(--bg-elevated)",
+                                      overflow: "hidden",
+                                    }}
+                                  >
+                                    <button
+                                      type="button"
+                                      className="compact-row"
+                                      style={{
+                                        width: "100%",
+                                        justifyContent: "space-between",
+                                        padding: "5px 8px",
+                                        textAlign: "left",
+                                        gap: 6,
+                                      }}
+                                      onClick={() =>
+                                        setExpandedDetailId((prev) => (prev === depId ? null : depId))
+                                      }
+                                      title={depId}
+                                    >
+                                      <span className="mono truncate" style={{ fontSize: 11.5, flex: 1 }}>
+                                        {depNode ? nodeDisplayLabel(depNode) : depId.split("/").pop() ?? depId}
+                                      </span>
+                                      <span className="mono shrink-0" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                        {isExpanded ? "▾" : "▸"}
+                                      </span>
+                                    </button>
+                                    {isExpanded && (
+                                      <div
+                                        style={{
+                                          padding: "6px 8px 8px",
+                                          borderTop: "1px solid var(--border-hairline)",
+                                          display: "flex",
+                                          flexDirection: "column",
+                                          gap: 6,
+                                          fontSize: 11,
+                                        }}
+                                      >
+                                        <div className="mono break-anywhere" style={{ color: "var(--text-secondary)" }}>
+                                          {depId}
+                                        </div>
+                                        {depNode && (
+                                          <div className="mono" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
+                                            {depNode.group} · {depNode.importsCount} imp · {depNode.dependentsCount} dir · {depNode.blastRadius.length} blast
+                                            {depNode.inCycle ? " · cycle" : ""}
+                                          </div>
+                                        )}
+                                        <div style={{ display: "flex", gap: 6 }}>
+                                          <Button
+                                            variant="primary"
+                                            size="sm"
+                                            style={{ padding: "2px 8px", height: 24, fontSize: 11 }}
+                                            onClick={() => selectFileNode(depId)}
+                                          >
+                                            Focus
+                                          </Button>
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            style={{ padding: "2px 8px", height: 24, fontSize: 11 }}
+                                            onClick={() => handleOpenInEditor(depId)}
+                                          >
+                                            Open
+                                          </Button>
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            style={{ padding: "2px 8px", height: 24, fontSize: 11 }}
+                                            onClick={() => onCopy(depId, "Module Path")}
+                                          >
+                                            Copy
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
+            </aside>
+          </>
+        )}
       </div>
     </div>
   );

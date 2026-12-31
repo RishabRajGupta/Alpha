@@ -27,7 +27,9 @@ mod mac {
 
     use block2::RcBlock;
     use objc2::runtime::Bool;
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_app_kit::{
+        NSPasteboard, NSPasteboardTypeString, NSWorkspace, NSWorkspaceOpenConfiguration,
+    };
     use objc2_foundation::{NSArray, NSError, NSFileManager, NSString, NSURL};
     use objc2_local_authentication::{LAContext, LAPolicy};
 
@@ -125,7 +127,11 @@ mod mac {
                 is_default,
             });
         }
-        out.sort_by(|a, b| b.is_default.cmp(&a.is_default).then_with(|| a.name.cmp(&b.name)));
+        out.sort_by(|a, b| {
+            b.is_default
+                .cmp(&a.is_default)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         out
     }
 
@@ -162,8 +168,7 @@ mod mac {
                 Some(&*block),
             );
         }
-        rx.recv()
-            .map_err(|_| "Open With interrupted".to_string())?
+        rx.recv().map_err(|_| "Open With interrupted".to_string())?
     }
 
     pub fn clear_clipboard_if_matches(expected: &str) -> bool {
@@ -177,6 +182,90 @@ mod mac {
                 return true;
             }
             false
+        }
+    }
+
+    pub fn has_custom_folder_icon(folder_path: &Path) -> bool {
+        if folder_path.join("Icon\r").exists() {
+            return true;
+        }
+        // Check macOS FinderInfo kHasCustomIcon bit (0x0400 at byte offset 8..10)
+        if let Ok(output) = std::process::Command::new("xattr")
+            .arg("-px")
+            .arg("com.apple.FinderInfo")
+            .arg(folder_path)
+            .output()
+            && output.status.success()
+        {
+            let hex: String = String::from_utf8_lossy(&output.stdout)
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .collect();
+            if hex.len() >= 20
+                && let Ok(byte8) = u8::from_str_radix(&hex[16..18], 16)
+            {
+                return (byte8 & 0x04) != 0;
+            }
+        }
+        false
+    }
+
+    pub fn set_folder_icon(folder_path: &Path, icon_path: &Path) -> Result<(), String> {
+        let Some(folder_str) = folder_path.to_str() else {
+            return Err("Invalid folder path".to_string());
+        };
+        let Some(icon_str) = icon_path.to_str() else {
+            return Err("Invalid icon path".to_string());
+        };
+        let script = r#"ObjC.import('AppKit');
+function run(argv) {
+  var iconPath = argv[0];
+  var folderPath = argv[1];
+  var img = $.NSImage.alloc.initWithContentsOfFile(iconPath);
+  if (!img || img.isNil()) { throw new Error('Failed to load icon image'); }
+  var ok = $.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, folderPath, 0);
+  if (!ok) { throw new Error('NSWorkspace.setIcon failed'); }
+  return 'ok';
+}"#;
+        let out = std::process::Command::new("osascript")
+            .arg("-l")
+            .arg("JavaScript")
+            .arg("-e")
+            .arg(script)
+            .arg(icon_str)
+            .arg(folder_str)
+            .output()
+            .map_err(|e| format!("Failed to launch osascript: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    pub fn clear_folder_icon(folder_path: &Path) -> Result<(), String> {
+        let Some(folder_str) = folder_path.to_str() else {
+            return Err("Invalid folder path".to_string());
+        };
+        let script = r#"ObjC.import('AppKit');
+function run(argv) {
+  var folderPath = argv[0];
+  var ok = $.NSWorkspace.sharedWorkspace.setIconForFileOptions(null, folderPath, 0);
+  if (!ok) { throw new Error('NSWorkspace.setIcon(null) failed'); }
+  return 'ok';
+}"#;
+        let out = std::process::Command::new("osascript")
+            .arg("-l")
+            .arg("JavaScript")
+            .arg("-e")
+            .arg(script)
+            .arg(folder_str)
+            .output()
+            .map_err(|e| format!("Failed to launch osascript: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         }
     }
 }
@@ -212,6 +301,18 @@ mod mac {
     pub fn clear_clipboard_if_matches(_expected: &str) -> bool {
         false
     }
+
+    pub fn has_custom_folder_icon(_folder_path: &Path) -> bool {
+        false
+    }
+
+    pub fn set_folder_icon(_folder_path: &Path, _icon_path: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn clear_folder_icon(_folder_path: &Path) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub fn auth_status() -> MacAuthStatus {
@@ -232,4 +333,16 @@ pub fn open_file_with_app(file_path: &Path, app_bundle_path: &Path) -> Result<()
 
 pub fn clear_clipboard_if_matches(expected: &str) -> bool {
     mac::clear_clipboard_if_matches(expected)
+}
+
+pub fn has_custom_folder_icon(folder_path: &Path) -> bool {
+    mac::has_custom_folder_icon(folder_path)
+}
+
+pub fn set_folder_icon(folder_path: &Path, icon_path: &Path) -> Result<(), String> {
+    mac::set_folder_icon(folder_path, icon_path)
+}
+
+pub fn clear_folder_icon(folder_path: &Path) -> Result<(), String> {
+    mac::clear_folder_icon(folder_path)
 }

@@ -73,6 +73,31 @@ function filterTreeNodes(nodes: FileTreeNode[], query: string): FileTreeNode[] {
   return out;
 }
 
+function mapFileColor(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".rs")) return "#0284c7";
+  if (lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".js") || lower.endsWith(".jsx")) {
+    return "#059669";
+  }
+  if (lower.endsWith(".py")) return "#6366f1";
+  if (
+    lower.endsWith(".c") ||
+    lower.endsWith(".cpp") ||
+    lower.endsWith(".cc") ||
+    lower.endsWith(".h") ||
+    lower.endsWith(".hpp")
+  ) {
+    return "#7c3aed";
+  }
+  return "#d97706";
+}
+
+function middleTruncate(name: string, maxLen = 22): string {
+  if (name.length <= maxLen) return name;
+  const keep = Math.floor((maxLen - 1) / 2);
+  return `${name.slice(0, keep)}…${name.slice(-(maxLen - 1 - keep))}`;
+}
+
 export function VisualMapView({
   nodes,
   expanded,
@@ -195,12 +220,12 @@ export function VisualMapView({
         style={{ display: "block", userSelect: "none" }}
       >
         <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-          <circle cx={rootX} cy={rootY} r={5.5} fill="#6366f1" />
+          <circle cx={rootX} cy={rootY} r={5.5} fill="var(--accent)" />
           <text
             x={rootX}
             y={rootY + 15}
             textAnchor="middle"
-            fill="#a1a1aa"
+            fill="var(--svg-label)"
             fontSize={10}
             fontFamily="var(--font-mono)"
           >
@@ -211,17 +236,21 @@ export function VisualMapView({
               key={`edge-${item.node.path}`}
               d={`M ${item.px} ${item.py} C ${(item.px + item.x) / 2} ${item.py}, ${(item.px + item.x) / 2} ${item.y}, ${item.x} ${item.y}`}
               fill="none"
-              stroke="rgba(255,255,255,0.13)"
-              strokeWidth={1}
+              stroke="var(--svg-edge)"
+              strokeWidth={1.1}
             />
           ))}
           {flat.map((item) => {
             const active = selectedPath === item.node.path;
             const isOpen = !!expanded[item.node.path];
-            const label =
-              item.node.name.length > 24
-                ? `${item.node.name.slice(0, 23)}…`
-                : item.node.name;
+            const hasChildrenOut = item.node.isDir && isOpen && item.node.children.length > 0;
+            const label = middleTruncate(item.node.name, 22);
+            const fullLabel = item.node.isDir ? `${isOpen ? "▾ " : "▸ "}${label}` : label;
+            const nodeFill = item.node.isDir
+              ? isOpen
+                ? "var(--accent)"
+                : "var(--text-secondary)"
+              : mapFileColor(item.node.name);
             return (
               <g
                 key={item.node.path}
@@ -244,19 +273,43 @@ export function VisualMapView({
                 <title>{item.node.path}</title>
                 <circle
                   r={active ? 5.5 : 4.2}
-                  fill={item.node.isDir ? (isOpen ? "#818cf8" : "#a1a1aa") : "#10b981"}
-                  stroke={active ? "#6366f1" : "rgba(9,9,11,0.9)"}
+                  fill={nodeFill}
+                  stroke={active ? "var(--accent)" : "var(--bg-canvas)"}
                   strokeWidth={1.5}
                 />
-                <text
-                  x={9}
-                  y={3.5}
-                  fill={active ? "#f4f4f5" : "rgba(255,255,255,0.75)"}
-                  fontSize={10.5}
-                  fontFamily="var(--font-mono)"
-                >
-                  {item.node.isDir ? `${isOpen ? "▾ " : "▸ "}${label}` : label}
-                </text>
+                {hasChildrenOut ? (
+                  <g transform="translate(0, -11)">
+                    <rect
+                      x={-(fullLabel.length * 3.3 + 5)}
+                      y={-9}
+                      width={fullLabel.length * 6.6 + 10}
+                      height={14}
+                      rx={3}
+                      fill="var(--svg-node-bg)"
+                      stroke="var(--border-hairline)"
+                      strokeWidth={0.75}
+                    />
+                    <text
+                      y={1.5}
+                      textAnchor="middle"
+                      fill={active ? "var(--text-primary)" : "var(--svg-label)"}
+                      fontSize={10.5}
+                      fontFamily="var(--font-mono)"
+                    >
+                      {fullLabel}
+                    </text>
+                  </g>
+                ) : (
+                  <text
+                    x={9}
+                    y={3.5}
+                    fill={active ? "var(--text-primary)" : "var(--svg-label)"}
+                    fontSize={10.5}
+                    fontFamily="var(--font-mono)"
+                  >
+                    {fullLabel}
+                  </text>
+                )}
               </g>
             );
           })}
@@ -351,7 +404,7 @@ function FileTreeBranch({
                     className="mono shrink-0"
                     style={{
                       fontSize: 11,
-                      color: "rgba(255, 255, 255, 0.30)",
+                      color: "var(--text-muted)",
                       fontVariantNumeric: "tabular-nums",
                     }}
                   >
@@ -460,6 +513,10 @@ export function ExplorerView({ status, onCopy, onNotify }: Props) {
             placeholder="Filter files…"
             value={fileFilter}
             onChange={(e) => setFileFilter(e.target.value)}
+            autoCorrect="off"
+            autoCapitalize="off"
+            autoComplete="off"
+            spellCheck={false}
             style={{ width: 200, height: 28, fontSize: 12, padding: "4px 8px" }}
           />
           <div className="segmented" style={{ width: 150, gridTemplateColumns: "1fr 1fr" }}>

@@ -103,6 +103,10 @@ export function DiscoverView({
           >
             <input
               className="input"
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
               placeholder={
                 source === "openvsx"
                   ? "Search Open VSX themes & snippets…"
@@ -121,6 +125,10 @@ export function DiscoverView({
           <form onSubmit={(e) => void handleSaveCatalog(e)} style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input
               className="input mono"
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
               placeholder="https://example.com/alpha-catalog.json"
               value={catalogInput}
               onChange={(e) => setCatalogInput(e.target.value)}

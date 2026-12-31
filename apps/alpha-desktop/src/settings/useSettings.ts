@@ -23,6 +23,7 @@ export interface AlphaSettings {
   uiFontWeight: 400 | 500;
   density: "comfortable" | "compact";
   reduceMotion: boolean;
+  folderIconEnabled: boolean;
   // Editor
   editorFontFamily: "sf-mono" | "menlo" | "jetbrains";
   editorFontSize: number;
@@ -69,6 +70,7 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
   uiFontWeight: 400,
   density: "comfortable",
   reduceMotion: false,
+  folderIconEnabled: true,
   editorFontFamily: "sf-mono",
   editorFontSize: 13.5,
   editorLineHeight: 1.5,
@@ -101,7 +103,7 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
 
 export const SECTION_SETTING_KEYS: Record<SettingsSection, Array<keyof AlphaSettings>> = {
   general: ["openLastProject", "restoreTabs", "confirmBeforeDelete"],
-  appearance: ["theme", "accent", "uiTextSize", "uiFontWeight", "density", "reduceMotion"],
+  appearance: ["theme", "accent", "uiTextSize", "uiFontWeight", "density", "reduceMotion", "folderIconEnabled"],
   editor: [
     "editorFontFamily",
     "editorFontSize",

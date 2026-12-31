@@ -150,6 +150,12 @@ function flattenFiles(nodes: FileTreeNode[]): FileTreeNode[] {
   return out;
 }
 
+function middleTruncateLabel(name: string, maxLen = 22): string {
+  if (name.length <= maxLen) return name;
+  const keep = Math.floor((maxLen - 1) / 2);
+  return `${name.slice(0, keep)}…${name.slice(-(maxLen - 1 - keep))}`;
+}
+
 export function WorkspaceView({
   status,
   snapshots,
@@ -1173,6 +1179,10 @@ export function WorkspaceView({
         <input
           autoFocus
           className="input"
+          autoCorrect="off"
+          autoCapitalize="off"
+          autoComplete="off"
+          spellCheck={false}
           style={{
             height: 20,
             fontSize: 13,
@@ -1287,7 +1297,7 @@ export function WorkspaceView({
                       style={{
                         width: 12,
                         height: "100%",
-                        borderLeft: "1px solid rgba(255, 255, 255, 0.08)",
+                        borderLeft: "1px solid var(--border-hairline)",
                       }}
                     />
                   ))}
@@ -1318,7 +1328,7 @@ export function WorkspaceView({
                   color: "var(--text-primary)",
                 }}
               >
-                {node.name}
+                {middleTruncateLabel(node.name, 26)}
               </span>
             </div>
             {node.isDir && isOpen && (
@@ -1677,6 +1687,10 @@ export function WorkspaceView({
               <form onSubmit={(e) => void handleSearchFiles(e)} style={{ display: "flex", gap: 6 }}>
                 <input
                   className="input"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  spellCheck={false}
                   style={{ height: 28, fontSize: 12.5, flex: 1, minWidth: 0 }}
                   placeholder="Search across files…"
                   value={searchQuery}
@@ -1908,7 +1922,7 @@ export function WorkspaceView({
                           }}
                         />
                       )}
-                      <span className="truncate" style={{ flex: 1, minWidth: 0 }}>{base}</span>
+                      <span className="truncate" style={{ flex: 1, minWidth: 0 }}>{middleTruncateLabel(base, 20)}</span>
                       <button
                         type="button"
                         aria-label={`Close ${base}`}
@@ -2234,8 +2248,7 @@ export function WorkspaceView({
           </>
         ) : (
           <>
-            <div className="pane-header" style={{ padding: "10px 16px" }}>
-              <span className="card-subtitle">Editor</span>
+            <div className="pane-header" style={{ padding: "8px 16px", justifyContent: "flex-end" }}>
               <div style={{ display: "flex", gap: 8 }}>
                 <button
                   type="button"
@@ -2361,61 +2374,56 @@ export function WorkspaceView({
           </>
         )}
 
-        {/* Compact Bottom Commit Bar */}
-        <form
-          onSubmit={openReviewModal}
-          className="pane-footer"
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
-            padding: status.changes.length === 0 ? "5px 14px" : "10px 16px",
-            opacity: status.changes.length === 0 && status.canCommitActiveBranch ? 0.72 : 1,
-          }}
-        >
-          {!status.canCommitActiveBranch && status.commitBlockReason && (
-            <div style={{ fontSize: 12, color: "var(--amber-text)", lineHeight: 1.4 }}>
-              {status.commitBlockReason}
-            </div>
-          )}
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <input
-              id="snapshot-msg"
-              className="input"
-              style={{
-                flex: 1,
-                height: status.changes.length === 0 ? 28 : undefined,
-                fontSize: status.changes.length === 0 ? 12.5 : undefined,
-              }}
-              disabled={!status.canCommitActiveBranch}
-              placeholder={
-                !status.canCommitActiveBranch
-                  ? `Read-only on ${status.activeBranch} — local edits saved on disk only`
-                  : status.changes.length === 0
-                    ? "Working tree clean — edit a file to commit…"
+        {/* Compact Bottom Commit Bar (only shown when there are changes) */}
+        {status.changes.length > 0 && (
+          <form
+            onSubmit={openReviewModal}
+            className="pane-footer"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              padding: "10px 16px",
+            }}
+          >
+            {!status.canCommitActiveBranch && status.commitBlockReason && (
+              <div style={{ fontSize: 12, color: "var(--amber-text)", lineHeight: 1.4 }}>
+                {status.commitBlockReason}
+              </div>
+            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <input
+                id="snapshot-msg"
+                className="input"
+                style={{ flex: 1 }}
+                disabled={!status.canCommitActiveBranch}
+                placeholder={
+                  !status.canCommitActiveBranch
+                    ? `Read-only on ${status.activeBranch} — local edits saved on disk only`
                     : `Commit message for ${status.changes.length} uncommitted file${status.changes.length === 1 ? "" : "s"}…`
-              }
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && status.canCommitActiveBranch) {
-                  e.preventDefault();
-                  openReviewModal();
                 }
-              }}
-            />
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={busy || !status.canCommitActiveBranch || status.changes.length === 0 || !message.trim()}
-            >
-              {busy ? "Committing…" : "Commit"}
-              <span className="kbd" style={{ color: "rgba(224, 231, 255, 0.72)", width: "auto", marginLeft: 4 }}>
-                ⌘⏎
-              </span>
-            </button>
-          </div>
-        </form>
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && status.canCommitActiveBranch) {
+                    e.preventDefault();
+                    openReviewModal();
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy || !status.canCommitActiveBranch || !message.trim()}
+              >
+                {busy ? "Committing…" : "Commit"}
+                <span className="kbd" style={{ color: "rgba(224, 231, 255, 0.72)", width: "auto", marginLeft: 4 }}>
+                  ⌘⏎
+                </span>
+              </button>
+            </div>
+          </form>
+        )}
       </section>
 
       {/* Translucent Slide-Over History Sidebar */}
@@ -2799,11 +2807,15 @@ export function WorkspaceView({
               }
             }}
           >
-            <div className="palette-card" style={{ background: "#121318" }} onClick={(e) => e.stopPropagation()}>
+            <div className="palette-card" style={{ background: "var(--bg-elevated)" }} onClick={(e) => e.stopPropagation()}>
               <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--border-hairline)" }}>
                 <input
                   autoFocus
                   className="input"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  spellCheck={false}
                   placeholder="Quick Open file by name or path… (⌘P)"
                   value={quickOpenQuery}
                   onChange={(e) => {
@@ -2856,7 +2868,7 @@ export function WorkspaceView({
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "min(440px, 90vw)",
-              background: "#121318",
+              background: "var(--bg-elevated)",
               border: "1px solid var(--border-strong)",
               borderRadius: "var(--radius-lg)",
               padding: 20,
@@ -2871,6 +2883,10 @@ export function WorkspaceView({
             <input
               autoFocus
               className="input mono"
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
               value={renameModal.value}
               onChange={(e) => setRenameModal((prev) => (prev ? { ...prev, value: e.target.value } : null))}
             />

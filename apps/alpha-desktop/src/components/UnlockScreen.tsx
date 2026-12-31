@@ -375,6 +375,10 @@ export function UnlockScreen({
                     <div style={{ display: "flex", gap: 8 }}>
                       <input
                         className="input mono"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        autoComplete="off"
+                        spellCheck={false}
                         placeholder="64-char hex recovery key"
                         value={importKey}
                         onChange={(e) => setImportKey(e.target.value)}
@@ -399,6 +403,10 @@ export function UnlockScreen({
                 <textarea
                   id="invite-ticket"
                   className="textarea mono"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  spellCheck={false}
                   placeholder="Paste invite ticket…"
                   value={ticket}
                   onChange={(e) => setTicket(e.target.value)}
@@ -416,6 +424,10 @@ export function UnlockScreen({
               <input
                 id="repo-path"
                 className="input mono truncate"
+                autoCorrect="off"
+                autoCapitalize="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="/Users/you/Projects/my-repo"
                 value={path}
                 title={path}
@@ -457,6 +469,10 @@ export function UnlockScreen({
                   id="vault-passphrase"
                   type={showPw ? "text" : "password"}
                   className="input"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  spellCheck={false}
                   placeholder={
                     mode === "init" && identity.hasIdentity
                       ? "Leave blank to unlock automatically with Device ID"

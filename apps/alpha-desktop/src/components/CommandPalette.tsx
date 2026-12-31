@@ -77,7 +77,7 @@ export function CommandPalette({
       setFuzzyFileHits(null);
     }
 
-    if (!onSearchCode || isCmdMode || codeTerm.length < (isCodeMode ? 2 : 3)) {
+    if (!onSearchCode || isCmdMode || codeTerm.length < 2) {
       setCodeHits([]);
       return;
     }
@@ -89,7 +89,7 @@ export function CommandPalette({
         .catch(() => {
           if (reqIdRef.current === currentReqId) setCodeHits([]);
         });
-    }, 120);
+    }, 140);
     return () => {
       window.clearTimeout(t);
     };
@@ -124,15 +124,32 @@ export function CommandPalette({
       return aLock - bLock;
     });
 
+    const buildGroupedCodeActions = (hits: CodeSearchHit[], limit: number): PaletteAction[] => {
+      const byFile = new Map<string, CodeSearchHit[]>();
+      for (const h of hits.slice(0, limit)) {
+        const list = byFile.get(h.path) ?? [];
+        list.push(h);
+        byFile.set(h.path, list);
+      }
+      const result: PaletteAction[] = [];
+      for (const [filePath, fileHits] of byFile.entries()) {
+        const fileName = filePath.split("/").pop() ?? filePath;
+        for (const h of fileHits) {
+          result.push({
+            id: `code-${filePath}-${h.line}-${result.length}`,
+            label: `${filePath}:${h.line}`,
+            category: `Matches in ${filePath}`,
+            hint: h.text.trim(),
+            fileName,
+            run: () => onOpenFile?.(filePath, h.line),
+          });
+        }
+      }
+      return result;
+    };
+
     if (lower.startsWith("%")) {
-      return sortedCodeHits.map((h, i): PaletteAction => ({
-        id: `code-hit-${h.path}-${h.line}-${i}`,
-        label: `${h.path}:${h.line}`,
-        category: "Code Matches",
-        hint: h.text.trim(),
-        fileName: h.path.split("/").pop() ?? h.path,
-        run: () => onOpenFile?.(h.path, h.line),
-      }));
+      return buildGroupedCodeActions(sortedCodeHits, 50);
     }
 
     const fileMatches: PaletteAction[] =
@@ -159,14 +176,7 @@ export function CommandPalette({
 
     const codeActions: PaletteAction[] =
       onOpenFile && sortedCodeHits.length > 0
-        ? sortedCodeHits.slice(0, 12).map((h, i) => ({
-            id: `code-${h.path}-${h.line}-${i}`,
-            label: `${h.path}:${h.line}`,
-            category: "Code Matches",
-            hint: h.text.trim(),
-            fileName: h.path.split("/").pop() ?? h.path,
-            run: () => onOpenFile(h.path, h.line),
-          }))
+        ? buildGroupedCodeActions(sortedCodeHits, 24)
         : [];
 
     const cmdMatches = !lower
@@ -194,7 +204,7 @@ export function CommandPalette({
   useEffect(() => {
     if (!open || !listRef.current) return;
     const item = listRef.current.querySelector(`[data-palette-idx="${selected}"]`) as HTMLElement | null;
-    item?.scrollIntoView({ block: "nearest" });
+    item?.scrollIntoView?.({ block: "nearest" });
   }, [open, selected]);
 
   if (!open) return null;
@@ -236,6 +246,10 @@ export function CommandPalette({
               setQuery(e.target.value);
               setSelected(0);
             }}
+            autoCorrect="off"
+            autoCapitalize="off"
+            autoComplete="off"
+            spellCheck={false}
             style={{ border: "none", background: "transparent", padding: "0 4px", width: "100%" }}
           />
         </div>
@@ -310,7 +324,7 @@ export function CommandPalette({
                         return (
                           <>
                             {action.label.slice(0, idx)}
-                            <mark style={{ background: "rgba(99, 102, 241, 0.35)", color: "#ffffff", borderRadius: 2, padding: "0 1px" }}>
+                            <mark style={{ background: "var(--accent-bg)", color: "var(--text-primary)", borderRadius: 2, padding: "0 1px" }}>
                               {action.label.slice(idx, idx + term.length)}
                             </mark>
                             {action.label.slice(idx + term.length)}
@@ -328,7 +342,7 @@ export function CommandPalette({
                           return (
                             <>
                               {action.hint.slice(0, idx)}
-                              <mark style={{ background: "rgba(99, 102, 241, 0.35)", color: "#ffffff", borderRadius: 2, padding: "0 1px" }}>
+                              <mark style={{ background: "var(--accent-bg)", color: "var(--text-primary)", borderRadius: 2, padding: "0 1px" }}>
                                 {action.hint.slice(idx, idx + term.length)}
                               </mark>
                               {action.hint.slice(idx + term.length)}

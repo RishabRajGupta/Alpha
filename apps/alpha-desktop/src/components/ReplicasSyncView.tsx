@@ -5,6 +5,7 @@ import type {
   StorageNodeItem,
   SyncResult,
 } from "../types/alpha";
+import { Button, EmptyState, Input, Panel } from "./ui";
 
 interface Props {
   durability: DurabilityInfo;
@@ -65,39 +66,40 @@ export function ReplicasSyncView({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      <section className="card">
-        <div className="card-header">
-          <div className="truncate">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 className="card-title">Backup Health &amp; Sync</h2>
-              <span
-                className={`pill ${isHealthy ? "pill-emerald" : isRed ? "pill-rose" : "pill-amber"}`}
-                style={{ fontSize: 11 }}
-              >
-                {badgeLabel}
-              </span>
-            </div>
-            <p className="card-subtitle truncate">
-              {!hasServers
-                ? `0 servers configured — stored on this device only (target: ${durability.rMin})`
-                : `${durability.eligibleReplicas} of ${durability.rMin} remote backup(s) verified`}
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: 8 }} className="shrink-0">
-            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onVerifyReplicas}>
+      <Panel
+        title={
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <span>Backup Health &amp; Sync</span>
+            <span
+              className={`pill ${isHealthy ? "pill-emerald" : isRed ? "pill-rose" : "pill-amber"}`}
+              style={{ fontSize: 11 }}
+            >
+              {badgeLabel}
+            </span>
+          </span>
+        }
+        subtitle={
+          !hasServers
+            ? `0 servers configured — stored on this device only (target: ${durability.rMin})`
+            : `${durability.eligibleReplicas} of ${durability.rMin} remote backup(s) verified`
+        }
+        actions={
+          <>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={onVerifyReplicas}>
               Check Backups
-            </button>
-            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onPull}>
+            </Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={onPull}>
               Pull
-            </button>
-            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onReconcile}>
+            </Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={onReconcile}>
               Repair
-            </button>
-            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={onPush}>
+            </Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={onPush}>
               Sync Now
-            </button>
-          </div>
-        </div>
+            </Button>
+          </>
+        }
+      >
 
         <div className="progress-track">
           <div className="progress-fill" style={{ width: `${pct}%`, background: barColor }} />
@@ -125,17 +127,18 @@ export function ReplicasSyncView({
               >
                 {p2pTicket.ticket}
               </span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm shrink-0"
+              <Button
+                size="sm"
+                variant="secondary"
+                className="shrink-0"
                 onClick={() => onCopy(p2pTicket.ticket, "Offline Ticket")}
               >
                 Copy Ticket
-              </button>
+              </Button>
             </div>
           </details>
         )}
-      </section>
+      </Panel>
 
       {!isHealthy && (
         <div
@@ -169,25 +172,22 @@ export function ReplicasSyncView({
         </div>
       )}
 
-      <div className="grid-2">
-        <section className="card">
-          <div className="card-header">
-            <div className="truncate">
-              <h2 className="card-title">Backup Servers</h2>
-              <p className="card-subtitle truncate">
-                Servers store encrypted chunks only — never plaintext code
-              </p>
-            </div>
+      <div className="grid-2" style={{ alignItems: "stretch" }}>
+        <Panel
+          title="Backup Servers"
+          subtitle="Servers store encrypted chunks only — never plaintext code"
+          actions={
             <span className="mono shrink-0" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               {nodes.length} server{nodes.length === 1 ? "" : "s"}
             </span>
-          </div>
-
+          }
+        >
           <div className="list-stack">
             {nodes.length === 0 ? (
-              <div className="empty-state">
-                No backup servers added yet. Add a peer Device ID or server address on the right.
-              </div>
+              <EmptyState
+                title="No backup servers added yet"
+                description="Add a peer Device ID or server address on the right."
+              />
             ) : (
               nodes.map((n) => (
                 <div key={n.nodeId} className="list-row">
@@ -209,21 +209,21 @@ export function ReplicasSyncView({
               ))
             )}
           </div>
-        </section>
+        </Panel>
 
-        <section className="card">
-          <div>
-            <h2 className="card-title">Add a Backup Server</h2>
-            <p className="card-subtitle">Connect another Mac or relay server as an encrypted replica</p>
-          </div>
+        <Panel
+          title="Add a Backup Server"
+          subtitle="Connect another Mac or relay server as an encrypted replica"
+        >
           <form onSubmit={submitNode} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="field">
               <label className="field-label" htmlFor="node-id-input">
                 Server Name
               </label>
-              <input
+              <Input
                 id="node-id-input"
-                className="input mono"
+                noAutocorrect
+                className="mono"
                 value={nodeId}
                 onChange={(e) => setNodeId(e.target.value)}
                 required
@@ -233,9 +233,10 @@ export function ReplicasSyncView({
               <label className="field-label" htmlFor="remote-url-input">
                 Peer ID or Server Address
               </label>
-              <input
+              <Input
                 id="remote-url-input"
-                className="input mono"
+                noAutocorrect
+                className="mono"
                 placeholder="alpha-id:..., alpha-iroh-v1:..., or https://..."
                 value={remoteUrl}
                 onChange={(e) => setRemoteUrl(e.target.value)}
@@ -249,20 +250,21 @@ export function ReplicasSyncView({
                 <label className="field-label" htmlFor="domain-input">
                   Failure Domain (Region / Operator)
                 </label>
-                <input
+                <Input
                   id="domain-input"
-                  className="input mono"
+                  noAutocorrect
+                  className="mono"
                   value={domain}
                   onChange={(e) => setDomain(e.target.value)}
                   required
                 />
               </div>
             </details>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <Button type="submit" variant="secondary" disabled={busy}>
               Add Backup Server
-            </button>
+            </Button>
           </form>
-        </section>
+        </Panel>
       </div>
     </div>
   );

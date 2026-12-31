@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlphaLogo } from "./AlphaLogo";
+import { AlphaVersionLoopIcon } from "./AlphaLogo";
 import type { BranchItem, RepoStatus, TabId } from "../types/alpha";
 
 export type SidebarMode = "full" | "icons" | "hidden";
@@ -98,7 +98,7 @@ export function LeftRail({
   activeTab,
   mode,
   width,
-  logoVariant = "dark",
+  logoVariant: _logoVariant = "dark",
   onChangeMode,
   onResizeWidth,
   onSelectTab,
@@ -234,12 +234,14 @@ export function LeftRail({
       <div className="vault-card" style={{ padding: "8px 10px" }}>
         <div className="vault-card-head" style={{ alignItems: "center", gap: 8 }}>
           <div
-            className="vault-title truncate"
-            title={status.repoPath}
-            style={{ display: "inline-flex", alignItems: "center", gap: 9, fontSize: 15.5, fontWeight: 600, letterSpacing: "-0.02em" }}
+            className="vault-title"
+            title={`${status.repoName} — ${status.repoPath}`}
+            style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 15, fontWeight: 600, letterSpacing: "-0.02em", minWidth: 0, flex: 1 }}
           >
-            <AlphaLogo size={28} variant={logoVariant} />
-            <span>Alpha</span>
+            <span className="shrink-0" style={{ display: "inline-flex", alignItems: "center" }}>
+              <AlphaVersionLoopIcon size={28} />
+            </span>
+            <span className="truncate">{status.repoName || "Repository"}</span>
           </div>
           <button
             type="button"
@@ -297,6 +299,10 @@ export function LeftRail({
               placeholder="feat/branch"
               value={newBranch}
               onChange={(e) => setNewBranch(e.target.value)}
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
               style={{ padding: "5px 8px", fontSize: 12 }}
             />
             <button type="submit" className="btn btn-primary shrink-0" style={{ padding: "5px 10px" }}>

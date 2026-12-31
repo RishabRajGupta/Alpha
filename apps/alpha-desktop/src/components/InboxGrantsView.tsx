@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { DecryptedInbox, GrantItem } from "../types/alpha";
+import { Button, EmptyState, Input, Panel, Textarea } from "./ui";
 
 interface Props {
   inboxPubkey: string;
@@ -71,41 +72,34 @@ export function InboxGrantsView({
   };
 
   return (
-    <div className="grid-2">
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Send or Open a Private Drop</h2>
-            <p className="card-subtitle">
-              Send an encrypted patch or note to a collaborator, or open one sent to you
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => onCopy(inboxPubkey, "Share Key")}
-          >
+    <div className="grid-2" style={{ alignItems: "stretch" }}>
+      <Panel
+        title="Send or Open a Private Drop"
+        subtitle="Send an encrypted patch or note to a collaborator, or open one sent to you"
+        actions={
+          <Button size="sm" variant="secondary" onClick={() => onCopy(inboxPubkey, "Share Key")}>
             Copy My Key
-          </button>
-        </div>
-
+          </Button>
+        }
+      >
         <form onSubmit={handleSeal} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 8 }}>
-            <input
-              className="input mono"
+            <Input
+              noAutocorrect
+              className="mono"
               placeholder="Target branch"
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
             />
-            <input
-              className="input"
+            <Input
               placeholder="Short summary of your changes..."
               value={msg}
               onChange={(e) => setMsg(e.target.value)}
             />
           </div>
-          <textarea
-            className="textarea mono"
+          <Textarea
+            noAutocorrect
+            className="mono"
             placeholder="Paste patch, diff, or message..."
             value={payload}
             onChange={(e) => setPayload(e.target.value)}
@@ -119,9 +113,10 @@ export function InboxGrantsView({
               <label className="field-label" htmlFor="inbox-recip">
                 Recipient X25519 Public Key (Hex)
               </label>
-              <input
+              <Input
                 id="inbox-recip"
-                className="input mono"
+                noAutocorrect
+                className="mono"
                 value={recipPk}
                 onChange={(e) => setRecipPk(e.target.value)}
               />
@@ -131,30 +126,26 @@ export function InboxGrantsView({
             </div>
           </details>
 
-          <button type="submit" className="btn btn-primary" disabled={busy || !msg.trim()} style={{ opacity: busy || !msg.trim() ? 0.65 : 1 }}>
+          <Button type="submit" variant="primary" disabled={busy || !msg.trim()}>
             Encrypt &amp; Package Drop
-          </button>
+          </Button>
         </form>
 
-        <form onSubmit={handleOpen} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <form onSubmit={handleOpen} style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: "auto" }}>
           <label className="field-label" htmlFor="sealed-hex">
             Open Received Drop
           </label>
-          <textarea
+          <Textarea
             id="sealed-hex"
-            className="textarea mono"
+            noAutocorrect
+            className="mono"
             placeholder="Paste encrypted drop code..."
             value={sealedHex}
             onChange={(e) => setSealedHex(e.target.value)}
           />
-          <button
-            type="submit"
-            className="btn btn-secondary"
-            disabled={busy || !sealedHex.trim()}
-            style={{ borderColor: "var(--border-strong)", opacity: busy || !sealedHex.trim() ? 0.72 : 1 }}
-          >
+          <Button type="submit" variant="secondary" disabled={busy || !sealedHex.trim()}>
             Decrypt &amp; Verify Sender
-          </button>
+          </Button>
         </form>
 
         {decrypted && (
@@ -168,15 +159,12 @@ export function InboxGrantsView({
             </div>
           </div>
         )}
-      </section>
+      </Panel>
 
-      <section className="card">
-        <div>
-          <h2 className="card-title">Share a Read-Only Link</h2>
-          <p className="card-subtitle">
-            Create an expiring, download-capped guest link or fetch one shared with you
-          </p>
-        </div>
+      <Panel
+        title="Share a Read-Only Link"
+        subtitle="Create an expiring, download-capped guest link or fetch one shared with you"
+      >
 
         <form onSubmit={handleIssue} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="field">
@@ -217,9 +205,10 @@ export function InboxGrantsView({
                 <label className="field-label" htmlFor="grant-subject">
                   Guest Subject / Ed25519 Pubkey
                 </label>
-                <input
+                <Input
                   id="grant-subject"
-                  className="input mono"
+                  noAutocorrect
+                  className="mono"
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                 />
@@ -228,9 +217,10 @@ export function InboxGrantsView({
                 <label className="field-label" htmlFor="grant-relay">
                   Relay URL (Optional)
                 </label>
-                <input
+                <Input
                   id="grant-relay"
-                  className="input mono"
+                  noAutocorrect
+                  className="mono"
                   placeholder="http://127.0.0.1:8787"
                   value={relayUrl}
                   onChange={(e) => setRelayUrl(e.target.value)}
@@ -239,16 +229,17 @@ export function InboxGrantsView({
             </div>
           </details>
 
-          <button type="submit" className="btn btn-primary" disabled={busy}>
+          <Button type="submit" variant="secondary" disabled={busy}>
             Create Share Link
-          </button>
+          </Button>
         </form>
 
         <div className="list-stack">
           {grants.length === 0 ? (
-            <div className="empty-state">
-              No share links created yet. Choose an expiry and download limit above to issue one.
-            </div>
+            <EmptyState
+              title="No share links created yet"
+              description="Choose an expiry and download limit above to issue a read-only link."
+            />
           ) : (
             grants.map((g) => (
               <div key={g.id} className="list-row">
@@ -262,43 +253,44 @@ export function InboxGrantsView({
                 </div>
                 <div style={{ display: "flex", gap: 6 }} className="shrink-0">
                   {g.shareUrl && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
+                    <Button
+                      size="sm"
+                      variant="secondary"
                       onClick={() => onCopy(g.shareUrl!, "Shareable Link")}
                     >
                       Copy Link
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     disabled={busy || g.remainingDownloads === 0}
                     onClick={() => onVerifyGrant(g.grantCborHex, g.guestPubkeyHex)}
                   >
                     Verify
-                  </button>
+                  </Button>
                 </div>
               </div>
             ))
           )}
         </div>
 
-        <form onSubmit={handleFetchShare} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <form onSubmit={handleFetchShare} style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: "auto" }}>
           <label className="field-label" htmlFor="fetch-share-url">
             Open a Share Link
           </label>
           <div style={{ display: "flex", gap: 8 }}>
-            <input
+            <Input
               id="fetch-share-url"
-              className="input mono"
+              noAutocorrect
+              className="mono"
               placeholder="Paste share link URL..."
               value={fetchUrl}
               onChange={(e) => setFetchUrl(e.target.value)}
             />
-            <button type="submit" className="btn btn-secondary" disabled={busy || !fetchUrl.trim()}>
+            <Button type="submit" variant="secondary" disabled={busy || !fetchUrl.trim()}>
               Open
-            </button>
+            </Button>
           </div>
           {fetchedShare !== null && (
             <div className="list-row mono" style={{ fontSize: 11 }}>
@@ -306,7 +298,7 @@ export function InboxGrantsView({
             </div>
           )}
         </form>
-      </section>
+      </Panel>
     </div>
   );
 }

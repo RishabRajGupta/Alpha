@@ -707,6 +707,172 @@ fn write_head_ref(repo: &LocalRepo, ref_id: &RefId) -> Result<(), ApiError> {
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))
 }
 
+const FINDER_ICON_FILE: &str = "Icon\r";
+const FOLDER_ICON_MARKER: &str = "folder_icon_applied";
+const ALPHA_FOLDER_ICNS: &[u8] = include_bytes!("../icons/alpha-folder.icns");
+
+fn is_always_ignored_name(name: &str) -> bool {
+    name == REPO_DIR_NAME || name == ".DS_Store" || name == FINDER_ICON_FILE || name == ".git"
+}
+
+fn desktop_prefs_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    Some(home.join(REPO_DIR_NAME).join("desktop_prefs.json"))
+}
+
+pub fn load_folder_icon_enabled() -> bool {
+    let Some(path) = desktop_prefs_path() else {
+        return true;
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return true;
+    };
+    val.get("folderIconEnabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+fn save_folder_icon_enabled(enabled: bool) {
+    let Some(path) = desktop_prefs_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut obj = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).ok()
+        })
+        .unwrap_or_default();
+    obj.insert(
+        "folderIconEnabled".to_string(),
+        serde_json::Value::Bool(enabled),
+    );
+    if let Ok(bytes) = serde_json::to_vec_pretty(&obj) {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+pub fn ensure_git_exclude_icon(repo_path: &Path) {
+    let git_dir = repo_path.join(".git");
+    if !git_dir.is_dir() {
+        return;
+    }
+    let info_dir = git_dir.join("info");
+    if fs::create_dir_all(&info_dir).is_err() {
+        return;
+    }
+    let exclude_path = info_dir.join("exclude");
+    let existing = fs::read_to_string(&exclude_path).unwrap_or_default();
+    if existing
+        .lines()
+        .any(|line| line.trim_end_matches('\r') == "Icon")
+    {
+        return;
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str("Icon\r\n");
+    let _ = fs::write(exclude_path, updated);
+}
+
+fn cached_folder_icns_path() -> Result<PathBuf, String> {
+    let icns_path = std::env::temp_dir().join("alpha-repo-folder.icns");
+    let needs_write = match fs::metadata(&icns_path) {
+        Ok(m) => m.len() != ALPHA_FOLDER_ICNS.len() as u64,
+        Err(_) => true,
+    };
+    if needs_write {
+        fs::write(&icns_path, ALPHA_FOLDER_ICNS).map_err(|e| e.to_string())?;
+    }
+    Ok(icns_path)
+}
+
+pub fn apply_repo_folder_icon_if_eligible(repo_path: &Path) {
+    if !cfg!(target_os = "macos") || !load_folder_icon_enabled() {
+        return;
+    }
+    let alpha_dir = repo_path.join(REPO_DIR_NAME);
+    if !alpha_dir.is_dir() {
+        return;
+    }
+    ensure_git_exclude_icon(repo_path);
+    let marker = alpha_dir.join(FOLDER_ICON_MARKER);
+    if !marker.exists() && alpha_macos::has_custom_folder_icon(repo_path) {
+        // Respect user-set custom icon or folder symbol.
+        return;
+    }
+    let Ok(icns_path) = cached_folder_icns_path() else {
+        return;
+    };
+    if alpha_macos::set_folder_icon(repo_path, &icns_path).is_ok() {
+        let _ = fs::write(marker, b"1");
+    }
+}
+
+pub fn remove_repo_folder_icon_if_owned(repo_path: &Path) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let marker = repo_path.join(REPO_DIR_NAME).join(FOLDER_ICON_MARKER);
+    if !marker.exists() {
+        return;
+    }
+    let _ = alpha_macos::clear_folder_icon(repo_path);
+    let _ = fs::remove_file(marker);
+}
+
+fn schedule_folder_icon_on_main_thread(app: &tauri::AppHandle, repo_path: PathBuf) {
+    if !cfg!(target_os = "macos") || !load_folder_icon_enabled() {
+        return;
+    }
+    let _ = app.run_on_main_thread(move || {
+        apply_repo_folder_icon_if_eligible(&repo_path);
+    });
+}
+
+#[tauri::command]
+async fn repo_set_folder_icon_enabled(
+    app: tauri::AppHandle,
+    enabled: bool,
+    recent_paths: Option<Vec<String>>,
+) -> Result<(), ApiError> {
+    save_folder_icon_enabled(enabled);
+    let mut targets: BTreeSet<PathBuf> = BTreeSet::new();
+    if let Ok(vault) = app.state::<Mutex<SessionVault>>().lock()
+        && let Some(sess) = &vault.session
+    {
+        targets.insert(sess.repo_path.clone());
+    }
+    for p in recent_paths.unwrap_or_default() {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            targets.insert(PathBuf::from(trimmed));
+        }
+    }
+    let _ = app.run_on_main_thread(move || {
+        for target in targets {
+            if !target.is_dir() {
+                continue;
+            }
+            if enabled {
+                apply_repo_folder_icon_if_eligible(&target);
+            } else {
+                remove_repo_folder_icon_if_owned(&target);
+            }
+        }
+    });
+    Ok(())
+}
+
 fn scan_worktree(root: &Path) -> Result<BTreeMap<String, WorkspaceEntry>, ApiError> {
     let ignore_path = root.join(".alphaignore");
     let ignore = if ignore_path.exists() {
@@ -731,7 +897,7 @@ fn scan_dir_rec(
     for entry in entries {
         let entry = entry.map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == REPO_DIR_NAME {
+        if is_always_ignored_name(&name) {
             continue;
         }
         let full = entry.path();
@@ -2807,7 +2973,8 @@ async fn repo_init(
     r_min: u8,
     accept_single_copy: bool,
 ) -> Result<RepoStatusDto, ApiError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_for_icon = app.clone();
+    let dto = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
             .lock()
@@ -2815,7 +2982,9 @@ async fn repo_init(
         repo_init_inner(&mut vault, &path, &passphrase, r_min, accept_single_copy)
     })
     .await
-    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
+    schedule_folder_icon_on_main_thread(&app_for_icon, PathBuf::from(&dto.repo_path));
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -2843,6 +3012,7 @@ async fn repo_unlock(
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
+    schedule_folder_icon_on_main_thread(&app_bg, PathBuf::from(&dto.repo_path));
 
     tauri::async_runtime::spawn_blocking(move || {
         let has_replicas = {
@@ -4097,7 +4267,8 @@ async fn join_repo_by_ticket(
     target_dir: String,
     passphrase: String,
 ) -> Result<RepoStatusDto, ApiError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_for_icon = app.clone();
+    let dto = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<SessionVault>>();
         let mut vault = state
             .lock()
@@ -4105,7 +4276,9 @@ async fn join_repo_by_ticket(
         join_repo_by_ticket_inner(&mut vault, &ticket, &target_dir, &passphrase)
     })
     .await
-    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
+    schedule_folder_icon_on_main_thread(&app_for_icon, PathBuf::from(&dto.repo_path));
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -5101,8 +5274,7 @@ fn collect_tree_dir(root: &Path, dir: &Path) -> Result<Vec<FileTreeNodeDto>, Api
         fs::read_dir(dir).map_err(|e| ApiError::from_msg(format!("ALPHA-E-STORE-001: {e}")))?;
     for ent in entries.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
-        if name == REPO_DIR_NAME
-            || name == ".DS_Store"
+        if is_always_ignored_name(&name)
             || name == "node_modules"
             || name == "target"
             || name == ".git"
@@ -5340,13 +5512,13 @@ pub fn repo_reveal_file_inner(
     })
 }
 
-fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+fn collect_source_files(root: &Path, dir: &Path, include_dot_folders: bool, out: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for ent in entries.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
-        if name == REPO_DIR_NAME
+        if is_always_ignored_name(&name)
             || name == "node_modules"
             || name == "target"
             || name == ".git"
@@ -5356,7 +5528,10 @@ fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
         }
         let path = ent.path();
         if path.is_dir() {
-            collect_source_files(root, &path, out);
+            if !include_dot_folders && name.starts_with('.') {
+                continue;
+            }
+            collect_source_files(root, &path, include_dot_folders, out);
         } else {
             let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
             if matches!(
@@ -5615,8 +5790,15 @@ fn extract_import_targets(rel: &str, content: &str, all_files: &BTreeSet<String>
 }
 
 pub fn repo_dependency_graph_from_path(repo_path: &Path) -> Result<DependencyGraphDto, ApiError> {
+    repo_dependency_graph_from_path_opts(repo_path, false)
+}
+
+pub fn repo_dependency_graph_from_path_opts(
+    repo_path: &Path,
+    include_dot_folders: bool,
+) -> Result<DependencyGraphDto, ApiError> {
     let mut files = Vec::new();
-    collect_source_files(repo_path, repo_path, &mut files);
+    collect_source_files(repo_path, repo_path, include_dot_folders, &mut files);
     files.sort();
     files.truncate(300);
 
@@ -5744,7 +5926,10 @@ pub fn repo_dependency_graph_inner(
 }
 
 #[tauri::command]
-async fn repo_dependency_graph(app: tauri::AppHandle) -> Result<DependencyGraphDto, ApiError> {
+async fn repo_dependency_graph(
+    app: tauri::AppHandle,
+    include_dot_folders: Option<bool>,
+) -> Result<DependencyGraphDto, ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
         let repo_path = {
             let state = app.state::<Mutex<SessionVault>>();
@@ -5753,7 +5938,7 @@ async fn repo_dependency_graph(app: tauri::AppHandle) -> Result<DependencyGraphD
                 .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
             require_session(&mut vault)?.repo_path.clone()
         };
-        repo_dependency_graph_from_path(&repo_path)
+        repo_dependency_graph_from_path_opts(&repo_path, include_dot_folders.unwrap_or(false))
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -6615,10 +6800,14 @@ fn repo_search_files_in_root_with_gen(
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
+        .add_custom_ignore_filename(".alphaignore")
         .max_filesize(Some(1024 * 1024))
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
-            name != REPO_DIR_NAME && name != ".git" && name != "target" && name != "node_modules"
+            !is_always_ignored_name(&name)
+                && name != ".git"
+                && name != "target"
+                && name != "node_modules"
         });
 
     walker.build_parallel().run(|| {
@@ -6727,9 +6916,13 @@ pub fn repo_fuzzy_files_in_root(
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
+        .add_custom_ignore_filename(".alphaignore")
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
-            name != REPO_DIR_NAME && name != ".git" && name != "target" && name != "node_modules"
+            !is_always_ignored_name(&name)
+                && name != ".git"
+                && name != "target"
+                && name != "node_modules"
         });
 
     walker.build_parallel().run(|| {
@@ -7884,6 +8077,7 @@ pub fn run() {
             repo_working_diff,
             repo_reveal_file,
             repo_dependency_graph,
+            repo_set_folder_icon_enabled,
             policy_get,
             policy_add_member,
             policy_remove_member,

@@ -168,7 +168,10 @@ export const alphaApi = {
     call<void>("repo_write_file", { relPath, content }),
   repoWorkingDiff: () => call<WorkingDiff>("repo_working_diff"),
   repoRevealFile: (relPath: string) => call<OpenFileResult>("repo_reveal_file", { relPath }),
-  repoDependencyGraph: () => call<DependencyGraph>("repo_dependency_graph"),
+  repoDependencyGraph: (includeDotFolders?: boolean) =>
+    call<DependencyGraph>("repo_dependency_graph", { includeDotFolders }),
+  repoSetFolderIconEnabled: (enabled: boolean, recentPaths?: string[]) =>
+    call<void>("repo_set_folder_icon_enabled", { enabled, recentPaths }),
   policyGet: () => call<PolicyInfo>("policy_get"),
   policyAddMember: (
     nodeId: string,
