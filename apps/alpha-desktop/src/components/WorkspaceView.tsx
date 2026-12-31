@@ -649,22 +649,27 @@ export function WorkspaceView({
         if (quickOpenOpen) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           setQuickOpenOpen(false);
         } else if (renameModal) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           setRenameModal(null);
         } else if (pendingDeletePath) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           setPendingDeletePath(null);
         } else if (execWarning) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           setExecWarning(null);
         } else if (reviewOpen) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           setReviewOpen(false);
         }
         return;
@@ -680,16 +685,19 @@ export function WorkspaceView({
         if (pendingDeletePath) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           void confirmDeletePath();
         } else if (execWarning) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           const req = execWarning;
           setExecWarning(null);
           void executeExternalOpen(req.relPath, req.appBundlePath);
         } else if (reviewOpen && !busy && reviewMessage.trim() && status.changes.length > 0) {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           void confirmCommit();
         }
       }
@@ -840,11 +848,13 @@ export function WorkspaceView({
           startInlineCreate(false);
           break;
         case "explorer.rename":
+          if (pendingDeletePath || renameModal || reviewOpen || execWarning || quickOpenOpen) break;
           if (selectedTreePath) {
             setRenameModal({ path: selectedTreePath.path, value: selectedTreePath.path, mode: "rename" });
           }
           break;
         case "explorer.delete":
+          if (pendingDeletePath || renameModal || reviewOpen || execWarning || quickOpenOpen) break;
           if (selectedTreePath) requestDeletePath(selectedTreePath.path);
           else if (editingPath) requestDeletePath(editingPath);
           break;

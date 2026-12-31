@@ -7837,54 +7837,32 @@ pub fn repo_leave_and_remove_inner(
     remove_from_project: bool,
     delete_vault: bool,
 ) -> Result<RepoRemoveReportDto, ApiError> {
-    let (repo_path, alpha_dir, actor_nid, sk) = {
+    let (repo_path, alpha_dir) = {
         let s = require_session(vault)?;
-        let id = s
-            .repo
-            .keystore()
-            .get_identity_keys()
-            .map_err(|e| ApiError::from_msg(e.to_string()))?;
-        let nid = hex_encode(&id.signing_public);
-        let sk = SecretKey::from_bytes(*id.signing_secret.expose_secret());
-        (s.repo_path.clone(), s.repo.alpha_dir(), nid, sk)
-    };
-
-    let pm = alpha_store::load_or_init_policy(&alpha_dir, &actor_nid, &sk, unix_now_ms())
-        .map_err(|e| ApiError::from_msg(e.to_string()))?;
-    let owner_count = pm
-        .members
-        .iter()
-        .filter(|m| m.role == alpha_store::Role::Owner)
-        .count();
-    let is_owner = pm.role_of(&actor_nid) == Some(alpha_store::Role::Owner);
-
-    // Note: `PolicyManifest::sign` requires the signer to remain an Owner in the resulting
-    // manifest, so no peer (Owner or Writer) can sign their own removal from shared policy.
-    // Leaving locally removes the repo from this device's project index, locks/unloads the
-    // session, and optionally deletes the local `.alpha` vault directory (preserving source files).
-    let note = if !delete_vault {
-        if !is_owner {
-            Some(
-                "Removed from your local Alpha projects. Only an Owner can remove your Device ID from shared policy."
-                    .to_string(),
-            )
-        } else if owner_count > 1 {
-            Some(
-                "Removed from your local Alpha projects. Ask a co-Owner to remove your Device ID from shared policy if needed."
-                    .to_string(),
-            )
-        } else {
-            Some(
-                "Removed from Alpha projects. Local .alpha vault kept on disk because you did not opt to delete it."
-                    .to_string(),
-            )
+        if let Some(ref node) = s.p2p_node {
+            let (nid, _) = s
+                .repo
+                .keystore()
+                .get_identity_keys()
+                .map(|id| (hex_encode(&id.signing_public), ()))
+                .unwrap_or_default();
+            if let Ok(pk) = hex_decode_32(&nid) {
+                node.disallow_peer(pk);
+            }
         }
-    } else {
-        None
+        (s.repo_path.clone(), s.repo.alpha_dir())
     };
 
+    // As an independent node, detach locally without requiring approval from any other peer:
+    // disconnect P2P/watchers, clear replica sync links, lock vault, remove from local projects,
+    // and optionally remove `.alpha` vault data while preserving working tree files.
     let repo_path_str = repo_path.to_string_lossy().to_string();
     vault.lock();
+
+    if !delete_vault {
+        let _ = fs::remove_file(replica_keys_path(&alpha_dir));
+        let _ = fs::remove_file(alpha_dir.join("replicas.cbor"));
+    }
 
     let removed_from_index = if remove_from_project {
         vault_project_index_store(vault)
@@ -7898,6 +7876,15 @@ pub fn repo_leave_and_remove_inner(
         remove_alpha_vault_dir(&repo_path)?
     } else {
         false
+    };
+
+    let note = if vault_deleted {
+        Some(
+            "Node disconnected, local .alpha vault deleted, and project removed (working files kept)."
+                .to_string(),
+        )
+    } else {
+        Some("Your node has independently left and stopped syncing this repository.".to_string())
     };
 
     Ok(RepoRemoveReportDto {

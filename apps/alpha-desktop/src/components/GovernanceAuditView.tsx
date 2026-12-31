@@ -82,6 +82,7 @@ export function GovernanceAuditView({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         if (leaveModalOpen) setLeaveModalOpen(false);
         else if (crSheetOpen) setCrSheetOpen(false);
         else if (ruleSheetOpen) setRuleSheetOpen(false);
@@ -94,6 +95,7 @@ export function GovernanceAuditView({
         }
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         const del = leaveDeleteVault;
         setLeaveModalOpen(false);
         void onLeaveRepo(true, del);
@@ -731,9 +733,9 @@ export function GovernanceAuditView({
             }}
           >
             <div>
-              <h3 className="card-title">Remove yourself &amp; delete from project?</h3>
+              <h3 className="card-title">Leave repository &amp; remove from Alpha?</h3>
               <p className="card-subtitle" style={{ marginTop: 6 }}>
-                Unregisters this repository from your Alpha project list and locks/closes the vault. If shared with teammates, ask another Owner to remove your Device ID from team policy.
+                Immediately disconnects your node from this repository, stops P2P sync, unregisters it from your projects, and locks the vault. No permission from other peers is required.
               </p>
             </div>
             <label

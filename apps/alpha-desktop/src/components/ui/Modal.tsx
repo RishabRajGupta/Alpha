@@ -39,6 +39,7 @@ export function Modal({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         onClose();
       } else if (e.key === "Enter" && onConfirm && !confirmDisabled && !e.shiftKey) {
         const active = document.activeElement as HTMLElement | null;
@@ -53,6 +54,7 @@ export function Modal({
         }
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         onConfirm();
       }
     };

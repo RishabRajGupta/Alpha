@@ -657,8 +657,8 @@ export function SettingsPage({
                 {status && onLeaveAndRemoveRepo && (
                   <SettingGroup title="Repository">
                     <SettingRow
-                      title={`Delete "${status.repoName}" from Project & Remove Myself`}
-                      description="Removes this repository from your Alpha project list, locks the vault, and optionally deletes local .alpha vault data."
+                      title={`Leave "${status.repoName}" & Remove from Project`}
+                      description="Immediately disconnects your node from this repo, removes it from Alpha projects, and optionally deletes local .alpha vault data."
                       last={!confirmLeaveRepo}
                       control={
                         <Button

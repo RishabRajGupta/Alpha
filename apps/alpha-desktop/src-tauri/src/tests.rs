@@ -1323,7 +1323,11 @@ fn projects_remove_and_repo_leave_cleanly_remove_index_policy_and_vault() {
     assert!(rep.removed_from_index);
     assert!(!rep.removed_from_policy);
     assert!(!rep.vault_deleted);
-    assert!(rep.note.as_deref().is_some_and(|n| n.contains("co-Owner")));
+    assert!(
+        rep.note
+            .as_deref()
+            .is_some_and(|n| n.contains("independently left"))
+    );
     assert!(vault.session.is_none());
     assert!(projects_list_inner(&vault).expect("list").is_empty());
     assert!(alpha_dir.exists());

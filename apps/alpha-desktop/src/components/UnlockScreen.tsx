@@ -64,6 +64,7 @@ export function UnlockScreen({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         setRemoveTarget(null);
       } else if (e.key === "Enter" && !busy && !e.shiftKey) {
         const active = document.activeElement as HTMLElement | null;
@@ -72,6 +73,7 @@ export function UnlockScreen({
         }
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         const target = removeTarget;
         const del = deleteVaultOnRemove;
         setRemoveTarget(null);

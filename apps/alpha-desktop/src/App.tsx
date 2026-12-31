@@ -949,6 +949,15 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") return;
+      if (
+        settingsOpen ||
+        paletteOpen ||
+        agentModalTarget !== null ||
+        lockConfirmSessions !== null ||
+        document.querySelector('[role="dialog"], .ui-modal-backdrop, .modal-backdrop, .palette-backdrop') !== null
+      ) {
+        return;
+      }
       const combo = eventToCombo(e);
       if (!combo) return;
       const activeEl = document.activeElement as HTMLElement | null;
@@ -1027,7 +1036,16 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [contributions, executeCommand, keybindings, status]);
+  }, [
+    contributions,
+    executeCommand,
+    keybindings,
+    status,
+    settingsOpen,
+    paletteOpen,
+    agentModalTarget,
+    lockConfirmSessions,
+  ]);
 
   useEffect(() => {
     if (!paletteOpen || !status) return;

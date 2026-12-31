@@ -451,15 +451,19 @@ describe("Alpha Desktop UI Fixes", () => {
     wrappedMock.mockRestore();
   });
 
-  it("confirmation dialogs confirm on Enter key without mouse click", async () => {
+  it("confirmation dialogs confirm on Enter key without leaking Enter to underlying listeners", async () => {
     const onConfirmModal = vi.fn();
+    const leakedSpy = vi.fn();
     const { unmount } = render(
       <Modal open title="Confirm Action" onClose={vi.fn()} onConfirm={onConfirmModal}>
         Proceed?
       </Modal>
     );
+    window.addEventListener("keydown", leakedSpy);
     fireEvent.keyDown(window, { key: "Enter" });
+    window.removeEventListener("keydown", leakedSpy);
     expect(onConfirmModal).toHaveBeenCalledTimes(1);
+    expect(leakedSpy).not.toHaveBeenCalled();
     unmount();
 
     const onRemoveProject = vi.fn().mockResolvedValue(undefined);
