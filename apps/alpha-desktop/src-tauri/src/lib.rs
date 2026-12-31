@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod extensions;
+pub mod runner;
 pub mod terminal;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -3092,6 +3093,7 @@ fn repo_lock(
 ) -> Result<(), ApiError> {
     let mgr = app.state::<terminal::TerminalManager>();
     let _ = mgr.close_all();
+    let _ = app.state::<runner::RunnerManager>().cancel_all();
     app.state::<agents::RepoWatcherState>().stop();
     let mut vault = state
         .lock()
@@ -3451,6 +3453,108 @@ async fn repo_merge(
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupTopologyNodeDto {
+    pub node_id: String,
+    pub label: String,
+    pub role_group: String,
+    pub failure_domain: String,
+    pub health: String,
+    pub heartbeat_state: String,
+    pub last_seen_ms: Option<u64>,
+    pub used_bytes: Option<u64>,
+    pub capacity_bytes: Option<u64>,
+    pub coverage_pct: Option<u8>,
+    pub pinned: bool,
+    pub has_url: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupTopologyDto {
+    pub generated_ms: u64,
+    pub durability: DurabilityDto,
+    pub local_vault_bytes: u64,
+    pub snapshot_count: usize,
+    pub object_count: usize,
+    pub chunk_count: usize,
+    pub nodes: Vec<BackupTopologyNodeDto>,
+}
+
+pub fn backup_topology_status_inner(
+    vault: &mut SessionVault,
+    now_ms: u64,
+) -> Result<BackupTopologyDto, ApiError> {
+    let s = require_session(vault)?;
+    Ok(BackupTopologyDto {
+        generated_ms: now_ms,
+        durability: durability_dto(&s.repo),
+        local_vault_bytes: 0,
+        snapshot_count: 0,
+        object_count: 0,
+        chunk_count: 0,
+        nodes: Vec::new(),
+    })
+}
+
+#[tauri::command]
+async fn backup_topology_status(app: tauri::AppHandle) -> Result<BackupTopologyDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        backup_topology_status_inner(&mut vault, unix_now_ms())
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn runner_list_presets(
+    app: tauri::AppHandle,
+) -> Result<Vec<runner::RunnerPresetDto>, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        let _ = require_session(&mut vault)?;
+        Ok(runner::list_presets())
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn runner_start(
+    app: tauri::AppHandle,
+    preset_id: runner::RunnerPresetId,
+    rel_file: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<runner::RunnerStartDto, ApiError> {
+    let _ = (preset_id, rel_file, timeout_secs);
+    let state = app.state::<Mutex<SessionVault>>();
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    let _ = require_session(&mut vault)?;
+    Err(ApiError::from_msg(
+        "ALPHA-E-RUN-000: runner execution activates in Step 3",
+    ))
+}
+
+#[tauri::command]
+async fn runner_cancel(app: tauri::AppHandle, run_id: String) -> Result<bool, ApiError> {
+    let state = app.state::<Mutex<SessionVault>>();
+    let mut vault = state
+        .lock()
+        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+    let _ = require_session(&mut vault)?;
+    app.state::<runner::RunnerManager>().cancel(&run_id)
 }
 
 #[tauri::command]
@@ -7904,6 +8008,7 @@ async fn repo_leave_and_remove(
 ) -> Result<RepoRemoveReportDto, ApiError> {
     let mgr = app.state::<terminal::TerminalManager>();
     let _ = mgr.close_all();
+    let _ = app.state::<runner::RunnerManager>().cancel_all();
     app.state::<agents::RepoWatcherState>().stop();
     let app_clone = app.clone();
     let _ = &state;
@@ -8226,6 +8331,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(SessionVault::default()))
         .manage(terminal::TerminalManager::new())
+        .manage(runner::RunnerManager::new())
         .manage(agents::RepoWatcherState::new())
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -8463,6 +8569,10 @@ pub fn run() {
             terminal::terminal_list_running,
             terminal::terminal_close_all,
             terminal::terminal_open_system,
+            runner_list_presets,
+            runner_start,
+            runner_cancel,
+            backup_topology_status,
             agents::agents_detect,
         ])
         .run(tauri::generate_context!())

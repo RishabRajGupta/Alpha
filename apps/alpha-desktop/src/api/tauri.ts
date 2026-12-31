@@ -3,6 +3,7 @@ import type {
   AgentStatusInfo,
   ApiError,
   AuditReport,
+  BackupTopologyStatus,
   BranchItem,
   CrItem,
   CrMergeCheck,
@@ -25,6 +26,9 @@ import type {
   ProjectIndexItem,
   RepoRemoveReport,
   RepoStatus,
+  RunnerPreset,
+  RunnerPresetId,
+  RunnerStartResult,
   SnapshotInspect,
   SnapshotItem,
   StorageNodeItem,
@@ -273,6 +277,11 @@ export const alphaApi = {
   terminalCloseAll: () => call<void>("terminal_close_all"),
   terminalOpenSystem: (command?: string, args?: string[]) =>
     call<void>("terminal_open_system", { command, args }),
+  runnerListPresets: () => call<RunnerPreset[]>("runner_list_presets"),
+  runnerStart: (presetId: RunnerPresetId, relFile?: string, timeoutSecs?: number) =>
+    call<RunnerStartResult>("runner_start", { presetId, relFile, timeoutSecs }),
+  runnerCancel: (runId: string) => call<boolean>("runner_cancel", { runId }),
+  backupTopologyStatus: () => call<BackupTopologyStatus>("backup_topology_status"),
 
   // Coding Agents
   agentsDetect: (customCommands?: CustomAgentConfig[]) =>

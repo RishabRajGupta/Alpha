@@ -588,3 +588,58 @@ export interface RepoRemoveReport {
   vaultDeleted: boolean;
   note?: string | null;
 }
+
+export type RunnerPresetId = "rust-test" | "rust-run" | "node" | "python";
+
+export interface RunnerPreset {
+  id: RunnerPresetId;
+  label: string;
+  program: string;
+  requiresFile: boolean;
+  description: string;
+}
+
+export interface RunnerStartResult {
+  runId: string;
+  presetId: RunnerPresetId;
+}
+
+export interface RunnerOutputEvent {
+  runId: string;
+  stream: "stdout" | "stderr" | "system";
+  text: string;
+  truncated: boolean;
+}
+
+export interface RunnerExitEvent {
+  runId: string;
+  status: "completed" | "failed" | "timed_out" | "cancelled";
+  exitCode: number | null;
+  elapsedMs: number;
+  truncated: boolean;
+}
+
+export interface BackupTopologyNode {
+  nodeId: string;
+  label: string;
+  roleGroup: "authority" | "replication" | "storage" | "degraded" | "unknown";
+  failureDomain: string;
+  health: "healthy" | "degraded" | "offline" | "unknown" | "stale";
+  heartbeatState: "live" | "stale" | "unknown";
+  lastSeenMs: number | null;
+  usedBytes: number | null;
+  capacityBytes: number | null;
+  coveragePct: number | null;
+  pinned: boolean;
+  hasUrl: boolean;
+}
+
+export interface BackupTopologyStatus {
+  generatedMs: number;
+  durability: DurabilityInfo;
+  localVaultBytes: number;
+  snapshotCount: number;
+  objectCount: number;
+  chunkCount: number;
+  nodes: BackupTopologyNode[];
+}
