@@ -59,6 +59,32 @@ export function UnlockScreen({
   const [deleteVaultOnRemove, setDeleteVaultOnRemove] = useState(false);
 
   useEffect(() => {
+    if (!removeTarget || !onRemoveProject) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setRemoveTarget(null);
+      } else if (e.key === "Enter" && !busy && !e.shiftKey) {
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.tagName === "BUTTON" && /\bcancel\b/i.test(active.textContent ?? "")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        const target = removeTarget;
+        const del = deleteVaultOnRemove;
+        setRemoveTarget(null);
+        void onRemoveProject(target.path, target.name, del).then(() => {
+          if (path === target.path) setPath("");
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [removeTarget, deleteVaultOnRemove, onRemoveProject, busy, path]);
+
+  useEffect(() => {
     let cancelled = false;
     if (mode !== "open" || !path.trim()) {
       setIsIdentityWrapped(false);
@@ -691,6 +717,7 @@ export function UnlockScreen({
               </button>
               <button
                 type="button"
+                autoFocus
                 className="btn btn-destructive"
                 disabled={busy}
                 onClick={async () => {

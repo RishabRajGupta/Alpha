@@ -1752,6 +1752,13 @@ export function App() {
             : "Manual installation required (Alpha never auto-installs external CLIs)"
         }
         onClose={() => setAgentModalTarget(null)}
+        onConfirm={() => {
+          if (agentModalTarget?.installed) {
+            confirmAndLaunchAgent(agentModalTarget);
+          } else {
+            setAgentModalTarget(null);
+          }
+        }}
         footer={
           agentModalTarget?.installed ? (
             <>
@@ -1804,6 +1811,7 @@ export function App() {
         title="Close running terminal sessions?"
         subtitle="Locking the vault ends all active terminal processes."
         onClose={() => setLockConfirmSessions(null)}
+        onConfirm={() => void executeLockNow()}
         footer={
           <>
             <Button variant="secondary" onClick={() => setLockConfirmSessions(null)}>

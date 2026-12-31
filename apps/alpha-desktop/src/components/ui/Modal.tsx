@@ -1,10 +1,12 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 export interface ModalProps {
   open: boolean;
   title: ReactNode;
   subtitle?: ReactNode;
   onClose: () => void;
+  onConfirm?: () => void;
+  confirmDisabled?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
@@ -15,10 +17,22 @@ export function Modal({
   title,
   subtitle,
   onClose,
+  onConfirm,
+  confirmDisabled = false,
   children,
   footer,
   width,
 }: ModalProps) {
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !cardRef.current?.contains(active)) {
+      cardRef.current?.focus();
+    }
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -26,21 +40,37 @@ export function Modal({
         e.preventDefault();
         e.stopPropagation();
         onClose();
+      } else if (e.key === "Enter" && onConfirm && !confirmDisabled && !e.shiftKey) {
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.tagName === "TEXTAREA" && !(e.metaKey || e.ctrlKey)) {
+          return;
+        }
+        if (
+          active?.tagName === "BUTTON" &&
+          /\b(cancel|close|keep)\b/i.test(active.textContent ?? "")
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        onConfirm();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
+  }, [open, onClose, onConfirm, confirmDisabled]);
 
   if (!open) return null;
 
   return (
     <div className="ui-modal-backdrop" onClick={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         className="ui-modal-card"
-        style={width ? { width: `min(${width}px, 94vw)` } : undefined}
+        style={width ? { width: `min(${width}px, 94vw)`, outline: "none" } : { outline: "none" }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>

@@ -641,7 +641,7 @@ export function WorkspaceView({
   }, [draggingLeft]);
 
   useEffect(() => {
-    const onEscape = (e: KeyboardEvent) => {
+    const onModalKeys = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setContextMenu(null);
         setOpenWithOpen(false);
@@ -651,11 +651,46 @@ export function WorkspaceView({
           e.stopPropagation();
           setQuickOpenOpen(false);
         } else if (renameModal) {
+          e.preventDefault();
+          e.stopPropagation();
           setRenameModal(null);
         } else if (pendingDeletePath) {
+          e.preventDefault();
+          e.stopPropagation();
           setPendingDeletePath(null);
         } else if (execWarning) {
+          e.preventDefault();
+          e.stopPropagation();
           setExecWarning(null);
+        } else if (reviewOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setReviewOpen(false);
+        }
+        return;
+      }
+
+      if (e.key === "Enter" && !e.shiftKey) {
+        const active = document.activeElement as HTMLElement | null;
+        const onCancelBtn =
+          active?.tagName === "BUTTON" &&
+          /\b(cancel|close)\b/i.test(active.textContent ?? "");
+        if (onCancelBtn) return;
+
+        if (pendingDeletePath) {
+          e.preventDefault();
+          e.stopPropagation();
+          void confirmDeletePath();
+        } else if (execWarning) {
+          e.preventDefault();
+          e.stopPropagation();
+          const req = execWarning;
+          setExecWarning(null);
+          void executeExternalOpen(req.relPath, req.appBundlePath);
+        } else if (reviewOpen && !busy && reviewMessage.trim() && status.changes.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          void confirmCommit();
         }
       }
     };
@@ -664,13 +699,13 @@ export function WorkspaceView({
       setOpenWithOpen(false);
       setExplorerMoreOpen(false);
     };
-    window.addEventListener("keydown", onEscape);
+    window.addEventListener("keydown", onModalKeys, { capture: true });
     window.addEventListener("click", onClickClose);
     return () => {
-      window.removeEventListener("keydown", onEscape);
+      window.removeEventListener("keydown", onModalKeys, { capture: true });
       window.removeEventListener("click", onClickClose);
     };
-  }, [quickOpenOpen, renameModal, pendingDeletePath, execWarning]);
+  }, [quickOpenOpen, renameModal, pendingDeletePath, execWarning, reviewOpen, busy, reviewMessage, status.changes.length]);
 
   // Open file requested from Global Search / Command Palette
   useEffect(() => {
@@ -1818,15 +1853,24 @@ export function WorkspaceView({
               )}
             </div>
           ) : leftTab === "trash" ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 500 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "10px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  paddingBottom: 4,
+                  borderBottom: "1px solid var(--border-hairline)",
+                }}
+              >
+                <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 600 }}>
                   Recycle Bin
                 </span>
                 {trashItems.length > 0 && (
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
+                    className="btn btn-secondary btn-sm shrink-0"
                     onClick={() => void handlePurgeTrash()}
                   >
                     Empty Bin
@@ -1838,38 +1882,60 @@ export function WorkspaceView({
                   Recycle Bin is empty. Deleted files appear here so you can restore them anytime.
                 </div>
               ) : (
-                trashItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="compact-row"
-                    style={{ flexDirection: "column", alignItems: "stretch", gap: 6, padding: "8px 6px" }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <span className="mono truncate" style={{ fontSize: 12.5, fontWeight: 500 }} title={item.originalPath}>
-                        {item.originalPath}
-                      </span>
-                      <span className="mono shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                        {item.sizeBytes} B
-                      </span>
+                trashItems.map((item) => {
+                  const formattedSize =
+                    item.sizeBytes >= 1024 * 1024
+                      ? `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                      : item.sizeBytes >= 1024
+                        ? `${(item.sizeBytes / 1024).toFixed(1)} KB`
+                        : `${item.sizeBytes} B`;
+                  return (
+                    <div
+                      key={item.id}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        padding: "9px 10px",
+                        borderRadius: "var(--radius-md)",
+                        border: "1px solid var(--border-hairline)",
+                        background: "var(--bg-input)",
+                        minWidth: 0,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minWidth: 0 }}>
+                        <span
+                          className="mono truncate"
+                          style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-primary)", minWidth: 0, flex: 1 }}
+                          title={item.originalPath}
+                        >
+                          {item.originalPath}
+                        </span>
+                        <span className="mono shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          {formattedSize}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          style={{ color: "var(--rose-text)", height: 26, padding: "0 10px", fontSize: 12 }}
+                          onClick={() => void handlePurgeTrash(item.id)}
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          style={{ height: 26, padding: "0 10px", fontSize: 12 }}
+                          onClick={() => void handleRestoreTrash(item.id)}
+                        >
+                          Restore
+                        </button>
+                      </div>
                     </div>
-                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => void handlePurgeTrash(item.id)}
-                      >
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => void handleRestoreTrash(item.id)}
-                      >
-                        Restore
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           ) : status.changes.length === 0 ? (
@@ -3054,6 +3120,7 @@ export function WorkspaceView({
               </button>
               <button
                 type="button"
+                autoFocus
                 className="btn btn-primary"
                 onClick={() => {
                   const req = execWarning;
@@ -3108,6 +3175,7 @@ export function WorkspaceView({
               </button>
               <button
                 type="button"
+                autoFocus
                 className="btn btn-primary"
                 onClick={() => void confirmDeletePath()}
               >
@@ -3283,6 +3351,7 @@ export function WorkspaceView({
                 </label>
                 <input
                   id="review-commit-msg"
+                  autoFocus
                   className="input"
                   value={reviewMessage}
                   onChange={(e) => setReviewMessage(e.target.value)}

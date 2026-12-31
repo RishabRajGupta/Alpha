@@ -8,6 +8,7 @@ import { LeftRail } from "./LeftRail";
 import { SettingsPage } from "./SettingsPage";
 import { TopBar } from "./TopBar";
 import { UnlockScreen } from "./UnlockScreen";
+import { Modal } from "./ui";
 import { DEFAULT_SETTINGS } from "../settings/useSettings";
 import { alphaApi } from "../api/tauri";
 import type { RepoStatus } from "../types/alpha";
@@ -448,5 +449,49 @@ describe("Alpha Desktop UI Fixes", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Repository" }));
     await waitFor(() => expect(onUnlock).toHaveBeenCalledWith("/tmp/guarded-repo", ""));
     wrappedMock.mockRestore();
+  });
+
+  it("confirmation dialogs confirm on Enter key without mouse click", async () => {
+    const onConfirmModal = vi.fn();
+    const { unmount } = render(
+      <Modal open title="Confirm Action" onClose={vi.fn()} onConfirm={onConfirmModal}>
+        Proceed?
+      </Modal>
+    );
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onConfirmModal).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const onRemoveProject = vi.fn().mockResolvedValue(undefined);
+    render(
+      <UnlockScreen
+        recentPaths={[]}
+        projects={[
+          {
+            projectIdHex: "a".repeat(64),
+            name: "enter-repo",
+            localPath: "/tmp/enter-repo",
+            role: "Owner",
+            peerNodeIds: [],
+            branches: ["main"],
+            updatedAt: 1,
+          },
+        ]}
+        identity={{ hasIdentity: true, nodeId: "alpha-id:" + "b".repeat(64) }}
+        busy={false}
+        onUnlock={vi.fn()}
+        onInit={vi.fn()}
+        onJoin={vi.fn()}
+        onCreateIdentity={vi.fn()}
+        onOpenIdentitySettings={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onRemoveProject={onRemoveProject}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove enter-repo from projects" }));
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => {
+      expect(onRemoveProject).toHaveBeenCalledWith("/tmp/enter-repo", "enter-repo", false);
+    });
   });
 });

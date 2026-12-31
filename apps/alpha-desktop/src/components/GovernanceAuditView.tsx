@@ -74,6 +74,44 @@ export function GovernanceAuditView({
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [leaveDeleteVault, setLeaveDeleteVault] = useState(false);
 
+  useEffect(() => {
+    if (!leaveModalOpen && !inviteOpen && !teamSheetOpen && !ruleSheetOpen && !crSheetOpen) {
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (leaveModalOpen) setLeaveModalOpen(false);
+        else if (crSheetOpen) setCrSheetOpen(false);
+        else if (ruleSheetOpen) setRuleSheetOpen(false);
+        else if (teamSheetOpen) setTeamSheetOpen(false);
+        else if (inviteOpen) setInviteOpen(false);
+      } else if (e.key === "Enter" && leaveModalOpen && onLeaveRepo && !busy && !e.shiftKey) {
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.tagName === "BUTTON" && /\bcancel\b/i.test(active.textContent ?? "")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        const del = leaveDeleteVault;
+        setLeaveModalOpen(false);
+        void onLeaveRepo(true, del);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [
+    leaveModalOpen,
+    leaveDeleteVault,
+    inviteOpen,
+    teamSheetOpen,
+    ruleSheetOpen,
+    crSheetOpen,
+    onLeaveRepo,
+    busy,
+  ]);
+
   const [title, setTitle] = useState("");
   const [branch, setBranch] = useState(branches[0]?.name ?? "main");
 
@@ -725,6 +763,7 @@ export function GovernanceAuditView({
               </button>
               <button
                 type="button"
+                autoFocus
                 className="btn btn-destructive"
                 disabled={busy}
                 onClick={async () => {
