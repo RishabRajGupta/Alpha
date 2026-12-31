@@ -1,11 +1,17 @@
-import { useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { alphaApi } from "../api/tauri";
 import type {
+  BackupTopologyStatus,
   DurabilityInfo,
   P2pTicketInfo,
   StorageNodeItem,
   SyncResult,
 } from "../types/alpha";
-import { Button, EmptyState, Input, Panel } from "./ui";
+import { Button, EmptyState, Input, Panel, Tabs } from "./ui";
+
+const BackupFlowMatrix = lazy(() =>
+  import("./BackupFlowMatrix").then((m) => ({ default: m.BackupFlowMatrix }))
+);
 
 interface Props {
   durability: DurabilityInfo;
@@ -13,6 +19,8 @@ interface Props {
   lastSync: SyncResult | null;
   p2pTicket: P2pTicketInfo | null;
   busy: boolean;
+  initialViewMode?: "list" | "topology";
+  topologyOverride?: BackupTopologyStatus | null;
   onAddReplica: (nodeId: string, failureDomain: string, url?: string) => Promise<void>;
   onVerifyReplicas: () => Promise<void>;
   onPush: () => Promise<void>;
@@ -27,6 +35,8 @@ export function ReplicasSyncView({
   lastSync,
   p2pTicket,
   busy,
+  initialViewMode = "list",
+  topologyOverride,
   onAddReplica,
   onVerifyReplicas,
   onPush,
@@ -34,9 +44,36 @@ export function ReplicasSyncView({
   onReconcile,
   onCopy,
 }: Props) {
+  const [viewMode, setViewMode] = useState<"list" | "topology">(initialViewMode);
+  const [topology, setTopology] = useState<BackupTopologyStatus | null>(
+    topologyOverride ?? null
+  );
+  const [topologyLoading, setTopologyLoading] = useState(false);
   const [nodeId, setNodeId] = useState("node-eu-1");
   const [domain, setDomain] = useState("eu-west-1");
   const [remoteUrl, setRemoteUrl] = useState("");
+
+  const loadTopology = useCallback(async () => {
+    if (topologyOverride !== undefined) {
+      setTopology(topologyOverride);
+      return;
+    }
+    setTopologyLoading(true);
+    try {
+      const next = await alphaApi.backupTopologyStatus();
+      setTopology(next);
+    } catch {
+      setTopology(null);
+    } finally {
+      setTopologyLoading(false);
+    }
+  }, [topologyOverride]);
+
+  useEffect(() => {
+    if (viewMode === "topology") {
+      void loadTopology();
+    }
+  }, [viewMode, nodes.length, lastSync?.seq, durability.state, loadTopology]);
 
   const hasServers = nodes.length > 0;
   const pct = hasServers
@@ -85,6 +122,15 @@ export function ReplicasSyncView({
         }
         actions={
           <>
+            <Tabs
+              value={viewMode}
+              onChange={setViewMode}
+              aria-label="Backups view mode"
+              options={[
+                { id: "list", label: "List" },
+                { id: "topology", label: "Topology / Flow" },
+              ]}
+            />
             <Button size="sm" variant="secondary" disabled={busy} onClick={onVerifyReplicas}>
               Check Backups
             </Button>
@@ -172,6 +218,17 @@ export function ReplicasSyncView({
         </div>
       )}
 
+      {viewMode === "topology" ? (
+        <Suspense fallback={<div className="view-loading" role="status">Loading topology…</div>}>
+          <BackupFlowMatrix
+            topology={topology}
+            loading={topologyLoading || busy}
+            onRefresh={() => void loadTopology()}
+            onCheckBackups={() => void onVerifyReplicas()}
+            onCopy={onCopy}
+          />
+        </Suspense>
+      ) : (
       <div className="grid-2" style={{ alignItems: "stretch" }}>
         <Panel
           title="Backup Servers"
@@ -266,6 +323,7 @@ export function ReplicasSyncView({
           </form>
         </Panel>
       </div>
+      )}
     </div>
   );
 }

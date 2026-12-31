@@ -2182,6 +2182,11 @@ pub fn storage_verify_inner(vault: &mut SessionVault) -> Result<DurabilityDto, A
     let mut dto = durability_dto(&s.repo);
     if !s.storage_entries.is_empty() && s.storage_entries.iter().all(|n| n.url.is_none()) {
         dto.label = "Simulated · Unverified".to_string();
+        s.last_verified_ok = Some(false);
+        s.last_verified_ms = Some(unix_now_ms());
+    } else if !s.storage_entries.is_empty() {
+        s.last_verified_ok = Some(dto.eligible_replicas > 0);
+        s.last_verified_ms = Some(unix_now_ms());
     }
     Ok(dto)
 }
@@ -3484,19 +3489,148 @@ pub struct BackupTopologyDto {
     pub nodes: Vec<BackupTopologyNodeDto>,
 }
 
+const STALE_HEARTBEAT_WINDOW_MS: u64 = 5 * 60 * 1000;
+
+fn measure_alpha_dir_bytes(alpha_dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![alpha_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 pub fn backup_topology_status_inner(
     vault: &mut SessionVault,
     now_ms: u64,
 ) -> Result<BackupTopologyDto, ApiError> {
     let s = require_session(vault)?;
+    let durability = durability_dto(&s.repo);
+    let alpha_dir = s.repo.alpha_dir();
+    let local_vault_bytes = measure_alpha_dir_bytes(&alpha_dir);
+    let (object_count, chunk_count) = s.repo.counters();
+    let snapshot_count = repo_log_from_repo(&s.repo, 500)
+        .map(|v| v.len())
+        .unwrap_or(0);
+
+    let local_id = s
+        .repo
+        .keystore()
+        .get_identity_keys()
+        .ok()
+        .map(|id| hex_encode(&id.signing_public)[..16].to_string())
+        .unwrap_or_else(|| "local-vault".to_string());
+
+    let local_role = s
+        .repo
+        .keystore()
+        .get_identity_keys()
+        .ok()
+        .and_then(|id| {
+            let nid = hex_encode(&id.signing_public);
+            alpha_store::load_or_init_policy(&alpha_dir, &nid, &id.signing_secret, now_ms).ok()
+        })
+        .and_then(|pm| {
+            s.repo
+                .keystore()
+                .get_identity_keys()
+                .ok()
+                .and_then(|id| pm.role_of(&hex_encode(&id.signing_public)))
+        });
+
+    let mut nodes = Vec::with_capacity(1 + s.storage_entries.len());
+    nodes.push(BackupTopologyNodeDto {
+        node_id: local_id,
+        label: "This Device".to_string(),
+        role_group: if local_role == Some(alpha_store::Role::Owner) {
+            "authority".to_string()
+        } else {
+            "replication".to_string()
+        },
+        failure_domain: "local".to_string(),
+        health: if durability.state == "AtRisk" {
+            "degraded".to_string()
+        } else {
+            "healthy".to_string()
+        },
+        heartbeat_state: "live".to_string(),
+        last_seen_ms: Some(now_ms),
+        used_bytes: Some(local_vault_bytes),
+        capacity_bytes: None,
+        coverage_pct: Some(100),
+        pinned: true,
+        has_url: s.p2p_node.is_some(),
+    });
+
+    for entry in &s.storage_entries {
+        let full = hex_encode(&entry.node_pk);
+        let short_id = full.get(..16).unwrap_or(&full).to_string();
+        let has_url = entry.url.is_some();
+
+        let (health, heartbeat_state, last_seen_ms) = if !has_url {
+            ("unknown".to_string(), "unknown".to_string(), None)
+        } else if let Some(verified_ms) = s.last_verified_ms {
+            if now_ms.saturating_sub(verified_ms) > STALE_HEARTBEAT_WINDOW_MS {
+                ("stale".to_string(), "stale".to_string(), Some(verified_ms))
+            } else if s.last_verified_ok == Some(true) {
+                ("healthy".to_string(), "live".to_string(), Some(verified_ms))
+            } else {
+                (
+                    "degraded".to_string(),
+                    "stale".to_string(),
+                    Some(verified_ms),
+                )
+            }
+        } else {
+            ("unknown".to_string(), "unknown".to_string(), None)
+        };
+
+        nodes.push(BackupTopologyNodeDto {
+            node_id: short_id,
+            label: entry.label.clone(),
+            role_group: if health == "degraded" {
+                "degraded".to_string()
+            } else if health == "unknown" || health == "stale" {
+                "unknown".to_string()
+            } else {
+                "storage".to_string()
+            },
+            failure_domain: entry.failure_domain.clone(),
+            health,
+            heartbeat_state,
+            last_seen_ms,
+            used_bytes: None,
+            capacity_bytes: None,
+            coverage_pct: None,
+            pinned: false,
+            has_url,
+        });
+    }
+
     Ok(BackupTopologyDto {
         generated_ms: now_ms,
-        durability: durability_dto(&s.repo),
-        local_vault_bytes: 0,
-        snapshot_count: 0,
-        object_count: 0,
-        chunk_count: 0,
-        nodes: Vec::new(),
+        durability,
+        local_vault_bytes,
+        snapshot_count,
+        object_count,
+        chunk_count,
+        nodes,
     })
 }
 

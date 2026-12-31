@@ -1391,3 +1391,65 @@ fn locked_vault_refuses_runner_and_topology_commands() {
     let err3 = backup_topology_status_inner(&mut locked, 1000).expect_err("locked topology");
     assert_eq!(err3.code, "ALPHA-E-STORE-006");
 }
+
+#[test]
+fn backup_topology_reports_real_local_bytes_and_honest_unknown_stale_states() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let path_str = dir.path().to_string_lossy().to_string();
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+
+    let _ = repo_init_inner(&mut vault, &path_str, "pw", 1, true).expect("init");
+    fs::write(dir.path().join("secret-filename.txt"), b"hello alpha").expect("write");
+    let _ = repo_snapshot_inner(&mut vault, "commit").expect("snap");
+    let _ = storage_add_inner(&mut vault, "sim-node", "us-east", None).expect("sim add");
+    let _ = storage_add_inner(
+        &mut vault,
+        "remote-node",
+        "eu-west",
+        Some("https://replica.example.invalid"),
+    )
+    .expect("remote add");
+
+    let base_now = 1_700_000_000_000u64;
+    let initial = backup_topology_status_inner(&mut vault, base_now).expect("topology");
+    assert!(initial.local_vault_bytes > 0);
+    assert_eq!(initial.snapshot_count, 1);
+    assert!(initial.object_count > 0);
+    assert!(initial.chunk_count > 0);
+    assert_eq!(initial.nodes.len(), 3);
+    assert_eq!(initial.nodes[0].heartbeat_state, "live");
+    assert_eq!(initial.nodes[0].used_bytes, Some(initial.local_vault_bytes));
+    assert_eq!(initial.nodes[0].capacity_bytes, None);
+
+    // Neither simulated nor unverified remote peers fabricate heartbeats or capacity.
+    assert_eq!(initial.nodes[1].heartbeat_state, "unknown");
+    assert_eq!(initial.nodes[2].heartbeat_state, "unknown");
+    assert_eq!(initial.nodes[2].used_bytes, None);
+    assert_eq!(initial.nodes[2].capacity_bytes, None);
+
+    // Mark a recent verification timestamp -> remote transitions live within window, stale after 5m.
+    {
+        let s = vault.session.as_mut().expect("session");
+        s.last_verified_ms = Some(base_now);
+        s.last_verified_ok = Some(true);
+    }
+    let fresh = backup_topology_status_inner(&mut vault, base_now + 60_000).expect("fresh");
+    assert_eq!(fresh.nodes[2].heartbeat_state, "live");
+    assert_eq!(fresh.nodes[2].health, "healthy");
+
+    let stale = backup_topology_status_inner(&mut vault, base_now + 600_000).expect("stale");
+    assert_eq!(stale.nodes[2].heartbeat_state, "stale");
+    assert_eq!(stale.nodes[2].health, "stale");
+
+    let serialized = serde_json::to_string(&stale).expect("json");
+    assert!(!serialized.contains("secret-filename.txt"));
+}

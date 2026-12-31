@@ -366,10 +366,14 @@ pub fn kill_process_tree(pid: u32) {
             .arg("-KILL")
             .arg("--")
             .arg(&pgid_arg)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status();
         let _ = std::process::Command::new("kill")
             .arg("-KILL")
             .arg(pid.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status();
     }
     #[cfg(windows)]
