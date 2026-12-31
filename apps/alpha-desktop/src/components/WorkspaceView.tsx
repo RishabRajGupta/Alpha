@@ -22,7 +22,7 @@ import {
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "../api/tauri";
 import type {
   FileTreeNode,
@@ -47,7 +47,7 @@ import { EditorBufferManager } from "./editorBufferManager";
 import { VisualMapView } from "./ExplorerView";
 import { AlphaVersionLoopIcon } from "./AlphaLogo";
 import { FileIcon } from "./FileIcon";
-import { FileViewer } from "./FileViewer";
+const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 import { type AlphaSettings, resolveTheme } from "../settings/useSettings";
 
 function isBinaryViewerPath(relPath: string): boolean {
@@ -233,8 +233,8 @@ export function WorkspaceView({
       return [];
     }
   });
-  const [editorText, setEditorText] = useState("");
-  const [editorSavedText, setEditorSavedText] = useState("");
+  const [editorDocValue, setEditorDocValue] = useState("");
+  const [editorDirty, setEditorDirty] = useState(false);
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -269,7 +269,7 @@ export function WorkspaceView({
       // ignore
     }
   }, [openTabs, settings?.restoreTabs, tabsStorageKey]);
-  const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+  const cursorLabelRef = useRef<HTMLSpanElement | null>(null);
   const bufferMgrRef = useRef(new EditorBufferManager());
 
   const [message, setMessage] = useState("");
@@ -292,7 +292,6 @@ export function WorkspaceView({
   const [workingDiff, setWorkingDiff] = useState<WorkingDiff | null>(null);
   const [workingDiffLoading, setWorkingDiffLoading] = useState(false);
 
-  const editorDirty = editingPath !== null && editorText !== editorSavedText;
   const langInfo = useMemo(
     () => (editingPath ? languageInfoForFile(editingPath) : { label: "Plain Text", extensions: [] }),
     [editingPath]
@@ -410,17 +409,35 @@ export function WorkspaceView({
   const editingPathRef = useRef<string | null>(null);
   const editorTextRef = useRef("");
   const editorSavedTextRef = useRef("");
+  const editorDirtyRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
   editingPathRef.current = editingPath;
-  editorTextRef.current = editorText;
-  editorSavedTextRef.current = editorSavedText;
+  editorDirtyRef.current = editorDirty;
+
+  const setLoadedDocument = useCallback((text: string, savedText: string) => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    editorTextRef.current = text;
+    editorSavedTextRef.current = savedText;
+    const dirty = text !== savedText;
+    editorDirtyRef.current = dirty;
+    setEditorDocValue(text);
+    setEditorDirty(dirty);
+  }, []);
 
   const flushBackgroundSave = useCallback(
     async (path: string, content: string) => {
       try {
         await alphaApi.repoWriteFile(path, content);
         bufferMgrRef.current.markSaved(path, content);
-        if (editingPathRef.current === path && editorTextRef.current === content) {
-          setEditorSavedText(content);
+        if (editingPathRef.current === path) {
+          editorSavedTextRef.current = content;
+          if (editorTextRef.current === content && editorDirtyRef.current) {
+            editorDirtyRef.current = false;
+            setEditorDirty(false);
+          }
         }
         onRefreshStatus?.();
         void refreshWorkingDiff();
@@ -431,9 +448,29 @@ export function WorkspaceView({
     [onRefreshStatus, refreshWorkingDiff]
   );
 
+  const scheduleAutoSave = useCallback(
+    (path: string, content: string) => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (settings && !settings.autoSave) return;
+      if (!path || content === editorSavedTextRef.current) return;
+      const delay = settings?.autoSaveDelayMs ?? 1500;
+      autoSaveTimerRef.current = window.setTimeout(() => {
+        autoSaveTimerRef.current = null;
+        void flushBackgroundSave(path, content);
+      }, delay);
+    },
+    [flushBackgroundSave, settings]
+  );
+
   useEffect(() => {
     const mgr = bufferMgrRef.current;
     return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
       for (const { path, text } of mgr.dirtyEntries()) {
         void alphaApi.repoWriteFile(path, text).catch(() => {});
       }
@@ -441,25 +478,13 @@ export function WorkspaceView({
     };
   }, []);
 
-  // Non-blocking debounced background autosave
-  useEffect(() => {
-    if (settings && !settings.autoSave) return;
-    if (!editingPath || !editorDirty || editorLoading) return;
-    const targetPath = editingPath;
-    const targetContent = editorText;
-    bufferMgrRef.current.setEdit(targetPath, targetContent, editorSavedText);
-    const delay = settings?.autoSaveDelayMs ?? 1500;
-    const timer = window.setTimeout(() => {
-      void flushBackgroundSave(targetPath, targetContent);
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [editingPath, editorText, editorSavedText, editorDirty, editorLoading, flushBackgroundSave, settings]);
-
   const openFile = async (relPath: string) => {
     if (editingPath && editingPath !== relPath) {
-      bufferMgrRef.current.setEdit(editingPath, editorText, editorSavedText);
-      if (editorDirty) {
-        void flushBackgroundSave(editingPath, editorText);
+      const currentText = editorTextRef.current;
+      const savedText = editorSavedTextRef.current;
+      bufferMgrRef.current.setEdit(editingPath, currentText, savedText);
+      if (currentText !== savedText) {
+        void flushBackgroundSave(editingPath, currentText);
       }
     }
     setOpenTabs((prev) => (prev.includes(relPath) ? prev : [...prev, relPath]));
@@ -488,16 +513,14 @@ export function WorkspaceView({
       .catch(() => setOpenWithApps([]));
 
     if (binaryMode) {
-      setEditorText("");
-      setEditorSavedText("");
+      setLoadedDocument("", "");
       setEditorLoading(false);
       return;
     }
 
     const cached = bufferMgrRef.current.getBuffer(relPath);
     if (cached && cached.text !== cached.savedText) {
-      setEditorText(cached.text);
-      setEditorSavedText(cached.savedText);
+      setLoadedDocument(cached.text, cached.savedText);
       setEditorLoading(false);
       return;
     }
@@ -507,21 +530,18 @@ export function WorkspaceView({
     try {
       const text = await alphaApi.repoReadFile(relPath);
       if (!bufferMgrRef.current.completeRead(seq, relPath, text)) return;
-      setEditorText(text);
-      setEditorSavedText(text);
+      setLoadedDocument(text, text);
     } catch (err) {
       if (!bufferMgrRef.current.isCurrentRead(seq)) return;
       const msg = normalizeError(err).message;
       // If a file is non-UTF-8 binary, fall back to built-in FileViewer instead of showing an error.
       if (msg.toLowerCase().includes("binary")) {
         setViewMode("preview");
-        setEditorText("");
-        setEditorSavedText("");
+        setLoadedDocument("", "");
         setEditorError(null);
       } else {
         setEditorError(msg);
-        setEditorText("");
-        setEditorSavedText("");
+        setLoadedDocument("", "");
       }
     } finally {
       if (bufferMgrRef.current.isCurrentRead(seq)) {
@@ -567,7 +587,11 @@ export function WorkspaceView({
       await alphaApi.repoWriteFile(path, text);
       bufferMgrRef.current.setEdit(path, text, text);
       if (editingPathRef.current === path && editorTextRef.current === text) {
-        setEditorSavedText(text);
+        editorSavedTextRef.current = text;
+        if (editorDirtyRef.current) {
+          editorDirtyRef.current = false;
+          setEditorDirty(false);
+        }
       }
       onRefreshStatus?.();
       void refreshWorkingDiff();
@@ -661,7 +685,7 @@ export function WorkspaceView({
       selection: { anchor: lineObj.from },
       effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
     });
-  }, [editingPath, editorLoading, editorText]);
+  }, [editingPath, editorLoading, editorDocValue]);
 
   // Execute commands dispatched from the unified Command Registry
   useEffect(() => {
@@ -973,8 +997,7 @@ export function WorkspaceView({
       setLastDeletedTrash(trashed);
       if (editingPath === relPath || editingPath?.startsWith(`${relPath}/`)) {
         setEditingPath(null);
-        setEditorText("");
-        setEditorSavedText("");
+        setLoadedDocument("", "");
       }
       await Promise.all([loadTree(), loadTrash()]);
       onRefreshStatus?.();
@@ -2076,13 +2099,15 @@ export function WorkspaceView({
               </div>
             )}
             {viewMode === "preview" && previewKindForPath(editingPath) ? (
+              <Suspense fallback={<div className="view-loading" role="status">Loading…</div>}>
               <FileViewer
                 relPath={editingPath}
-                textContent={editorText}
+                textContent={editorTextRef.current}
                 mode={previewKindForPath(editingPath) ?? "binary"}
                 onOpenWithRequest={(p, appPath, isExec) => requestExternalOpen(p, appPath, isExec)}
                 onReveal={(p) => void alphaApi.repoRevealFile(p)}
               />
+              </Suspense>
             ) : editorLoading ? (
               <div style={{ padding: 20, fontSize: 13.5, color: "var(--text-muted)" }}>
                 Loading file…
@@ -2108,7 +2133,7 @@ export function WorkspaceView({
                   }}
                 >
                   <CodeMirror
-                    value={editorText}
+                    value={editorDocValue}
                     height="100%"
                     style={{ height: "100%" }}
                     theme="none"
@@ -2117,20 +2142,24 @@ export function WorkspaceView({
                       editorViewRef.current = view;
                     }}
                     onUpdate={(vu) => {
-                      if (vu.selectionSet) {
+                      if (vu.selectionSet && cursorLabelRef.current) {
                         const head = vu.state.selection.main.head;
                         const lineObj = vu.state.doc.lineAt(head);
-                        setCursorPos({
-                          line: lineObj.number,
-                          col: head - lineObj.from + 1,
-                        });
+                        cursorLabelRef.current.textContent = `Ln ${lineObj.number}, Col ${head - lineObj.from + 1}`;
                       }
                     }}
                     onChange={(val) => {
-                      if (editingPath) {
-                        bufferMgrRef.current.setEdit(editingPath, val, editorSavedText);
+                      editorTextRef.current = val;
+                      const path = editingPathRef.current;
+                      if (path) {
+                        bufferMgrRef.current.setEdit(path, val, editorSavedTextRef.current);
+                        scheduleAutoSave(path, val);
                       }
-                      setEditorText(val);
+                      const nextDirty = val !== editorSavedTextRef.current;
+                      if (nextDirty !== editorDirtyRef.current) {
+                        editorDirtyRef.current = nextDirty;
+                        setEditorDirty(nextDirty);
+                      }
                     }}
                     basicSetup={{
                       lineNumbers: settings?.lineNumbers ?? true,
@@ -2175,7 +2204,7 @@ export function WorkspaceView({
                         fontSize: "inherit",
                       }}
                     >
-                      Ln {cursorPos.line}, Col {cursorPos.col}
+                      <span ref={cursorLabelRef}>Ln 1, Col 1</span>
                     </button>
                     <span>{editorSaving ? "Saving…" : editorDirty ? "Unsaved" : "Saved"}</span>
                   </div>

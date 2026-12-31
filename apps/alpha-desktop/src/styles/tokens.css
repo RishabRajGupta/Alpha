@@ -1861,3 +1861,9 @@ html[data-theme="midnight"] {
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;
 }
+
+.view-loading {
+  padding: var(--space-6);
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+}

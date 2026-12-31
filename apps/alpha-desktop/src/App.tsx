@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alphaApi, normalizeError } from "./api/tauri";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import {
@@ -12,17 +12,17 @@ import {
   saveKeybindingOverrides,
 } from "./commands/commandRegistry";
 import { AlphaLogo } from "./components/AlphaLogo";
-import { DependenciesView } from "./components/DependenciesView";
-import { ExtensionsView } from "./components/extensions/ExtensionsView";
-import { GovernanceAuditView } from "./components/GovernanceAuditView";
-import { InboxGrantsView } from "./components/InboxGrantsView";
+const DependenciesView = lazy(() => import("./components/DependenciesView").then((m) => ({ default: m.DependenciesView })));
+const ExtensionsView = lazy(() => import("./components/extensions/ExtensionsView").then((m) => ({ default: m.ExtensionsView })));
+const GovernanceAuditView = lazy(() => import("./components/GovernanceAuditView").then((m) => ({ default: m.GovernanceAuditView })));
+const InboxGrantsView = lazy(() => import("./components/InboxGrantsView").then((m) => ({ default: m.InboxGrantsView })));
 import { LeftRail, type SidebarMode } from "./components/LeftRail";
-import { ReplicasSyncView } from "./components/ReplicasSyncView";
-import { SettingsPage } from "./components/SettingsPage";
+const ReplicasSyncView = lazy(() => import("./components/ReplicasSyncView").then((m) => ({ default: m.ReplicasSyncView })));
+const SettingsPage = lazy(() => import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
 import { UnlockScreen } from "./components/UnlockScreen";
-import { WorkspaceView } from "./components/WorkspaceView";
+const WorkspaceView = lazy(() => import("./components/WorkspaceView").then((m) => ({ default: m.WorkspaceView })));
 import {
   applySettingsToDocument,
   loadSettings,
@@ -859,6 +859,7 @@ export function App() {
             setSettingsOpen(true);
           }}
         />
+        <Suspense fallback={null}>
         <SettingsPage
           open={settingsOpen}
           initialSection={settingsSection}
@@ -877,6 +878,7 @@ export function App() {
           onCopy={copyText}
           onClose={() => setSettingsOpen(false)}
         />
+        </Suspense>
         <ToastStack
           toasts={toasts}
           onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
@@ -957,6 +959,7 @@ export function App() {
               : undefined
           }
         >
+          <Suspense fallback={<div className="view-loading" role="status">Loading…</div>}>
           <div
             className="canvas-inner"
             style={
@@ -1379,6 +1382,7 @@ export function App() {
               />
             )}
           </div>
+          </Suspense>
         </main>
       </div>
 
@@ -1412,6 +1416,7 @@ export function App() {
           setPaletteInitialQuery("");
         }}
       />
+      <Suspense fallback={null}>
       <SettingsPage
         open={settingsOpen}
         initialSection={settingsSection}
@@ -1432,6 +1437,7 @@ export function App() {
         onCopy={copyText}
         onClose={() => setSettingsOpen(false)}
       />
+      </Suspense>
       <ToastStack
         toasts={toasts}
         onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}

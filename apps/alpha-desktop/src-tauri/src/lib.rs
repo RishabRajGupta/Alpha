@@ -3422,34 +3422,47 @@ async fn repo_merge(
 }
 
 #[tauri::command]
-fn storage_list(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<Vec<StorageNodeDto>, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    storage_list_inner(&mut vault)
+async fn storage_list(app: tauri::AppHandle) -> Result<Vec<StorageNodeDto>, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        storage_list_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn storage_add(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn storage_add(
+    app: tauri::AppHandle,
     node_id: String,
     failure_domain: String,
     url: Option<String>,
 ) -> Result<DurabilityDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    storage_add_inner(&mut vault, &node_id, &failure_domain, url.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        storage_add_inner(&mut vault, &node_id, &failure_domain, url.as_deref())
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn storage_verify(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<DurabilityDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    storage_verify_inner(&mut vault)
+async fn storage_verify(app: tauri::AppHandle) -> Result<DurabilityDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        storage_verify_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -3562,130 +3575,175 @@ async fn sync_reconcile(app: tauri::AppHandle) -> Result<SyncResultDto, ApiError
 }
 
 #[tauri::command]
-fn inbox_pubkey(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<String, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    inbox_pubkey_inner(&mut vault)
+async fn inbox_pubkey(app: tauri::AppHandle) -> Result<String, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        inbox_pubkey_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn inbox_seal(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn inbox_seal(
+    app: tauri::AppHandle,
     recipient_pubkey_hex: String,
     branch: String,
     message: String,
     payload: String,
 ) -> Result<String, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    inbox_seal_inner(
-        &mut vault,
-        &recipient_pubkey_hex,
-        &branch,
-        &message,
-        &payload,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        inbox_seal_inner(
+            &mut vault,
+            &recipient_pubkey_hex,
+            &branch,
+            &message,
+            &payload,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn inbox_open(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn inbox_open(
+    app: tauri::AppHandle,
     sealed_cbor_hex: String,
 ) -> Result<DecryptedInboxDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    inbox_open_inner(&mut vault, &sealed_cbor_hex)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        inbox_open_inner(&mut vault, &sealed_cbor_hex)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn grant_issue(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn grant_issue(
+    app: tauri::AppHandle,
     subject: String,
     ttl_secs: u64,
     max_downloads: u64,
     relay_url: Option<String>,
 ) -> Result<GrantDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    grant_issue_inner(
-        &mut vault,
-        &subject,
-        ttl_secs,
-        max_downloads,
-        relay_url.as_deref(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        grant_issue_inner(
+            &mut vault,
+            &subject,
+            ttl_secs,
+            max_downloads,
+            relay_url.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn grant_fetch_url(share_url: String) -> Result<String, ApiError> {
-    grant_fetch_url_inner(&share_url)
+async fn grant_fetch_url(share_url: String) -> Result<String, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || grant_fetch_url_inner(&share_url))
+        .await
+        .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn grant_verify(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn grant_verify(
+    app: tauri::AppHandle,
     grant_cbor_hex: String,
     guest_pubkey_hex: String,
 ) -> Result<GrantVerifyDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    grant_verify_inner(&mut vault, &grant_cbor_hex, &guest_pubkey_hex)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        grant_verify_inner(&mut vault, &grant_cbor_hex, &guest_pubkey_hex)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn cr_list(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<Vec<CrDto>, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    cr_list_inner(&mut vault)
+async fn cr_list(app: tauri::AppHandle) -> Result<Vec<CrDto>, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        cr_list_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn cr_create(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn cr_create(
+    app: tauri::AppHandle,
     title: String,
     branch: String,
 ) -> Result<CrDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    cr_create_inner(&mut vault, &title, &branch)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        cr_create_inner(&mut vault, &title, &branch)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn cr_approve(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-    cr_id: String,
-    stage: u8,
-) -> Result<CrDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    cr_approve_inner(&mut vault, &cr_id, stage)
+async fn cr_approve(app: tauri::AppHandle, cr_id: String, stage: u8) -> Result<CrDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        cr_approve_inner(&mut vault, &cr_id, stage)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn cr_merge_check(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-    cr_id: String,
-) -> Result<CrMergeCheckDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    cr_merge_check_inner(&mut vault, &cr_id)
+async fn cr_merge_check(app: tauri::AppHandle, cr_id: String) -> Result<CrMergeCheckDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        cr_merge_check_inner(&mut vault, &cr_id)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn audit_verify(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<AuditReportDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    audit_verify_inner(&mut vault)
+async fn audit_verify(app: tauri::AppHandle) -> Result<AuditReportDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        audit_verify_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 pub fn get_p2p_ticket_inner(vault: &mut SessionVault) -> Result<P2pTicketDto, ApiError> {
@@ -4216,48 +4274,66 @@ pub struct ProjectIndexDto {
 }
 
 #[tauri::command]
-fn get_identity_status(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<IdentityStatusDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    get_identity_status_inner(&vault)
+async fn get_identity_status(app: tauri::AppHandle) -> Result<IdentityStatusDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        get_identity_status_inner(&vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn create_or_import_identity(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn create_or_import_identity(
+    app: tauri::AppHandle,
     optional_key_hex: Option<String>,
 ) -> Result<IdentityCreatedDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    create_or_import_identity_inner(&mut vault, optional_key_hex.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        create_or_import_identity_inner(&mut vault, optional_key_hex.as_deref())
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn export_identity_key(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn export_identity_key(
+    app: tauri::AppHandle,
     confirm: Option<bool>,
     reauth_passphrase: Option<String>,
 ) -> Result<String, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    export_identity_key_with_reauth_inner(
-        &vault,
-        confirm.unwrap_or(false),
-        reauth_passphrase.as_deref(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        export_identity_key_with_reauth_inner(
+            &vault,
+            confirm.unwrap_or(false),
+            reauth_passphrase.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn get_p2p_ticket(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<P2pTicketDto, ApiError> {
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    get_p2p_ticket_inner(&mut vault)
+async fn get_p2p_ticket(app: tauri::AppHandle) -> Result<P2pTicketDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        get_p2p_ticket_inner(&mut vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -4808,23 +4884,29 @@ pub fn projects_list_inner(vault: &SessionVault) -> Result<Vec<ProjectIndexDto>,
 }
 
 #[tauri::command]
-fn identity_show(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<IdentityShowDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_show_inner(&vault)
+async fn identity_show(app: tauri::AppHandle) -> Result<IdentityShowDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_show_inner(&vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn identity_init(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<IdentityInitDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_init_inner(&vault)
+async fn identity_init(app: tauri::AppHandle) -> Result<IdentityInitDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_init_inner(&vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -4856,24 +4938,32 @@ async fn identity_export(
 }
 
 #[tauri::command]
-fn identity_import(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn identity_import(
+    app: tauri::AppHandle,
     mnemonic: String,
 ) -> Result<IdentityShowDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_import_inner(&vault, &mnemonic)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_import_inner(&vault, &mnemonic)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn projects_list(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<Vec<ProjectIndexDto>, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    projects_list_inner(&vault)
+async fn projects_list(app: tauri::AppHandle) -> Result<Vec<ProjectIndexDto>, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        projects_list_inner(&vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -4882,35 +4972,48 @@ fn repo_is_identity_wrapped(path: String) -> bool {
 }
 
 #[tauri::command]
-fn identity_list(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-) -> Result<IdentityListDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_list_inner(&vault)
+async fn identity_list(app: tauri::AppHandle) -> Result<IdentityListDto, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_list_inner(&vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn identity_switch(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn identity_switch(
+    app: tauri::AppHandle,
     target: String,
 ) -> Result<IdentityShowDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_switch_inner(&vault, &target)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_switch_inner(&vault, &target)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
-fn identity_init_labeled(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn identity_init_labeled(
+    app: tauri::AppHandle,
     label: Option<String>,
 ) -> Result<IdentityInitDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_init_labeled_inner(&vault, label.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_init_labeled_inner(&vault, label.as_deref())
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -4964,14 +5067,16 @@ async fn identity_replace(
 }
 
 #[tauri::command]
-fn identity_retire(
-    state: tauri::State<'_, Mutex<SessionVault>>,
-    id: String,
-) -> Result<bool, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_retire_inner(&vault, &id)
+async fn identity_retire(app: tauri::AppHandle, id: String) -> Result<bool, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_retire_inner(&vault, &id)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]
@@ -7301,15 +7406,20 @@ async fn repo_write_file(
 }
 
 #[tauri::command]
-fn identity_import_labeled(
-    state: tauri::State<'_, Mutex<SessionVault>>,
+async fn identity_import_labeled(
+    app: tauri::AppHandle,
     input: String,
     label: Option<String>,
 ) -> Result<IdentityShowDto, ApiError> {
-    let vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    identity_import_labeled_inner(&vault, &input, label.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        identity_import_labeled_inner(&vault, &input, label.as_deref())
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 fn policy_to_dto(pm: &alpha_store::PolicyManifest, my_node_id: &str) -> PolicyDto {
