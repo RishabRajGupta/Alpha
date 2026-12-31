@@ -119,7 +119,7 @@ pub fn validate_extension_id(id: &str) -> Result<(), ExtError> {
     if name_part.contains('.') || !is_valid_id_segment(pub_part) || !is_valid_id_segment(name_part)
     {
         return Err(ExtError::invalid_manifest(format!(
-            "invalid extension id '{id}': segments must match ^[a-z0-9][a-z0-9-]*$"
+            "invalid extension id '{id}': segments must match ^[a-z0-9][a-z0-9_-]*$"
         )));
     }
     Ok(())
@@ -133,7 +133,7 @@ fn is_valid_id_segment(seg: &str) -> bool {
     if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
         return false;
     }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 pub fn validate_semver(version: &str) -> Result<Version, ExtError> {

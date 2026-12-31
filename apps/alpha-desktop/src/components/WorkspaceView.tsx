@@ -27,6 +27,8 @@ import { alphaApi, normalizeError } from "../api/tauri";
 import type {
   FileTreeNode,
   MacAppInfo,
+  ParsedExtensionSnippet,
+  ParsedExtensionTheme,
   RepoStatus,
   SearchMatch,
   SnapshotInspect,
@@ -37,6 +39,8 @@ import type {
 import {
   buildAlphaEditorTheme,
   buildAlphaSyntaxHighlight,
+  buildExtensionEditorTheme,
+  buildExtensionSnippetCompletion,
   languageInfoForFile,
 } from "./codeEditorTheme";
 import { EditorBufferManager } from "./editorBufferManager";
@@ -93,6 +97,8 @@ interface Props {
   snapshots: SnapshotItem[];
   busy: boolean;
   settings?: AlphaSettings;
+  activeExtensionTheme?: ParsedExtensionTheme | null;
+  extensionSnippets?: Record<string, ParsedExtensionSnippet[]>;
   onCommitSnapshot: (message: string) => Promise<void>;
   onRefresh: () => void;
   onRefreshStatus?: () => void;
@@ -149,6 +155,8 @@ export function WorkspaceView({
   snapshots,
   busy,
   settings,
+  activeExtensionTheme,
+  extensionSnippets,
   onCommitSnapshot,
   onRefresh,
   onRefreshStatus,
@@ -289,14 +297,29 @@ export function WorkspaceView({
       settings?.indentWithSpaces === false
         ? "\t"
         : " ".repeat(settings?.tabWidth ?? 2);
+    const themeExts = activeExtensionTheme
+      ? buildExtensionEditorTheme(
+          activeExtensionTheme,
+          fontSize,
+          settings?.editorFontFamily ?? "sf-mono",
+          settings?.editorLineHeight ?? 1.5
+        )
+      : [
+          buildAlphaEditorTheme(
+            fontSize,
+            settings?.editorFontFamily ?? "sf-mono",
+            settings?.editorLineHeight ?? 1.5,
+            resolveTheme(settings?.theme)
+          ),
+          buildAlphaSyntaxHighlight(resolveTheme(settings?.theme)),
+        ];
+
+    const langKey = langInfo.label.toLowerCase();
+    const matchedSnippets = extensionSnippets?.[langKey] ?? [];
+    const snippetSource = buildExtensionSnippetCompletion(matchedSnippets);
+
     return [
-      buildAlphaEditorTheme(
-        fontSize,
-        settings?.editorFontFamily ?? "sf-mono",
-        settings?.editorLineHeight ?? 1.5,
-        resolveTheme(settings?.theme)
-      ),
-      buildAlphaSyntaxHighlight(resolveTheme(settings?.theme)),
+      ...themeExts,
       ...langInfo.extensions,
       indentUnit.of(tabStr),
       EditorState.allowMultipleSelections.of(true),
@@ -304,7 +327,7 @@ export function WorkspaceView({
       ...(wordWrap ? [EditorView.lineWrapping] : []),
       codeFolding(),
       foldGutter(),
-      autocompletion(),
+      snippetSource ? autocompletion({ override: [snippetSource] }) : autocompletion(),
       search({ top: true }),
       keymap.of([
         ...searchKeymap,
@@ -335,6 +358,8 @@ export function WorkspaceView({
     settings?.tabWidth,
     settings?.indentWithSpaces,
     settings?.theme,
+    activeExtensionTheme,
+    extensionSnippets,
   ]);
 
   const loadTree = useCallback(async () => {

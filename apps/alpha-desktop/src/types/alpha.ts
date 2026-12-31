@@ -1,4 +1,10 @@
-export type TabId = "workspace" | "replicas" | "inbox" | "governance" | "dependencies";
+export type TabId =
+  | "workspace"
+  | "replicas"
+  | "inbox"
+  | "governance"
+  | "dependencies"
+  | "extensions";
 
 export interface ApiError {
   code: string;
@@ -296,6 +302,175 @@ export interface BinaryFileData {
   sizeBytes: number;
   bytes: number[];
   isExecutableOrScript: boolean;
+}
+
+export interface ExtensionThemeRef {
+  id: string;
+  label: string;
+  path: string;
+  uiTheme: string | null;
+}
+
+export interface ExtensionSnippetRef {
+  language: string;
+  path: string;
+}
+
+export interface ExtensionCommandContrib {
+  id: string;
+  title: string;
+  action: string;
+}
+
+export interface ExtensionKeybindingContrib {
+  command: string;
+  key: string;
+}
+
+export interface NormalizedExtensionManifest {
+  format: "nativealpha" | "vsix";
+  id: string;
+  version: string;
+  displayName: string;
+  description: string;
+  license: string;
+  runtime: string;
+  permissions: string[];
+  themes: ExtensionThemeRef[];
+  snippets: ExtensionSnippetRef[];
+  commands: ExtensionCommandContrib[];
+  keybindings: ExtensionKeybindingContrib[];
+  warnings: string[];
+  skippedContributions: string[];
+}
+
+export interface InstalledExtension {
+  id: string;
+  version: string;
+  displayName: string;
+  description: string;
+  license: string;
+  enabled: boolean;
+  pinned: boolean;
+  source: string;
+  commitSha: string | null;
+  sha256Hex: string;
+  checksumVerified: boolean;
+  installedAtMs: number;
+  installOrder: number;
+  manifest: NormalizedExtensionManifest;
+}
+
+export interface ExtensionPreview {
+  token: string;
+  id: string;
+  version: string;
+  displayName: string;
+  description: string;
+  license: string;
+  source: string;
+  commitSha: string | null;
+  sha256Hex: string;
+  checksumStatus: string;
+  permissions: string[];
+  themesCount: number;
+  snippetsCount: number;
+  commandsCount: number;
+  keybindingsCount: number;
+  warnings: string[];
+  skippedContributions: string[];
+}
+
+export interface RegistrySearchItem {
+  id: string;
+  version: string;
+  displayName: string;
+  publisher: string;
+  description: string;
+  source: string;
+  compatibility: string;
+}
+
+export interface RegistrySearchResult {
+  totalSize: number;
+  offset: number;
+  items: RegistrySearchItem[];
+}
+
+export interface RegistryDetail {
+  id: string;
+  version: string;
+  displayName: string;
+  publisher: string;
+  description: string;
+  license: string;
+  source: string;
+  downloadUrl: string;
+  sha256: string | null;
+  sha256Url: string | null;
+  compatibility: string;
+}
+
+export interface ExtensionUpdateCheck {
+  id: string;
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  source: string;
+}
+
+export interface ParsedTokenRule {
+  tags: string[];
+  color: string | null;
+  fontStyle: string | null;
+}
+
+export interface ParsedExtensionTheme {
+  id: string;
+  label: string;
+  appearance: string;
+  colors: Record<string, string>;
+  tokenRules: ParsedTokenRule[];
+  unmappedScopes: string[];
+}
+
+export interface ParsedExtensionSnippet {
+  name: string;
+  prefix: string;
+  template: string;
+  description: string;
+}
+
+export interface ActiveExtensionTheme {
+  extensionId: string;
+  theme: ParsedExtensionTheme;
+}
+
+export interface ActiveExtensionCommand {
+  extensionId: string;
+  command: ExtensionCommandContrib;
+}
+
+export interface ActiveExtensionKeybinding {
+  extensionId: string;
+  binding: ExtensionKeybindingContrib;
+}
+
+export interface KeybindingConflict {
+  key: string;
+  winnerExtensionId: string;
+  winnerCommand: string;
+  loserExtensionId: string;
+  loserCommand: string;
+  reason: string;
+}
+
+export interface ActiveContributions {
+  themes: ActiveExtensionTheme[];
+  snippets: Record<string, ParsedExtensionSnippet[]>;
+  commands: ActiveExtensionCommand[];
+  keybindings: ActiveExtensionKeybinding[];
+  conflicts: KeybindingConflict[];
 }
 
 export interface MacAppInfo {

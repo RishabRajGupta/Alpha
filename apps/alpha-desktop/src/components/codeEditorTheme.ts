@@ -1,3 +1,4 @@
+import { snippetCompletion, type CompletionSource } from "@codemirror/autocomplete";
 import { cpp } from "@codemirror/lang-cpp";
 import { css } from "@codemirror/lang-css";
 import { go } from "@codemirror/lang-go";
@@ -15,6 +16,7 @@ import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { Prec, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
+import type { ParsedExtensionSnippet, ParsedExtensionTheme } from "../types/alpha";
 
 export const vsCodeLightHighlightStyle = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: "#af00db" },
@@ -36,6 +38,128 @@ export function buildAlphaSyntaxHighlight(themeMode: "dark" | "light" | "midnigh
   return Prec.highest(
     syntaxHighlighting(themeMode === "light" ? vsCodeLightHighlightStyle : vsCodeDarkPlusHighlightStyle)
   );
+}
+
+const LEZER_TAG_MAP: Record<string, typeof t.keyword> = {
+  comment: t.comment,
+  string: t.string,
+  number: t.number,
+  bool: t.bool,
+  operatorKeyword: t.operatorKeyword,
+  controlKeyword: t.controlKeyword,
+  keyword: t.keyword,
+  function: t.function(t.variableName) as unknown as typeof t.keyword,
+  typeName: t.typeName,
+  tagName: t.tagName,
+  attributeName: t.attributeName,
+  variableName: t.variableName,
+  heading: t.heading,
+  invalid: t.invalid,
+};
+
+export function buildExtensionEditorTheme(
+  extTheme: ParsedExtensionTheme,
+  fontSizePx: number,
+  fontFamily: "sf-mono" | "menlo" | "jetbrains" = "sf-mono",
+  lineHeight = 1.5
+): Extension[] {
+  const isLight = extTheme.appearance === "light";
+  const bg =
+    extTheme.colors["editor.background"] ?? (isLight ? "#ffffff" : "#1f1f1f");
+  const fg =
+    extTheme.colors["editor.foreground"] ?? (isLight ? "#111827" : "#cccccc");
+  const gutterBg = extTheme.colors["editorGutter.background"] ?? bg;
+  const gutterFg =
+    extTheme.colors["editorLineNumber.foreground"] ?? (isLight ? "#6b7280" : "#858585");
+  const activeBg =
+    extTheme.colors["editor.lineHighlightBackground"] ??
+    (isLight ? "rgba(15, 23, 42, 0.05)" : "rgba(255, 255, 255, 0.05)");
+  const selectionBg =
+    extTheme.colors["editor.selectionBackground"] ?? "rgba(99, 102, 241, 0.28)";
+  const caret = extTheme.colors["editorCursor.foreground"] ?? "#818cf8";
+
+  const viewTheme = EditorView.theme(
+    {
+      "&": {
+        height: "100%",
+        backgroundColor: bg,
+        color: fg,
+        fontSize: `${fontSizePx}px`,
+        fontWeight: "400",
+        fontFamily:
+          fontFamily === "menlo"
+            ? "Menlo, 'SF Mono', ui-monospace, monospace"
+            : fontFamily === "jetbrains"
+              ? "'JetBrains Mono', Menlo, 'SF Mono', ui-monospace, monospace"
+              : "'SF Mono', Menlo, ui-monospace, monospace",
+      },
+      ".cm-scroller": {
+        overflow: "auto",
+        fontFamily: "inherit",
+        lineHeight: String(lineHeight),
+        scrollPaddingTop: "12px",
+      },
+      ".cm-content": {
+        padding: "12px 0 32px",
+        caretColor: caret,
+      },
+      ".cm-line": {
+        scrollMarginTop: "12px",
+      },
+      ".cm-gutters": {
+        backgroundColor: gutterBg,
+        color: gutterFg,
+        borderRight: isLight
+          ? "1px solid rgba(15, 23, 42, 0.08)"
+          : "1px solid rgba(255, 255, 255, 0.06)",
+        paddingRight: "6px",
+      },
+      ".cm-activeLine": { backgroundColor: activeBg },
+      ".cm-activeLineGutter": { backgroundColor: activeBg, color: fg },
+      ".cm-cursor, .cm-dropCursor": { borderLeftColor: caret },
+      "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+        backgroundColor: selectionBg,
+      },
+    },
+    { dark: !isLight }
+  );
+
+  const specs = extTheme.tokenRules.flatMap((rule) => {
+    const mapped = rule.tags.map((name) => LEZER_TAG_MAP[name]).filter(Boolean);
+    if (mapped.length === 0) return [];
+    const style: Record<string, string> = {};
+    if (rule.color) style.color = rule.color;
+    if (rule.fontStyle?.includes("italic")) style.fontStyle = "italic";
+    if (rule.fontStyle?.includes("bold")) style.fontWeight = "bold";
+    return [{ tag: mapped, ...style }];
+  });
+
+  if (specs.length === 0) {
+    return [viewTheme, buildAlphaSyntaxHighlight(isLight ? "light" : "dark")];
+  }
+  return [viewTheme, Prec.highest(syntaxHighlighting(HighlightStyle.define(specs)))];
+}
+
+export function buildExtensionSnippetCompletion(
+  snippets: ParsedExtensionSnippet[]
+): CompletionSource | null {
+  if (snippets.length === 0) return null;
+  const completions = snippets.map((s) =>
+    snippetCompletion(s.template, {
+      label: s.prefix,
+      detail: s.name,
+      info: s.description || undefined,
+      type: "snippet",
+    })
+  );
+  return (context) => {
+    const word = context.matchBefore(/[\w$-]*/);
+    if (!word || (word.from === word.to && !context.explicit)) return null;
+    return {
+      from: word.from,
+      options: completions,
+    };
+  };
 }
 
 export const vsCodeDarkPlusHighlightStyle = HighlightStyle.define([

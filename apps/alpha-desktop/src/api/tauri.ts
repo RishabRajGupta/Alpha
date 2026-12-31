@@ -194,4 +194,52 @@ export const alphaApi = {
       minApprovals,
       allowedTeams,
     }),
+
+  // Declarative Extension Manager (v1)
+  registrySearch: (source: string, query: string, offset: number, size: number) =>
+    call<import("../types/alpha").RegistrySearchResult>("registry_search", {
+      source,
+      query,
+      offset,
+      size,
+    }),
+  registryGet: (source: string, id: string, version?: string) =>
+    call<import("../types/alpha").RegistryDetail>("registry_get", {
+      source,
+      id,
+      version,
+    }),
+  prepareRegistryExtension: (source: string, id: string, version: string) =>
+    call<import("../types/alpha").ExtensionPreview>("prepare_registry_extension", {
+      source,
+      id,
+      version,
+    }),
+  importGithubExtension: (url: string, gitRef?: string, asset?: string) =>
+    call<import("../types/alpha").ExtensionPreview>("import_github_extension", {
+      url,
+      gitRef,
+      asset,
+    }),
+  confirmExtensionInstall: (token: string) =>
+    call<import("../types/alpha").InstalledExtension>("confirm_extension_install", { token }),
+  cancelExtensionInstall: (token: string) =>
+    call<void>("cancel_extension_install", { token }),
+  listInstalledExtensions: () =>
+    call<import("../types/alpha").InstalledExtension[]>("list_installed_extensions"),
+  setExtensionEnabled: (id: string, enabled: boolean) =>
+    call<void>("set_extension_enabled", { id, enabled }),
+  setExtensionPinned: (id: string, pinned: boolean) =>
+    call<void>("set_extension_pinned", { id, pinned }),
+  uninstallExtension: (id: string) =>
+    call<void>("uninstall_extension", { id }),
+  checkExtensionUpdates: (id: string) =>
+    call<import("../types/alpha").ExtensionUpdateCheck>("check_extension_updates", { id }),
+  getActiveContributions: (builtinKeys?: string[]) =>
+    call<import("../types/alpha").ActiveContributions>("get_active_contributions", {
+      builtinKeys,
+    }),
+  getCatalogUrl: () => call<string | null>("get_catalog_url"),
+  setCatalogUrl: (url?: string | null) =>
+    call<void>("set_catalog_url", { url: url ?? null }),
 };

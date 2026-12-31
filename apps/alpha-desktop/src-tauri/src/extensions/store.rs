@@ -429,6 +429,27 @@ impl ExtensionStore {
         Ok(list)
     }
 
+    pub fn get_catalog_url(&self) -> Result<Option<String>, ExtError> {
+        Ok(self.load_state_unlocked()?.catalog_url)
+    }
+
+    pub fn set_catalog_url(&self, url: Option<&str>) -> Result<(), ExtError> {
+        let _op = self
+            .op_lock
+            .lock()
+            .map_err(|_| ExtError::storage("extension op mutex poisoned"))?;
+        let cleaned = match url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => {
+                super::fetch::validate_https_url(u, &[])?;
+                Some(u.to_string())
+            }
+            None => None,
+        };
+        let mut state = self.load_state_unlocked()?;
+        state.catalog_url = cleaned;
+        self.save_state_atomic_unlocked(&state)
+    }
+
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), ExtError> {
         let _op = self
             .op_lock

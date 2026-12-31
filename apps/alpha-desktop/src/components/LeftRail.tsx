@@ -66,6 +66,16 @@ function NavIcon({ id }: { id: TabId }) {
       </svg>
     );
   }
+  if (id === "extensions") {
+    return (
+      <svg {...common}>
+        <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
+        <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
+        <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
+        <path d="M9 11.2h4.5M11.2 9v4.5" />
+      </svg>
+    );
+  }
   return (
     <svg {...common}>
       <path d="M8 2.2 13 4.5v3.7c0 3-2.1 4.9-5 5.6-2.9-.7-5-2.6-5-5.6V4.5L8 2.2Z" />
@@ -79,6 +89,7 @@ const NAV_ITEMS: { id: TabId; label: string; kbd: string }[] = [
   { id: "inbox", label: "Share", kbd: "⌘3" },
   { id: "governance", label: "Team", kbd: "⌘4" },
   { id: "dependencies", label: "Code Map", kbd: "⌘5" },
+  { id: "extensions", label: "Extensions", kbd: "⌘7" },
 ];
 
 export function LeftRail({

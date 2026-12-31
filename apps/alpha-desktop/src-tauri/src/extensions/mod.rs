@@ -1,5 +1,9 @@
 pub mod archive;
+pub mod commands;
+pub mod fetch;
+pub mod github;
 pub mod manifest;
+pub mod registry;
 pub mod store;
 
 use crate::ApiError;

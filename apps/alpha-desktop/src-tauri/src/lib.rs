@@ -7892,6 +7892,20 @@ pub fn run() {
             policy_protect_branch,
             p2p_create_invite,
             repo_rotate_epoch,
+            extensions::commands::registry_search,
+            extensions::commands::registry_get,
+            extensions::commands::prepare_registry_extension,
+            extensions::commands::import_github_extension,
+            extensions::commands::confirm_extension_install,
+            extensions::commands::cancel_extension_install,
+            extensions::commands::list_installed_extensions,
+            extensions::commands::set_extension_enabled,
+            extensions::commands::set_extension_pinned,
+            extensions::commands::uninstall_extension,
+            extensions::commands::check_extension_updates,
+            extensions::commands::get_active_contributions,
+            extensions::commands::get_catalog_url,
+            extensions::commands::set_catalog_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alpha desktop application");

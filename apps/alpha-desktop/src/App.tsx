@@ -13,6 +13,7 @@ import {
 } from "./commands/commandRegistry";
 import { AlphaLogo } from "./components/AlphaLogo";
 import { DependenciesView } from "./components/DependenciesView";
+import { ExtensionsView } from "./components/extensions/ExtensionsView";
 import { GovernanceAuditView } from "./components/GovernanceAuditView";
 import { InboxGrantsView } from "./components/InboxGrantsView";
 import { LeftRail, type SidebarMode } from "./components/LeftRail";
@@ -31,6 +32,7 @@ import {
   type SettingsSection,
 } from "./settings/useSettings";
 import type {
+  ActiveContributions,
   AuditReport,
   BranchItem,
   CrItem,
@@ -156,10 +158,65 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
   const [paletteFiles, setPaletteFiles] = useState<string[]>([]);
+  const [contributions, setContributions] = useState<ActiveContributions | null>(null);
+  const [extGithubOpen, setExtGithubOpen] = useState(false);
+  const [activeExtThemeKey, setActiveExtThemeKey] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("alpha.activeExtensionTheme.v1");
+    } catch {
+      return null;
+    }
+  });
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settings, setSettings] = useState<AlphaSettings>(() => loadSettings());
   const [keybindings, setKeybindings] = useState<Record<string, string>>(() => loadKeybindingOverrides());
+
+  const handleSetActiveExtThemeKey = useCallback((key: string | null) => {
+    setActiveExtThemeKey(key);
+    try {
+      if (key) localStorage.setItem("alpha.activeExtensionTheme.v1", key);
+      else localStorage.removeItem("alpha.activeExtensionTheme.v1");
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const refreshContributions = useCallback(async () => {
+    if (!status) {
+      setContributions(null);
+      return;
+    }
+    try {
+      const builtinKeys = COMMAND_DEFS.flatMap((d) =>
+        [getEffectiveKey(d, keybindings), d.altKey].filter((k): k is string => Boolean(k))
+      );
+      const next = await alphaApi.getActiveContributions(builtinKeys);
+      setContributions(next);
+      if (
+        activeExtThemeKey &&
+        !next.themes.some((t) => `${t.extensionId}:${t.theme.id}` === activeExtThemeKey)
+      ) {
+        handleSetActiveExtThemeKey(null);
+      }
+    } catch {
+      // ignore if vault locked
+    }
+  }, [activeExtThemeKey, handleSetActiveExtThemeKey, keybindings, status]);
+
+  useEffect(() => {
+    void refreshContributions();
+  }, [refreshContributions]);
+
+  const resolvedExtTheme = useMemo(() => {
+    if (!activeExtThemeKey || !contributions) return null;
+    return (
+      contributions.themes.find(
+        (t) => `${t.extensionId}:${t.theme.id}` === activeExtThemeKey
+      )?.theme ?? null
+    );
+  }, [activeExtThemeKey, contributions]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [commitCelebration, setCommitCelebration] = useState<{
     shortId: string;
@@ -504,6 +561,13 @@ export function App() {
         case "nav.codemap":
           setActiveTab("dependencies");
           break;
+        case "nav.extensions":
+          setActiveTab("extensions");
+          break;
+        case "extensions.importGithub":
+          setActiveTab("extensions");
+          setExtGithubOpen(true);
+          break;
         case "workbench.view.explorer":
         case "workbench.view.changes":
         case "workbench.action.findInFiles":
@@ -632,10 +696,58 @@ export function App() {
         executeCommand(def.id);
         return;
       }
+
+      // Extension keybindings (never override built-in shortcuts)
+      if (status && contributions) {
+        const runAction = (action: string) => {
+          switch (action) {
+            case "view.code":
+            case "view.explorer":
+            case "view.changes":
+              setActiveTab("workspace");
+              break;
+            case "view.backups":
+              setActiveTab("replicas");
+              break;
+            case "view.share":
+              setActiveTab("inbox");
+              break;
+            case "view.team":
+              setActiveTab("governance");
+              break;
+            case "view.codemap":
+              setActiveTab("dependencies");
+              break;
+            case "view.extensions":
+              setActiveTab("extensions");
+              break;
+            case "palette.open":
+            case "palette.commands":
+              setPaletteInitialQuery(action === "palette.commands" ? ">" : "");
+              setPaletteOpen(true);
+              break;
+            case "quickOpen.open":
+              setPaletteInitialQuery("");
+              setPaletteOpen(true);
+              break;
+          }
+        };
+        for (const kb of contributions.keybindings) {
+          if (normalizeCombo(kb.binding.key) === combo) {
+            const cmd = contributions.commands.find((c) => c.command.id === kb.binding.command);
+            if (cmd) {
+              e.preventDefault();
+              e.stopPropagation();
+              runAction(cmd.command.action);
+              return;
+            }
+          }
+        }
+      }
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [executeCommand, keybindings, status]);
+  }, [contributions, executeCommand, keybindings, status]);
 
   useEffect(() => {
     if (!paletteOpen || !status) return;
@@ -664,6 +776,49 @@ export function App() {
       enabled: def.when === "always" || Boolean(status),
       run: () => executeCommand(def.id),
     }));
+    for (const c of contributions?.commands ?? []) {
+      const bound = contributions?.keybindings.find((k) => k.binding.command === c.command.id);
+      base.push({
+        id: `ext-${c.extensionId}-${c.command.id}`,
+        label: c.command.title,
+        category: "Extensions",
+        shortcut: bound ? formatComboDisplay(bound.binding.key) : undefined,
+        enabled: Boolean(status),
+        run: () => {
+          switch (c.command.action) {
+            case "view.code":
+            case "view.explorer":
+            case "view.changes":
+              setActiveTab("workspace");
+              break;
+            case "view.backups":
+              setActiveTab("replicas");
+              break;
+            case "view.share":
+              setActiveTab("inbox");
+              break;
+            case "view.team":
+              setActiveTab("governance");
+              break;
+            case "view.codemap":
+              setActiveTab("dependencies");
+              break;
+            case "view.extensions":
+              setActiveTab("extensions");
+              break;
+            case "palette.open":
+            case "palette.commands":
+              setPaletteInitialQuery(c.command.action === "palette.commands" ? ">" : "");
+              setPaletteOpen(true);
+              break;
+            case "quickOpen.open":
+              setPaletteInitialQuery("");
+              setPaletteOpen(true);
+              break;
+          }
+        },
+      });
+    }
     for (const b of branches) {
       if (!b.active) {
         base.push({
@@ -872,6 +1027,8 @@ export function App() {
                 snapshots={snapshots}
                 busy={busy}
                 settings={settings}
+                activeExtensionTheme={resolvedExtTheme}
+                extensionSnippets={contributions?.snippets}
                 onRefresh={() => void refreshAll().catch((e) => handleError("Refresh failed", e))}
                 onRefreshStatus={refreshStatus}
                 onCopy={copyText}
@@ -1200,6 +1357,19 @@ export function App() {
               <DependenciesView
                 onCopy={copyText}
                 onNotify={(kind, title, detail) => pushToast({ kind, title, detail })}
+              />
+            )}
+
+            {activeTab === "extensions" && (
+              <ExtensionsView
+                activeThemeKey={activeExtThemeKey}
+                contributions={contributions}
+                githubModalOpen={extGithubOpen}
+                onSetGithubModalOpen={setExtGithubOpen}
+                onApplyTheme={handleSetActiveExtThemeKey}
+                onContributionsChanged={refreshContributions}
+                onNotify={(kind, title, detail) => pushToast({ kind, title, detail })}
+                onError={handleError}
               />
             )}
           </div>

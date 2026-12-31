@@ -192,14 +192,20 @@ pub fn inspect_and_extract_archive(
 
     let mut remaining_total = MAX_UNCOMPRESSED_BYTES;
 
-    // Locate manifest: native root `alpha-extension.json`, single-folder source zip `<dir>/alpha-extension.json`,
-    // or `.vsix` `extension/package.json`.
+    // Package precedence: native `alpha-extension.json` at root or `extension/` takes precedence
+    // over `extension/package.json`; GitHub source zipballs strip one top-level folder first.
     let (format, base_prefix, manifest_path) = if index_by_path.contains_key("alpha-extension.json")
     {
         (
             PackageFormat::NativeAlpha,
             String::new(),
             "alpha-extension.json".to_string(),
+        )
+    } else if index_by_path.contains_key("extension/alpha-extension.json") {
+        (
+            PackageFormat::NativeAlpha,
+            "extension".to_string(),
+            "extension/alpha-extension.json".to_string(),
         )
     } else if index_by_path.contains_key("extension/package.json") {
         (
@@ -208,16 +214,20 @@ pub fn inspect_and_extract_archive(
             "extension/package.json".to_string(),
         )
     } else {
-        // GitHub source zipballs wrap everything in `<repo>-<sha>/`
-        let nested_native: Vec<String> = index_by_path
+        let top_dirs: BTreeSet<String> = index_by_path
             .keys()
-            .filter(|k| k.ends_with("/alpha-extension.json") && k.matches('/').count() == 1)
-            .cloned()
+            .filter_map(|k| k.split('/').next().map(str::to_string))
             .collect();
-        if nested_native.len() == 1 {
-            let mp = nested_native[0].clone();
-            let prefix = mp.split('/').next().unwrap_or("").to_string();
-            (PackageFormat::NativeAlpha, prefix, mp)
+        if top_dirs.len() == 1 {
+            let prefix = top_dirs.into_iter().next().unwrap_or_default();
+            let candidate = format!("{prefix}/alpha-extension.json");
+            if index_by_path.contains_key(&candidate) {
+                (PackageFormat::NativeAlpha, prefix, candidate)
+            } else {
+                return Err(ExtError::invalid_manifest(
+                    "missing alpha-extension.json at stripped GitHub archive root",
+                ));
+            }
         } else {
             return Err(ExtError::invalid_manifest(
                 "missing alpha-extension.json or extension/package.json in archive",
