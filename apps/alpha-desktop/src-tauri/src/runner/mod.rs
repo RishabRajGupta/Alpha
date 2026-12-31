@@ -1,8 +1,10 @@
 use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -381,6 +383,190 @@ pub fn kill_process_tree(pid: u32) {
     }
 }
 
+fn spawn_stream_reader<R, F>(
+    run_id: String,
+    stream_name: &'static str,
+    mut reader: R,
+    shared_buf: Arc<Mutex<BoundedOutputBuffer>>,
+    on_output: Arc<F>,
+) -> std::thread::JoinHandle<()>
+where
+    R: Read + Send + 'static,
+    F: Fn(RunnerOutputEvent) + Send + Sync + 'static,
+{
+    std::thread::spawn(move || {
+        let mut raw = [0u8; 4096];
+        loop {
+            match reader.read(&mut raw) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let lossy = String::from_utf8_lossy(&raw[..n]);
+                    let clean = strip_ansi_escapes(&lossy);
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let truncated = if let Ok(mut guard) = shared_buf.lock() {
+                        guard.push_str(&clean);
+                        guard.is_truncated()
+                    } else {
+                        false
+                    };
+                    on_output(RunnerOutputEvent {
+                        run_id: run_id.clone(),
+                        stream: stream_name.to_string(),
+                        text: clean,
+                        truncated,
+                    });
+                }
+            }
+        }
+    })
+}
+
+/// Spawns `resolved` with argv-only execution, isolated process group, timeout, cancellation,
+/// ANSI stripping, and a 256 KiB bounded output ring buffer.
+pub fn spawn_resolved_run<F, E>(
+    mgr: &RunnerManager,
+    run_id: String,
+    resolved: ResolvedCommand,
+    timeout: Duration,
+    on_output: F,
+    on_exit: E,
+) -> Result<
+    (
+        u32,
+        Arc<AtomicBool>,
+        std::thread::JoinHandle<RunnerExitEvent>,
+    ),
+    ApiError,
+>
+where
+    F: Fn(RunnerOutputEvent) + Send + Sync + 'static,
+    E: Fn(RunnerExitEvent) + Send + Sync + 'static,
+{
+    let mut cmd = std::process::Command::new(&resolved.program);
+    cmd.args(&resolved.args)
+        .current_dir(&resolved.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ApiError::from_msg(format!(
+                "ALPHA-E-RUN-004: toolchain `{}` was not found on PATH",
+                resolved.program
+            ))
+        } else {
+            ApiError::from_msg(format!(
+                "ALPHA-E-RUN-004: failed to launch `{}`: {e}",
+                resolved.program
+            ))
+        }
+    })?;
+
+    let pid = child.id();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    mgr.register(
+        &run_id,
+        ActiveRunHandle {
+            cancelled: Arc::clone(&cancelled),
+            pid: Some(pid),
+        },
+    )?;
+
+    let shared_buf = Arc::new(Mutex::new(BoundedOutputBuffer::new(
+        RUNNER_BUFFER_CAP_BYTES,
+    )));
+    let out_cb = Arc::new(on_output);
+    let stdout_handle = child.stdout.take().map(|out| {
+        spawn_stream_reader(
+            run_id.clone(),
+            "stdout",
+            out,
+            Arc::clone(&shared_buf),
+            Arc::clone(&out_cb),
+        )
+    });
+    let stderr_handle = child.stderr.take().map(|err| {
+        spawn_stream_reader(
+            run_id.clone(),
+            "stderr",
+            err,
+            Arc::clone(&shared_buf),
+            Arc::clone(&out_cb),
+        )
+    });
+
+    let cancel_bg = Arc::clone(&cancelled);
+    let started = Instant::now();
+    let join = std::thread::spawn(move || {
+        let mut exit_code: Option<i32> = None;
+        let mut timed_out = false;
+        let status_label: String;
+
+        loop {
+            if cancel_bg.load(Ordering::Acquire) {
+                kill_process_tree(pid);
+                let _ = child.wait();
+                status_label = "cancelled".to_string();
+                break;
+            }
+            if started.elapsed() >= timeout {
+                timed_out = true;
+                cancel_bg.store(true, Ordering::Release);
+                kill_process_tree(pid);
+                let _ = child.wait();
+                status_label = "timed_out".to_string();
+                break;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    exit_code = status.code();
+                    status_label = if status.success() {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Err(_) => {
+                    status_label = "failed".to_string();
+                    break;
+                }
+            }
+        }
+
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+        let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        let truncated = shared_buf.lock().map(|g| g.is_truncated()).unwrap_or(false);
+        let _ = timed_out;
+        let ev = RunnerExitEvent {
+            run_id,
+            status: status_label,
+            exit_code,
+            elapsed_ms,
+            truncated,
+        };
+        on_exit(ev.clone());
+        ev
+    });
+
+    Ok((pid, cancelled, join))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +584,120 @@ mod tests {
         buf.push_str(&chunk);
         assert!(buf.is_truncated());
         assert_eq!(buf.len(), 1024);
+    }
+
+    #[test]
+    fn resolve_confined_target_rejects_traversal_absolute_alpha_and_symlinks() {
+        let root = tempfile::tempdir().expect("root");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(root.path().join(".alpha")).expect("alpha");
+        std::fs::write(root.path().join(".alpha/secret"), b"x").expect("secret");
+        std::fs::write(root.path().join("app.js"), b"console.log(1)").expect("app");
+        std::fs::write(outside.path().join("evil.js"), b"console.log(2)").expect("evil");
+
+        assert!(resolve_confined_target(root.path(), "app.js").is_ok());
+        assert_eq!(
+            resolve_confined_target(root.path(), "")
+                .expect_err("empty")
+                .code,
+            "ALPHA-E-RUN-002"
+        );
+        assert_eq!(
+            resolve_confined_target(root.path(), "../evil.js")
+                .expect_err("traversal")
+                .code,
+            "ALPHA-E-RUN-003"
+        );
+        assert_eq!(
+            resolve_confined_target(root.path(), "/etc/passwd")
+                .expect_err("abs")
+                .code,
+            "ALPHA-E-RUN-003"
+        );
+        assert_eq!(
+            resolve_confined_target(root.path(), ".alpha/secret")
+                .expect_err("alpha")
+                .code,
+            "ALPHA-E-RUN-003"
+        );
+
+        #[cfg(unix)]
+        {
+            let link = root.path().join("escape.js");
+            std::os::unix::fs::symlink(outside.path().join("evil.js"), &link).expect("symlink");
+            assert_eq!(
+                resolve_confined_target(root.path(), "escape.js")
+                    .expect_err("symlink")
+                    .code,
+                "ALPHA-E-RUN-003"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_preset_command_uses_argv_without_shell() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("script.py"), b"print('hi')").expect("py");
+        let cmd = resolve_preset_command(RunnerPresetId::Python, root.path(), Some("script.py"))
+            .expect("resolve");
+        assert_eq!(cmd.program, "python3");
+        assert_eq!(cmd.args, vec!["script.py".to_string()]);
+
+        let cargo_cmd =
+            resolve_preset_command(RunnerPresetId::RustTest, root.path(), None).expect("cargo");
+        assert_eq!(cargo_cmd.program, "cargo");
+        assert_eq!(cargo_cmd.args, vec!["test".to_string()]);
+    }
+
+    #[test]
+    fn execute_command_enforces_timeout_cancellation_and_output_cap() {
+        let root = tempfile::tempdir().expect("root");
+        let mgr = RunnerManager::new();
+
+        // 1. Timeout enforcement
+        let sleep_cmd = ResolvedCommand {
+            program: "/bin/sleep".to_string(),
+            args: vec!["5".to_string()],
+            cwd: root.path().to_path_buf(),
+        };
+        let run_id = "test-timeout".to_string();
+        let (_pid, _flag, join) = spawn_resolved_run(
+            &mgr,
+            run_id,
+            sleep_cmd,
+            Duration::from_millis(120),
+            |_| {},
+            |_| {},
+        )
+        .expect("spawn sleep");
+        let ev = join.join().expect("join timeout");
+        assert_eq!(ev.status, "timed_out");
+
+        // 2. Explicit cancellation enforcement
+        let sleep_cmd2 = ResolvedCommand {
+            program: "/bin/sleep".to_string(),
+            args: vec!["5".to_string()],
+            cwd: root.path().to_path_buf(),
+        };
+        let cancel_id = "test-cancel".to_string();
+        let (_pid2, _flag2, join2) = spawn_resolved_run(
+            &mgr,
+            cancel_id.clone(),
+            sleep_cmd2,
+            Duration::from_secs(10),
+            |_| {},
+            |_| {},
+        )
+        .expect("spawn cancel");
+        assert!(mgr.cancel(&cancel_id).expect("cancel"));
+        let ev2 = join2.join().expect("join cancel");
+        assert_eq!(ev2.status, "cancelled");
+
+        // 3. Bounded ring buffer cap
+        let mut ring = BoundedOutputBuffer::new(RUNNER_BUFFER_CAP_BYTES);
+        let big = "x".repeat(RUNNER_BUFFER_CAP_BYTES + 4096);
+        ring.push_str(&big);
+        assert!(ring.is_truncated());
+        assert_eq!(ring.len(), RUNNER_BUFFER_CAP_BYTES);
     }
 }

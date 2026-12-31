@@ -1375,3 +1375,19 @@ fn repo_unlock_refuses_to_open_when_device_auth_fails() {
     assert!(ok.unlocked);
     assert!(vault.session.is_some());
 }
+
+#[test]
+fn locked_vault_refuses_runner_and_topology_commands() {
+    let mut locked = SessionVault {
+        session: None,
+        argon_params: None,
+        identity_dir_override: None,
+    };
+    let err1 = runner_list_presets_inner(&mut locked).expect_err("locked presets");
+    assert_eq!(err1.code, "ALPHA-E-STORE-006");
+    let err2 = runner_prepare_start_inner(&mut locked, runner::RunnerPresetId::RustTest, None)
+        .expect_err("locked start");
+    assert_eq!(err2.code, "ALPHA-E-STORE-006");
+    let err3 = backup_topology_status_inner(&mut locked, 1000).expect_err("locked topology");
+    assert_eq!(err3.code, "ALPHA-E-STORE-006");
+}

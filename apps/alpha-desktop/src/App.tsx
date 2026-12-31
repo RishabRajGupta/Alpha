@@ -722,6 +722,8 @@ export function App() {
         case "workbench.action.findInFiles":
         case "workbench.action.quickOpen":
         case "editor.toggleLivePreview":
+        case "runner.run":
+        case "runner.toggleOutput":
           setActiveTab("workspace");
           window.dispatchEvent(new CustomEvent("alpha://command", { detail: { id } }));
           break;

@@ -51,6 +51,7 @@ import { AlphaVersionLoopIcon } from "./AlphaLogo";
 import { FileIcon } from "./FileIcon";
 const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 const LivePreviewPane = lazy(() => import("./LivePreviewPane").then((m) => ({ default: m.LivePreviewPane })));
+const OutputPanel = lazy(() => import("./OutputPanel").then((m) => ({ default: m.OutputPanel })));
 
 function isLivePreviewPath(relPath: string | null | undefined): boolean {
   if (!relPath) return false;
@@ -207,6 +208,8 @@ export function WorkspaceView({
   const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
   const [splitPreviewOpen, setSplitPreviewOpen] = useState(false);
   const [livePreviewText, setLivePreviewText] = useState("");
+  const [outputOpen, setOutputOpen] = useState(false);
+  const [runnerRunNonce, setRunnerRunNonce] = useState(0);
   const [openWithApps, setOpenWithApps] = useState<MacAppInfo[]>([]);
   const [openWithOpen, setOpenWithOpen] = useState(false);
   const [execWarning, setExecWarning] = useState<{
@@ -889,6 +892,13 @@ export function WorkspaceView({
           setViewMode("edit");
           setLivePreviewText(editorTextRef.current);
           setSplitPreviewOpen((v) => !v);
+          break;
+        case "runner.run":
+          setOutputOpen(true);
+          setRunnerRunNonce((n) => n + 1);
+          break;
+        case "runner.toggleOutput":
+          setOutputOpen((v) => !v);
           break;
         case "editor.action.save":
           void saveFile();
@@ -2139,6 +2149,25 @@ export function WorkspaceView({
                 )}
                 <button
                   type="button"
+                  className="btn btn-ghost btn-sm"
+                  title="Run active preset in Sandboxed Runner (⌘⇧R)"
+                  onClick={() => {
+                    setOutputOpen(true);
+                    setRunnerRunNonce((n) => n + 1);
+                  }}
+                >
+                  Run ⌘⇧R
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${outputOpen ? "btn-primary" : "btn-ghost"}`}
+                  title="Toggle Code Runner Output Panel"
+                  onClick={() => setOutputOpen((v) => !v)}
+                >
+                  Output
+                </button>
+                <button
+                  type="button"
                   className={`btn btn-sm ${splitPreviewOpen ? "btn-primary" : "btn-ghost"}`}
                   title="Toggle Live Preview Split Pane (⌘⇧V)"
                   onClick={() => {
@@ -2228,6 +2257,25 @@ export function WorkspaceView({
                     {editorSaving ? "Saving…" : "Save ⌘S"}
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  title="Run active preset in Sandboxed Runner (⌘⇧R)"
+                  onClick={() => {
+                    setOutputOpen(true);
+                    setRunnerRunNonce((n) => n + 1);
+                  }}
+                >
+                  Run ⌘⇧R
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${outputOpen ? "btn-primary" : "btn-ghost"}`}
+                  title="Toggle Code Runner Output Panel"
+                  onClick={() => setOutputOpen((v) => !v)}
+                >
+                  Output
+                </button>
                 <button
                   type="button"
                   className={`btn btn-sm ${splitPreviewOpen ? "btn-primary" : "btn-ghost"}`}
@@ -2514,6 +2562,13 @@ export function WorkspaceView({
                 </button>
                 <button
                   type="button"
+                  className={`btn btn-sm ${outputOpen ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => setOutputOpen((v) => !v)}
+                >
+                  Output
+                </button>
+                <button
+                  type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => setHistoryOpen((v) => !v)}
                 >
@@ -2676,6 +2731,15 @@ export function WorkspaceView({
             </div>
           </form>
         )}
+        <Suspense fallback={null}>
+          <OutputPanel
+            open={outputOpen}
+            editingPath={editingPath}
+            runNonce={runnerRunNonce}
+            onClose={() => setOutputOpen(false)}
+            onError={onWarn ? (t, e) => onWarn(t, normalizeError(e).message) : undefined}
+          />
+        </Suspense>
       </section>
 
       {/* Translucent Slide-Over History Sidebar */}

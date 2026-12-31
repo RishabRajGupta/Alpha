@@ -3513,6 +3513,22 @@ async fn backup_topology_status(app: tauri::AppHandle) -> Result<BackupTopologyD
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
+pub fn runner_list_presets_inner(
+    vault: &mut SessionVault,
+) -> Result<Vec<runner::RunnerPresetDto>, ApiError> {
+    let _ = require_session(vault)?;
+    Ok(runner::list_presets())
+}
+
+pub fn runner_prepare_start_inner(
+    vault: &mut SessionVault,
+    preset_id: runner::RunnerPresetId,
+    rel_file: Option<&str>,
+) -> Result<runner::ResolvedCommand, ApiError> {
+    let repo_path = require_session(vault)?.repo_path.clone();
+    runner::resolve_preset_command(preset_id, &repo_path, rel_file)
+}
+
 #[tauri::command]
 async fn runner_list_presets(
     app: tauri::AppHandle,
@@ -3522,8 +3538,7 @@ async fn runner_list_presets(
         let mut vault = state
             .lock()
             .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-        let _ = require_session(&mut vault)?;
-        Ok(runner::list_presets())
+        runner_list_presets_inner(&mut vault)
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -3536,15 +3551,41 @@ async fn runner_start(
     rel_file: Option<String>,
     timeout_secs: Option<u64>,
 ) -> Result<runner::RunnerStartDto, ApiError> {
-    let _ = (preset_id, rel_file, timeout_secs);
-    let state = app.state::<Mutex<SessionVault>>();
-    let mut vault = state
-        .lock()
-        .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
-    let _ = require_session(&mut vault)?;
-    Err(ApiError::from_msg(
-        "ALPHA-E-RUN-000: runner execution activates in Step 3",
-    ))
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = {
+            let state = app_bg.state::<Mutex<SessionVault>>();
+            let mut vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            runner_prepare_start_inner(&mut vault, preset_id, rel_file.as_deref())?
+        };
+        let run_id = runner::RunnerManager::next_run_id();
+        let timeout = runner::RunnerManager::clamped_timeout(timeout_secs);
+        let mgr = app_bg.state::<runner::RunnerManager>();
+        let app_out = app_bg.clone();
+        let app_exit = app_bg.clone();
+        let run_id_ret = run_id.clone();
+        let (_pid, _flag, _join) = runner::spawn_resolved_run(
+            &mgr,
+            run_id,
+            resolved,
+            timeout,
+            move |ev| {
+                let _ = app_out.emit("alpha://runner-output", ev);
+            },
+            move |ev| {
+                app_exit.state::<runner::RunnerManager>().finish(&ev.run_id);
+                let _ = app_exit.emit("alpha://runner-exit", ev);
+            },
+        )?;
+        Ok(runner::RunnerStartDto {
+            run_id: run_id_ret,
+            preset_id,
+        })
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
 #[tauri::command]

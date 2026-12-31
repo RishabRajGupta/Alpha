@@ -48,6 +48,8 @@ export const COMMAND_DEFS: CommandDef[] = [
   { id: "agents.openPanel", title: "Agents: Open Panel", category: "General", defaultKey: "", when: "unlocked" },
   { id: "agents.reviewDiff", title: "Agents: Review Working Diff", category: "Version Control", defaultKey: "", when: "unlocked" },
   { id: "editor.toggleLivePreview", title: "View: Toggle Live Preview", category: "Editor", defaultKey: "Mod+Shift+V", when: "unlocked" },
+  { id: "runner.run", title: "Runner: Run Active Preset", category: "Editor", defaultKey: "Mod+Shift+R", when: "unlocked" },
+  { id: "runner.toggleOutput", title: "Runner: Toggle Output Panel", category: "Editor", defaultKey: "", when: "unlocked" },
 
   // Tabs
   { id: "workbench.action.closeActiveTab", title: "Close Active Tab", category: "Tabs", defaultKey: "Mod+W", when: "unlocked" },
