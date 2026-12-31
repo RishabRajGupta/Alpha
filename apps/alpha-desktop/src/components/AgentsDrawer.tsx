@@ -15,11 +15,13 @@ interface Props {
   tab: AgentsDrawerTab;
   status: RepoStatus;
   agents: AgentStatusInfo[];
+  terminalMode?: "system" | "builtin";
   busy: boolean;
   onChangeTab: (tab: AgentsDrawerTab) => void;
   onClose: () => void;
   onRescanAgents: () => Promise<void>;
   onLaunchAgent: (agent: AgentStatusInfo) => void;
+  onOpenSystemTerminal?: () => void;
   onToggleTerminal: () => void;
   onOpenAgentSettings: () => void;
   onOpenFile: (path: string) => void;
@@ -32,11 +34,13 @@ export function AgentsDrawer({
   tab,
   status,
   agents,
+  terminalMode = "system",
   busy,
   onChangeTab,
   onClose,
   onRescanAgents,
   onLaunchAgent,
+  onOpenSystemTerminal,
   onToggleTerminal,
   onOpenAgentSettings,
   onOpenFile,
@@ -173,9 +177,30 @@ export function AgentsDrawer({
             },
           ]}
         />
-        <Button size="sm" variant="ghost" onClick={onToggleTerminal} tooltip="Toggle Terminal (⌃`)">
-          Terminal ⌃`
-        </Button>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }} className="shrink-0">
+          {onOpenSystemTerminal && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={onOpenSystemTerminal}
+              tooltip="Open macOS/System Default Terminal in repository root"
+            >
+              System ↗
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onToggleTerminal}
+            tooltip={
+              terminalMode === "system"
+                ? "Toggle Built-in In-App Terminal"
+                : "Toggle Terminal (⌃`)"
+            }
+          >
+            In-App
+          </Button>
+        </div>
       </div>
 
       <div className="pane-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -209,9 +234,15 @@ export function AgentsDrawer({
                   description="Alpha checks your system PATH and user bin folders automatically without adding preset launchers."
                   action={
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
-                      <Button size="sm" variant="primary" onClick={onToggleTerminal}>
-                        Open Terminal ⌃`
-                      </Button>
+                      {onOpenSystemTerminal && terminalMode === "system" ? (
+                        <Button size="sm" variant="primary" onClick={onOpenSystemTerminal}>
+                          Open System Terminal ⌃`
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="primary" onClick={onToggleTerminal}>
+                          Open Terminal ⌃`
+                        </Button>
+                      )}
                       <Button size="sm" variant="secondary" onClick={onOpenAgentSettings}>
                         Add Custom Agent
                       </Button>

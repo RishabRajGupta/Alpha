@@ -556,6 +556,15 @@ export function App() {
     }
   }, [handleError, pushToast, refreshAll]);
 
+  const openSystemTerminal = useCallback(
+    (command?: string, args?: string[]) => {
+      void alphaApi.terminalOpenSystem(command, args).catch((err) => {
+        handleError("Failed to open system terminal", err);
+      });
+    },
+    [handleError]
+  );
+
   const executeCommand = useCallback(
     (id: string) => {
       switch (id) {
@@ -584,7 +593,11 @@ export function App() {
           cycleSidebarMode();
           break;
         case "workbench.action.toggleTerminal":
-          setTerminalOpen((v) => !v);
+          if (settings.terminalMode === "system" && !terminalOpen) {
+            openSystemTerminal();
+          } else {
+            setTerminalOpen((v) => !v);
+          }
           break;
         case "agents.openPanel":
           setAgentsDrawerTab("agents");
@@ -668,7 +681,17 @@ export function App() {
           break;
       }
     },
-    [cycleSidebarMode, handleError, handleLock, handleRunVerify, pushToast, refreshAll]
+    [
+      cycleSidebarMode,
+      handleError,
+      handleLock,
+      handleRunVerify,
+      openSystemTerminal,
+      pushToast,
+      refreshAll,
+      settings.terminalMode,
+      terminalOpen,
+    ]
   );
 
   const rescanAgents = useCallback(async () => {
@@ -694,49 +717,63 @@ export function App() {
     };
   }, [status?.repoPath, settings.customAgents]);
 
-  const launchDetectedAgent = useCallback((ag: AgentStatusInfo) => {
-    if (!ag.installed) {
-      setAgentModalTarget(ag);
-      return;
-    }
-    let disclosed: Record<string, boolean> = {};
-    try {
-      const raw = localStorage.getItem("alpha.agentDisclosed.v1");
-      if (raw) disclosed = JSON.parse(raw) as Record<string, boolean>;
-    } catch {
-      disclosed = {};
-    }
-    if (!disclosed[ag.id]) {
-      setAgentModalTarget(ag);
-      return;
-    }
-    setTerminalOpen(true);
-    setPendingTerminalLaunch({
-      title: ag.name,
-      command: ag.command,
-      args: ag.args,
-      nonce: Date.now() + Math.random(),
-    });
-  }, []);
+  const launchDetectedAgent = useCallback(
+    (ag: AgentStatusInfo) => {
+      if (!ag.installed) {
+        setAgentModalTarget(ag);
+        return;
+      }
+      let disclosed: Record<string, boolean> = {};
+      try {
+        const raw = localStorage.getItem("alpha.agentDisclosed.v1");
+        if (raw) disclosed = JSON.parse(raw) as Record<string, boolean>;
+      } catch {
+        disclosed = {};
+      }
+      if (!disclosed[ag.id]) {
+        setAgentModalTarget(ag);
+        return;
+      }
+      if (settings.terminalMode === "system") {
+        openSystemTerminal(ag.resolvedPath ?? ag.command, ag.args);
+        return;
+      }
+      setTerminalOpen(true);
+      setPendingTerminalLaunch({
+        title: ag.name,
+        command: ag.command,
+        args: ag.args,
+        nonce: Date.now() + Math.random(),
+      });
+    },
+    [openSystemTerminal, settings.terminalMode]
+  );
 
-  const confirmAndLaunchAgent = useCallback((ag: AgentStatusInfo) => {
-    try {
-      const raw = localStorage.getItem("alpha.agentDisclosed.v1");
-      const disclosed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-      disclosed[ag.id] = true;
-      localStorage.setItem("alpha.agentDisclosed.v1", JSON.stringify(disclosed));
-    } catch {
-      // ignore
-    }
-    setAgentModalTarget(null);
-    setTerminalOpen(true);
-    setPendingTerminalLaunch({
-      title: ag.name,
-      command: ag.command,
-      args: ag.args,
-      nonce: Date.now() + Math.random(),
-    });
-  }, []);
+  const confirmAndLaunchAgent = useCallback(
+    (ag: AgentStatusInfo) => {
+      try {
+        const raw = localStorage.getItem("alpha.agentDisclosed.v1");
+        const disclosed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+        disclosed[ag.id] = true;
+        localStorage.setItem("alpha.agentDisclosed.v1", JSON.stringify(disclosed));
+      } catch {
+        // ignore
+      }
+      setAgentModalTarget(null);
+      if (settings.terminalMode === "system") {
+        openSystemTerminal(ag.resolvedPath ?? ag.command, ag.args);
+        return;
+      }
+      setTerminalOpen(true);
+      setPendingTerminalLaunch({
+        title: ag.name,
+        command: ag.command,
+        args: ag.args,
+        nonce: Date.now() + Math.random(),
+      });
+    },
+    [openSystemTerminal, settings.terminalMode]
+  );
 
   // Open Command Palette with optional initial query (e.g., "" or ">")
   useEffect(() => {
@@ -749,6 +786,10 @@ export function App() {
     const onOpenTerminal = (e: Event) => {
       const detail = (e as CustomEvent<{ title?: string; command?: string; args?: string[] }>)
         .detail;
+      if (settings.terminalMode === "system") {
+        openSystemTerminal(detail?.command, detail?.args);
+        return;
+      }
       setTerminalOpen(true);
       if (detail?.command) {
         setPendingTerminalLaunch({
@@ -764,7 +805,7 @@ export function App() {
       window.removeEventListener("alpha://open-palette", onOpenPalette);
       window.removeEventListener("alpha://open-terminal", onOpenTerminal);
     };
-  }, []);
+  }, [openSystemTerminal, settings.terminalMode]);
 
   // Listen for native macOS menu events (Close Tab ⌘W, Settings ⌘,)
   useEffect(() => {
@@ -786,7 +827,11 @@ export function App() {
       if (status && e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
         e.preventDefault();
         e.stopPropagation();
-        setTerminalOpen((v) => !v);
+        if (settings.terminalMode === "system" && !terminalOpen) {
+          openSystemTerminal();
+        } else {
+          setTerminalOpen((v) => !v);
+        }
         return;
       }
       if (e.key !== "Escape") return;
@@ -810,7 +855,7 @@ export function App() {
     };
     window.addEventListener("keydown", onCaptureKey, { capture: true });
     return () => window.removeEventListener("keydown", onCaptureKey, { capture: true });
-  }, [settingsOpen, paletteOpen, agentModalTarget, agentsDrawerOpen, status]);
+  }, [settingsOpen, paletteOpen, agentModalTarget, agentsDrawerOpen, status, settings.terminalMode, terminalOpen, openSystemTerminal]);
 
   // Unified Command Registry keyboard dispatcher
   useEffect(() => {
@@ -1539,6 +1584,7 @@ export function App() {
             open={terminalOpen}
             themeKey={`${settings.theme}-${settings.accent}`}
             pendingLaunch={pendingTerminalLaunch}
+            onOpenSystemTerminal={() => openSystemTerminal()}
             onClose={() => setTerminalOpen(false)}
             onError={handleError}
           />
@@ -1551,11 +1597,13 @@ export function App() {
           tab={agentsDrawerTab}
           status={status}
           agents={agents}
+          terminalMode={settings.terminalMode}
           busy={busy}
           onChangeTab={setAgentsDrawerTab}
           onClose={() => setAgentsDrawerOpen(false)}
           onRescanAgents={rescanAgents}
           onLaunchAgent={launchDetectedAgent}
+          onOpenSystemTerminal={() => openSystemTerminal()}
           onToggleTerminal={() => setTerminalOpen((v) => !v)}
           onOpenAgentSettings={() => {
             setSettingsSection("advanced");

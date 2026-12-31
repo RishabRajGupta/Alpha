@@ -266,6 +266,8 @@ export const alphaApi = {
   terminalClose: (sessionId: string) => call<void>("terminal_close", { sessionId }),
   terminalListRunning: () => call<TerminalSessionInfo[]>("terminal_list_running"),
   terminalCloseAll: () => call<void>("terminal_close_all"),
+  terminalOpenSystem: (command?: string, args?: string[]) =>
+    call<void>("terminal_open_system", { command, args }),
 
   // Coding Agents
   agentsDetect: (customCommands?: CustomAgentConfig[]) =>

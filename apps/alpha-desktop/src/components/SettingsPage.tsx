@@ -1599,10 +1599,29 @@ export function SettingsPage({
                     }
                   />
                 </SettingGroup>
-                <SettingGroup title="Coding Agents (Custom Terminal Commands)">
+                <SettingGroup title="Terminal & Coding Agents">
+                  <SettingRow
+                    title="Terminal Launcher"
+                    description="System Default Terminal opens macOS Terminal.app immediately; Built-in runs xterm inside Alpha."
+                    control={
+                      <select
+                        className="branch-select"
+                        value={settings.terminalMode}
+                        onChange={(e) =>
+                          set(
+                            "terminalMode",
+                            e.target.value as AlphaSettings["terminalMode"]
+                          )
+                        }
+                      >
+                        <option value="system">System Default Terminal (Recommended)</option>
+                        <option value="builtin">Built-in Alpha Terminal</option>
+                      </select>
+                    }
+                  />
                   <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
                     <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                      Configure extra CLI agents launched in a terminal tab. Each CLI manages its own login; Alpha stores no API keys.
+                      Configure extra CLI agents launched in your chosen terminal. Each CLI manages its own login; Alpha stores no API keys.
                     </span>
                     <form
                       onSubmit={(e) => {

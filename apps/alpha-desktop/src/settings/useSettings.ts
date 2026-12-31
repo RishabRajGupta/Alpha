@@ -58,7 +58,8 @@ export interface AlphaSettings {
   notifyCommits: boolean;
   notifyApprovals: boolean;
   notifySyncErrors: boolean;
-  // Agents
+  // Agents & Terminal
+  terminalMode: "system" | "builtin";
   customAgents: Array<{ id: string; name: string; command: string; args?: string[] }>;
 }
 
@@ -101,6 +102,7 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
   notifyCommits: true,
   notifyApprovals: true,
   notifySyncErrors: true,
+  terminalMode: "system",
   customAgents: [],
 };
 
@@ -127,7 +129,7 @@ export const SECTION_SETTING_KEYS: Record<SettingsSection, Array<keyof AlphaSett
   sync: ["autoSync", "autoSyncIntervalSecs", "pauseOnMetered"],
   notifications: ["notifyCommits", "notifyApprovals", "notifySyncErrors"],
   shortcuts: [],
-  advanced: ["customAgents"],
+  advanced: ["terminalMode", "customAgents"],
 };
 
 export function resetSettingsSection(

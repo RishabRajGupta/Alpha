@@ -8236,6 +8236,7 @@ pub fn run() {
             terminal::terminal_close,
             terminal::terminal_list_running,
             terminal::terminal_close_all,
+            terminal::terminal_open_system,
             agents::agents_detect,
         ])
         .run(tauri::generate_context!())

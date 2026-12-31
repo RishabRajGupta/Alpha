@@ -261,6 +261,7 @@ describe("Alpha Desktop UI Fixes", () => {
     const onLaunchAgent = vi.fn();
     const onOpenFile = vi.fn();
     const onChangeTab = vi.fn();
+    const onOpenSystemTerminal = vi.fn();
 
     const { rerender } = render(
       <AgentsDrawer
@@ -268,11 +269,13 @@ describe("Alpha Desktop UI Fixes", () => {
         tab="agents"
         status={{ ...MOCK_STATUS, changes: [{ path: "src/main.rs", status: "M" }] }}
         agents={[]}
+        terminalMode="system"
         busy={false}
         onChangeTab={onChangeTab}
         onClose={vi.fn()}
         onRescanAgents={vi.fn().mockResolvedValue(undefined)}
         onLaunchAgent={onLaunchAgent}
+        onOpenSystemTerminal={onOpenSystemTerminal}
         onToggleTerminal={vi.fn()}
         onOpenAgentSettings={vi.fn()}
         onOpenFile={onOpenFile}
@@ -284,6 +287,8 @@ describe("Alpha Desktop UI Fixes", () => {
     expect(screen.getByText("No coding agents found")).toBeInTheDocument();
     expect(screen.queryByText("Antigravity CLI")).not.toBeInTheDocument();
     expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Open System Terminal/i }));
+    expect(onOpenSystemTerminal).toHaveBeenCalledTimes(1);
 
     rerender(
       <AgentsDrawer

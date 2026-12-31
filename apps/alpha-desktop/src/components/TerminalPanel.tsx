@@ -18,6 +18,7 @@ interface Props {
   open: boolean;
   themeKey: string;
   pendingLaunch?: TerminalLaunchRequest | null;
+  onOpenSystemTerminal?: () => void;
   onClose: () => void;
   onError?: (title: string, err: unknown) => void;
 }
@@ -165,6 +166,7 @@ export function TerminalPanel({
   open,
   themeKey,
   pendingLaunch,
+  onOpenSystemTerminal,
   onClose,
   onError,
 }: Props) {
@@ -546,6 +548,16 @@ export function TerminalPanel({
           >
             Clear
           </Button>
+          {onOpenSystemTerminal && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={onOpenSystemTerminal}
+              tooltip="Open repository in your macOS/system default terminal"
+            >
+              System Terminal ↗
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onClick={onClose} tooltip="Hide Terminal (⌃`)" aria-label="Hide Terminal">
             ×
           </Button>

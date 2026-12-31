@@ -370,7 +370,7 @@ where
 
 fn read_loop_batched<R, F, E>(ctx: ReaderLoopCtx, mut reader: R, emit_output: F, emit_exit: E)
 where
-    R: Read,
+    R: Read + Send + 'static,
     F: Fn(String, Vec<u8>),
     E: Fn(String, Option<u32>),
 {
@@ -381,15 +381,33 @@ where
         unacked_bytes,
         child,
     } = ctx;
-    let mut buf = [0u8; 16 * 1024];
+
+    // Dedicated blocking reader -> bounded channel so interactive chunks flush on
+    // timeout instead of getting stranded in `pending` waiting for the next read.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+    let reader_closed = Arc::clone(&closed);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        while !reader_closed.load(Ordering::Acquire) {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
     let mut pending: Vec<u8> = Vec::with_capacity(BATCH_MAX_BYTES);
     let mut last_flush = Instant::now();
+    let flush_timeout = Duration::from_millis(8);
 
     loop {
         if closed.load(Ordering::Acquire) {
             break;
         }
-        // Apply backpressure when UI has >= 256 KiB unacknowledged output
         while unacked_bytes.load(Ordering::Acquire) >= MAX_UNACKED_BYTES {
             if closed.load(Ordering::Acquire) {
                 break;
@@ -406,17 +424,9 @@ where
             break;
         }
 
-        match reader.read(&mut buf) {
-            Ok(0) => {
-                if !pending.is_empty() {
-                    let chunk = std::mem::take(&mut pending);
-                    unacked_bytes.fetch_add(chunk.len(), Ordering::AcqRel);
-                    emit_output(session_id.clone(), chunk);
-                }
-                break;
-            }
-            Ok(n) => {
-                pending.extend_from_slice(&buf[..n]);
+        match rx.recv_timeout(flush_timeout) {
+            Ok(data) => {
+                pending.extend_from_slice(&data);
                 if pending.len() >= BATCH_MAX_BYTES || last_flush.elapsed() >= BATCH_WINDOW {
                     let chunk = std::mem::take(&mut pending);
                     unacked_bytes.fetch_add(chunk.len(), Ordering::AcqRel);
@@ -424,7 +434,15 @@ where
                     last_flush = Instant::now();
                 }
             }
-            Err(_) => {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if !pending.is_empty() {
+                    let chunk = std::mem::take(&mut pending);
+                    unacked_bytes.fetch_add(chunk.len(), Ordering::AcqRel);
+                    emit_output(session_id.clone(), chunk);
+                    last_flush = Instant::now();
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 if !pending.is_empty() {
                     let chunk = std::mem::take(&mut pending);
                     unacked_bytes.fetch_add(chunk.len(), Ordering::AcqRel);
@@ -556,6 +574,175 @@ pub async fn terminal_list_running(app: AppHandle) -> Result<Vec<TerminalSession
     mgr.list_sessions()
 }
 
+fn posix_single_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn validate_system_command(cmd: &str) -> Result<String, ApiError> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || ";|&$`><*?()[]{}".contains(c))
+    {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-TERM-010: invalid terminal command",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn open_system_terminal_blocking(
+    repo_path: &Path,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+) -> Result<(), ApiError> {
+    let validated_cmd = match command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => Some(validate_system_command(c)?),
+        None => None,
+    };
+    let extra_args = args.unwrap_or_default();
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(program) = validated_cmd {
+            let mut exec_parts = Vec::with_capacity(1 + extra_args.len());
+            exec_parts.push(posix_single_quote(&program));
+            for a in &extra_args {
+                exec_parts.push(posix_single_quote(a));
+            }
+            let seq = NEXT_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+            let script_path = std::env::temp_dir()
+                .join(format!("alpha-term-{}-{seq}.command", std::process::id()));
+            let cd_target = posix_single_quote(&repo_path.to_string_lossy());
+            let script_body = format!(
+                "#!/bin/sh\nrm -f -- \"$0\"\ncd {cd_target} || exit 1\nexec {}\n",
+                exec_parts.join(" ")
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o700)
+                    .open(&script_path)
+                    .map_err(|e| {
+                        ApiError::from_msg(format!(
+                            "ALPHA-E-TERM-011: failed to stage launcher: {e}"
+                        ))
+                    })?;
+                file.write_all(script_body.as_bytes()).map_err(|e| {
+                    ApiError::from_msg(format!("ALPHA-E-TERM-011: failed to write launcher: {e}"))
+                })?;
+            }
+            let status = std::process::Command::new("open")
+                .arg("-a")
+                .arg("Terminal")
+                .arg(&script_path)
+                .status()
+                .map_err(|e| {
+                    ApiError::from_msg(format!(
+                        "ALPHA-E-TERM-012: failed to open Terminal.app: {e}"
+                    ))
+                })?;
+            if !status.success() {
+                let _ = std::fs::remove_file(&script_path);
+                return Err(ApiError::from_msg(
+                    "ALPHA-E-TERM-012: macOS open -a Terminal exited non-zero",
+                ));
+            }
+        } else {
+            let status = std::process::Command::new("open")
+                .arg("-a")
+                .arg("Terminal")
+                .arg(repo_path)
+                .status()
+                .map_err(|e| {
+                    ApiError::from_msg(format!(
+                        "ALPHA-E-TERM-012: failed to open Terminal.app: {e}"
+                    ))
+                })?;
+            if !status.success() {
+                return Err(ApiError::from_msg(
+                    "ALPHA-E-TERM-012: macOS open -a Terminal exited non-zero",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let candidates = [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "kitty",
+            "alacritty",
+            "xterm",
+        ];
+        for bin in candidates {
+            let mut proc = std::process::Command::new(bin);
+            proc.current_dir(repo_path);
+            if let Some(ref program) = validated_cmd {
+                if bin == "gnome-terminal" {
+                    proc.arg("--").arg(program).args(&extra_args);
+                } else {
+                    proc.arg("-e").arg(program).args(&extra_args);
+                }
+            }
+            if proc.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        return Err(ApiError::from_msg(
+            "ALPHA-E-TERM-012: no supported system terminal found",
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        let mut proc = std::process::Command::new("cmd");
+        proc.current_dir(repo_path).arg("/C").arg("start");
+        if let Some(program) = validated_cmd {
+            proc.arg("cmd").arg("/K").arg(program).args(&extra_args);
+        } else {
+            proc.arg("cmd.exe");
+        }
+        proc.spawn().map_err(|e| {
+            ApiError::from_msg(format!("ALPHA-E-TERM-012: failed to launch cmd.exe: {e}"))
+        })?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn terminal_open_system(
+    app: AppHandle,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+) -> Result<(), ApiError> {
+    let repo_path = require_repo_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open_system_terminal_blocking(&repo_path, command, args)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-TERM-009: {e}")))?
+}
+
 #[tauri::command]
 pub async fn terminal_close_all(app: AppHandle) -> Result<(), ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -601,5 +788,13 @@ mod tests {
             assert!(joined.contains(&"claude".to_string()));
             assert!(joined.contains(&"file with spaces.rs".to_string()));
         }
+    }
+
+    #[test]
+    fn posix_single_quote_and_command_validation_block_injection() {
+        assert_eq!(posix_single_quote("/tmp/a'b $(rm)"), "'/tmp/a'\\''b $(rm)'");
+        assert!(validate_system_command("/opt/homebrew/bin/claude").is_ok());
+        assert!(validate_system_command("claude; rm -rf /").is_err());
+        assert!(validate_system_command("$(whoami)").is_err());
     }
 }
