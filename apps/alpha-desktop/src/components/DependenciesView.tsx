@@ -24,6 +24,7 @@ function truncateMapLabel(text: string, maxLen = 22): string {
   const keep = Math.floor((maxLen - 1) / 2);
   return `${text.slice(0, keep)}…${text.slice(-(maxLen - 1 - keep))}`;
 }
+
 function langBucket(name: string): LangBucket {
   const lower = name.toLowerCase();
   if (lower.endsWith(".rs")) return "rust";
@@ -73,10 +74,160 @@ interface RenderItem {
   node?: DepNode;
 }
 
+interface GroupFrame {
+  group: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  count: number;
+}
+
 interface RenderEdge {
   from: string;
   to: string;
+  count: number;
   circular: boolean;
+  isGroupPair: boolean;
+}
+
+/**
+ * Compute layered group placement by dependency direction:
+ * users (callers) at the top, foundations (callees) at the bottom,
+ * cycles grouped in the same SCC/layer, and barycenter-ordered to reduce crossings.
+ */
+function assignLayeredGroups(
+  groupKeys: string[],
+  groupLinks: Array<{ from: string; to: string }>
+): string[][] {
+  const keyToIdx = new Map<string, number>();
+  groupKeys.forEach((k, i) => keyToIdx.set(k, i));
+
+  const adj: number[][] = groupKeys.map(() => []);
+  for (const l of groupLinks) {
+    const u = keyToIdx.get(l.from);
+    const v = keyToIdx.get(l.to);
+    if (u !== undefined && v !== undefined && u !== v) {
+      if (!adj[u].includes(v)) adj[u].push(v);
+    }
+  }
+
+  // Tarjan's SCC so cyclic groups stay in the same layer
+  let index = 0;
+  const indices = new Array<number>(groupKeys.length).fill(-1);
+  const lowlink = new Array<number>(groupKeys.length).fill(0);
+  const onStack = new Array<boolean>(groupKeys.length).fill(false);
+  const stack: number[] = [];
+  const sccs: number[][] = [];
+  const nodeToScc = new Array<number>(groupKeys.length).fill(0);
+
+  const strongConnect = (v: number) => {
+    indices[v] = index;
+    lowlink[v] = index;
+    index++;
+    stack.push(v);
+    onStack[v] = true;
+    for (const w of adj[v]) {
+      if (indices[w] === -1) {
+        strongConnect(w);
+        lowlink[v] = Math.min(lowlink[v], lowlink[w]);
+      } else if (onStack[w]) {
+        lowlink[v] = Math.min(lowlink[v], indices[w]);
+      }
+    }
+    if (lowlink[v] === indices[v]) {
+      const comp: number[] = [];
+      while (true) {
+        const w = stack.pop()!;
+        onStack[w] = false;
+        nodeToScc[w] = sccs.length;
+        comp.push(w);
+        if (w === v) break;
+      }
+      sccs.push(comp);
+    }
+  };
+
+  for (let i = 0; i < groupKeys.length; i++) {
+    if (indices[i] === -1) strongConnect(i);
+  }
+
+  // Condensation DAG edges: u_scc -> v_scc (user -> foundation)
+  const sccAdj: Set<number>[] = sccs.map(() => new Set<number>());
+  const inDeg = new Array<number>(sccs.length).fill(0);
+  for (let u = 0; u < groupKeys.length; u++) {
+    for (const v of adj[u]) {
+      const su = nodeToScc[u];
+      const sv = nodeToScc[v];
+      if (su !== sv && !sccAdj[su].has(sv)) {
+        sccAdj[su].add(sv);
+        inDeg[sv]++;
+      }
+    }
+  }
+
+  // Longest-path layer assignment from top-level users (inDeg === 0)
+  const sccLayer = new Array<number>(sccs.length).fill(0);
+  const queue: number[] = [];
+  const remInDeg = [...inDeg];
+  for (let s = 0; s < sccs.length; s++) {
+    if (remInDeg[s] === 0) queue.push(s);
+  }
+  while (queue.length > 0) {
+    const u = queue.shift()!;
+    for (const v of sccAdj[u]) {
+      sccLayer[v] = Math.max(sccLayer[v], sccLayer[u] + 1);
+      remInDeg[v]--;
+      if (remInDeg[v] === 0) queue.push(v);
+    }
+  }
+
+  const maxLayer = sccLayer.reduce((m, l) => Math.max(m, l), 0);
+  const layers: string[][] = Array.from({ length: maxLayer + 1 }, () => []);
+  sccs.forEach((comp, sIdx) => {
+    const l = sccLayer[sIdx];
+    const sortedNames = comp.map((ni) => groupKeys[ni]).sort();
+    layers[l].push(...sortedNames);
+  });
+
+  // Barycenter passes to minimize crossings across adjacent layers
+  const revAdj: number[][] = groupKeys.map(() => []);
+  for (let u = 0; u < groupKeys.length; u++) {
+    for (const v of adj[u]) revAdj[v].push(u);
+  }
+
+  for (let pass = 0; pass < 3; pass++) {
+    // Top-down pass
+    for (let l = 1; l < layers.length; l++) {
+      const prevPos = new Map<string, number>();
+      layers[l - 1].forEach((k, idx) => prevPos.set(k, idx));
+      layers[l].sort((a, b) => {
+        const bary = (k: string) => {
+          const ni = keyToIdx.get(k)!;
+          const preds = revAdj[ni].map((p) => prevPos.get(groupKeys[p])).filter((v): v is number => v !== undefined);
+          if (preds.length === 0) return Number.MAX_SAFE_INTEGER;
+          return preds.reduce((s, x) => s + x, 0) / preds.length;
+        };
+        return bary(a) - bary(b) || a.localeCompare(b);
+      });
+    }
+    // Bottom-up pass
+    for (let l = layers.length - 2; l >= 0; l--) {
+      const nextPos = new Map<string, number>();
+      layers[l + 1].forEach((k, idx) => nextPos.set(k, idx));
+      layers[l].sort((a, b) => {
+        const bary = (k: string) => {
+          const ni = keyToIdx.get(k)!;
+          const succs = adj[ni].map((s) => nextPos.get(groupKeys[s])).filter((v): v is number => v !== undefined);
+          if (succs.length === 0) return Number.MAX_SAFE_INTEGER;
+          return succs.reduce((s, x) => s + x, 0) / succs.length;
+        };
+        return bary(a) - bary(b) || a.localeCompare(b);
+      });
+    }
+  }
+
+  return layers.filter((l) => l.length > 0);
 }
 
 export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
@@ -106,11 +257,15 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
+  const [viewportSize, setViewportSize] = useState({ width: 960, height: 640 });
   const viewportRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
+  const viewportSizeRef = useRef(viewportSize);
   zoomRef.current = zoom;
   panRef.current = pan;
+  viewportSizeRef.current = viewportSize;
+
   const dragRef = useRef({
     active: false,
     moved: false,
@@ -120,14 +275,28 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     startPanY: 0,
   });
 
-  const BASE_W = 1000;
-  const BASE_H = 660;
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ width: rect.width, height: rect.height });
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const applyZoom = useCallback((nextZoomRaw: number, clientX?: number, clientY?: number) => {
     const oldZoom = zoomRef.current;
     const oldPan = panRef.current;
-    const nextZoom = Math.max(0.3, Math.min(3.5, Number(nextZoomRaw.toFixed(3))));
+    const nextZoom = Math.max(0.25, Math.min(3.5, Number(nextZoomRaw.toFixed(3))));
     if (nextZoom === oldZoom) return;
+    const vw = viewportSizeRef.current.width || 960;
+    const vh = viewportSizeRef.current.height || 640;
     const rect = viewportRef.current?.getBoundingClientRect();
     let nx = 0.5;
     let ny = 0.5;
@@ -135,10 +304,10 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
       nx = (clientX - rect.left) / rect.width;
       ny = (clientY - rect.top) / rect.height;
     }
-    const oldW = BASE_W / oldZoom;
-    const oldH = BASE_H / oldZoom;
-    const newW = BASE_W / nextZoom;
-    const newH = BASE_H / nextZoom;
+    const oldW = vw / oldZoom;
+    const oldH = vh / oldZoom;
+    const newW = vw / nextZoom;
+    const newH = vh / nextZoom;
     const wx = oldPan.x + nx * oldW;
     const wy = oldPan.y + ny * oldH;
     const nextPan = {
@@ -220,8 +389,10 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
       if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15) {
         const rect = el.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
-          const scaleX = BASE_W / zoomRef.current / rect.width;
-          const scaleY = BASE_H / zoomRef.current / rect.height;
+          const vw = viewportSizeRef.current.width || rect.width;
+          const vh = viewportSizeRef.current.height || rect.height;
+          const scaleX = vw / zoomRef.current / rect.width;
+          const scaleY = vh / zoomRef.current / rect.height;
           const nextPan = {
             x: panRef.current.x + e.deltaX * scaleX,
             y: panRef.current.y + e.deltaY * scaleY,
@@ -326,115 +497,149 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     return expandedGroups;
   }, [filter, focusNodeIds, filteredNodes, expandedGroups]);
 
-  // Compute dynamic non-overlapping layout for collapsed group nodes + expanded file nodes
-  const { renderItems, renderEdges } = useMemo(() => {
+  // Layered layout by dependency direction + titled boxes for expanded groups
+  const { renderItems, groupFrames, renderEdges } = useMemo(() => {
     if (!graph || filteredNodes.length === 0) {
-      return { renderItems: [] as RenderItem[], renderEdges: [] as RenderEdge[] };
+      return {
+        renderItems: [] as RenderItem[],
+        groupFrames: [] as GroupFrame[],
+        renderEdges: [] as RenderEdge[],
+      };
     }
+
     const byGroup = new Map<string, DepNode[]>();
+    const nodeGroupMap = new Map<string, string>();
     for (const n of filteredNodes) {
       const g = crateOrFolderGroup(n);
+      nodeGroupMap.set(n.id, g);
       const arr = byGroup.get(g) ?? [];
       arr.push(n);
       byGroup.set(g, arr);
     }
     const groupKeys = Array.from(byGroup.keys()).sort();
 
-    // Precompute bounding box for each group so expanded groups never overlap neighbors
-    const groupBoxes = groupKeys.map((gKey) => {
+    // Group-level directed edges for topological layering
+    const groupLinks: Array<{ from: string; to: string }> = [];
+    for (const e of graph.edges) {
+      const gf = nodeGroupMap.get(e.from);
+      const gt = nodeGroupMap.get(e.to);
+      if (gf && gt && gf !== gt) {
+        groupLinks.push({ from: gf, to: gt });
+      }
+    }
+
+    const layers = assignLayeredGroups(groupKeys, groupLinks);
+
+    // Precompute box size per group
+    const boxMap = new Map<
+      string,
+      {
+        gKey: string;
+        groupNodes: DepNode[];
+        isExpanded: boolean;
+        w: number;
+        h: number;
+        localCols: number;
+        spacingX: number;
+        spacingY: number;
+      }
+    >();
+
+    for (const gKey of groupKeys) {
       const groupNodes = byGroup.get(gKey) ?? [];
       const isExpanded = effectiveExpandedGroups.has(gKey);
       if (!isExpanded) {
         const shortName = gKey === "." ? "(root)" : gKey.replace(/^crates\//, "").replace(/^apps\//, "");
         const lbl = `${shortName} (${groupNodes.length})`;
-        const w = Math.max(150, lbl.length * 7.2 + 36);
-        const h = 92;
-        return { gKey, groupNodes, isExpanded, w, h, localCols: 1, localRows: 1, spacingX: 0, spacingY: 0 };
-      }
-      const localCols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(groupNodes.length))));
-      const localRows = Math.ceil(groupNodes.length / localCols);
-      const maxLblLen = groupNodes.reduce((m, n) => Math.max(m, nodeDisplayLabel(n).length), 8);
-      const spacingX = Math.max(168, maxLblLen * 7.2 + 28);
-      const spacingY = 66;
-      const w = localCols * spacingX + 48;
-      const h = localRows * spacingY + 56;
-      return { gKey, groupNodes, isExpanded, w, h, localCols, localRows, spacingX, spacingY };
-    });
-
-    // Shelf-pack group boxes into rows with generous gaps
-    const maxRowWidth = Math.max(
-      980,
-      ...groupBoxes.map((b) => b.w + 48)
-    );
-    const gapX = 44;
-    const gapY = 44;
-    let curX = 0;
-    let curY = 0;
-    let rowH = 0;
-    const placedBoxes = groupBoxes.map((box) => {
-      if (curX > 0 && curX + box.w > maxRowWidth) {
-        curX = 0;
-        curY += rowH + gapY;
-        rowH = 0;
-      }
-      const x = curX;
-      const y = curY;
-      curX += box.w + gapX;
-      rowH = Math.max(rowH, box.h);
-      return { ...box, x, y };
-    });
-
-    const items: RenderItem[] = [];
-    const nodeToRenderId = new Map<string, string>();
-
-    for (const box of placedBoxes) {
-      const gx = box.x + box.w / 2;
-      const gy = box.y + box.h / 2;
-      if (!box.isExpanded) {
-        const gid = `group:${box.gKey}`;
-        const anyCycle = box.groupNodes.some((n) => n.inCycle);
-        const shortName = box.gKey === "." ? "(root)" : box.gKey.replace(/^crates\//, "").replace(/^apps\//, "");
-        items.push({
-          kind: "group",
-          id: gid,
-          label: `${shortName} (${box.groupNodes.length})`,
-          sublabel: box.gKey,
-          group: box.gKey,
-          x: gx,
-          y: gy,
-          r: Math.min(22, 12 + Math.sqrt(box.groupNodes.length) * 2.2),
-          color: anyCycle ? "#f43f5e" : "#6366f1",
-          inCycle: anyCycle,
-          count: box.groupNodes.length,
-        });
-        for (const n of box.groupNodes) {
-          nodeToRenderId.set(n.id, gid);
-        }
+        const w = Math.max(150, lbl.length * 7.2 + 32);
+        const h = 84;
+        boxMap.set(gKey, { gKey, groupNodes, isExpanded, w, h, localCols: 1, spacingX: 0, spacingY: 0 });
       } else {
-        box.groupNodes.forEach((node, i) => {
-          const lc = i % box.localCols;
-          const lr = Math.floor(i / box.localCols);
-          const nx = box.x + 24 + box.spacingX * (lc + 0.5);
-          const ny = box.y + 24 + box.spacingY * (lr + 0.45);
-          const r = Math.min(9, 5 + node.dependentsCount * 0.45);
-          items.push({
-            kind: "file",
-            id: node.id,
-            label: nodeDisplayLabel(node),
-            sublabel: node.id,
-            group: box.gKey,
-            x: nx,
-            y: ny,
-            r,
-            color: node.inCycle ? "#f43f5e" : langColor(node.name),
-            inCycle: node.inCycle,
-            node,
-          });
-          nodeToRenderId.set(node.id, node.id);
-        });
+        const localCols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(groupNodes.length))));
+        const localRows = Math.ceil(groupNodes.length / localCols);
+        const maxLblLen = groupNodes.reduce((m, n) => Math.max(m, nodeDisplayLabel(n).length), 8);
+        const spacingX = Math.max(176, maxLblLen * 7.4 + 32);
+        const spacingY = 66;
+        const w = Math.max(220, localCols * spacingX + 40);
+        const h = localRows * spacingY + 68;
+        boxMap.set(gKey, { gKey, groupNodes, isExpanded, w, h, localCols, spacingX, spacingY });
       }
     }
 
+    // Place each layer centered horizontally, stacking layers vertically with generous room
+    const gapX = 38;
+    const gapY = 58;
+    const items: RenderItem[] = [];
+    const frames: GroupFrame[] = [];
+    const nodeToRenderId = new Map<string, string>();
+
+    let curY = 24;
+    for (const layerKeys of layers) {
+      const layerBoxes = layerKeys.map((k) => boxMap.get(k)!).filter(Boolean);
+      const totalW = layerBoxes.reduce((s, b) => s + b.w, 0) + Math.max(0, layerBoxes.length - 1) * gapX;
+      const layerH = layerBoxes.reduce((m, b) => Math.max(m, b.h), 0);
+      let curX = -totalW / 2;
+
+      for (const box of layerBoxes) {
+        const bx = curX;
+        const by = curY + (layerH - box.h) / 2;
+        if (!box.isExpanded) {
+          const gid = `group:${box.gKey}`;
+          const anyCycle = box.groupNodes.some((n) => n.inCycle);
+          const shortName = box.gKey === "." ? "(root)" : box.gKey.replace(/^crates\//, "").replace(/^apps\//, "");
+          items.push({
+            kind: "group",
+            id: gid,
+            label: `${shortName} (${box.groupNodes.length})`,
+            sublabel: box.gKey,
+            group: box.gKey,
+            x: bx + box.w / 2,
+            y: by + box.h / 2 - 6,
+            r: Math.min(20, 11 + Math.sqrt(box.groupNodes.length) * 2),
+            color: anyCycle ? "#f43f5e" : "#6366f1",
+            inCycle: anyCycle,
+            count: box.groupNodes.length,
+          });
+          for (const n of box.groupNodes) {
+            nodeToRenderId.set(n.id, gid);
+          }
+        } else {
+          frames.push({
+            group: box.gKey,
+            x: bx,
+            y: by,
+            w: box.w,
+            h: box.h,
+            count: box.groupNodes.length,
+          });
+          box.groupNodes.forEach((node, i) => {
+            const lc = i % box.localCols;
+            const lr = Math.floor(i / box.localCols);
+            const nx = bx + 20 + box.spacingX * (lc + 0.5);
+            const ny = by + 38 + box.spacingY * (lr + 0.4);
+            const r = Math.min(9, 5 + node.dependentsCount * 0.45);
+            items.push({
+              kind: "file",
+              id: node.id,
+              label: nodeDisplayLabel(node),
+              sublabel: node.id,
+              group: box.gKey,
+              x: nx,
+              y: ny,
+              r,
+              color: node.inCycle ? "#f43f5e" : langColor(node.name),
+              inCycle: node.inCycle,
+              node,
+            });
+            nodeToRenderId.set(node.id, node.id);
+          });
+        }
+        curX += box.w + gapX;
+      }
+      curY += layerH + gapY;
+    }
+
+    // Aggregate edges between rendered items
     const edgeMap = new Map<string, RenderEdge>();
     for (const e of graph.edges) {
       const from = nodeToRenderId.get(e.from);
@@ -443,13 +648,20 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
       const key = `${from}->${to}`;
       const existing = edgeMap.get(key);
       if (existing) {
+        existing.count += 1;
         if (e.circular) existing.circular = true;
       } else {
-        edgeMap.set(key, { from, to, circular: e.circular });
+        edgeMap.set(key, {
+          from,
+          to,
+          count: 1,
+          circular: e.circular,
+          isGroupPair: from.startsWith("group:") && to.startsWith("group:"),
+        });
       }
     }
 
-    return { renderItems: items, renderEdges: Array.from(edgeMap.values()) };
+    return { renderItems: items, groupFrames: frames, renderEdges: Array.from(edgeMap.values()) };
   }, [graph, filteredNodes, effectiveExpandedGroups, nodeDisplayLabel]);
 
   const itemById = useMemo(() => {
@@ -468,16 +680,25 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     let maxX = -Infinity;
     let maxY = -Infinity;
     for (const it of renderItems) {
-      minX = Math.min(minX, it.x - 70);
-      maxX = Math.max(maxX, it.x + 70);
-      minY = Math.min(minY, it.y - 36);
-      maxY = Math.max(maxY, it.y + 44);
+      const padX = Math.max(75, it.label.length * 4 + 18);
+      minX = Math.min(minX, it.x - padX);
+      maxX = Math.max(maxX, it.x + padX);
+      minY = Math.min(minY, it.y - it.r - 18);
+      maxY = Math.max(maxY, it.y + it.r + 34);
     }
-    const spanW = Math.max(120, maxX - minX);
-    const spanH = Math.max(120, maxY - minY);
-    const nextZoom = Math.max(0.3, Math.min(2.2, Math.min(BASE_W / spanW, BASE_H / spanH) * 0.9));
-    const viewW = BASE_W / nextZoom;
-    const viewH = BASE_H / nextZoom;
+    for (const fr of groupFrames) {
+      minX = Math.min(minX, fr.x - 16);
+      maxX = Math.max(maxX, fr.x + fr.w + 16);
+      minY = Math.min(minY, fr.y - 16);
+      maxY = Math.max(maxY, fr.y + fr.h + 16);
+    }
+    const vw = viewportSizeRef.current.width || 960;
+    const vh = viewportSizeRef.current.height || 640;
+    const spanW = Math.max(160, maxX - minX);
+    const spanH = Math.max(160, maxY - minY);
+    const nextZoom = Math.max(0.25, Math.min(1.6, Math.min(vw / spanW, vh / spanH) * 0.92));
+    const viewW = vw / nextZoom;
+    const viewH = vh / nextZoom;
     const nextPan = {
       x: minX + spanW / 2 - viewW / 2,
       y: minY + spanH / 2 - viewH / 2,
@@ -486,7 +707,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     panRef.current = nextPan;
     setZoom(nextZoom);
     setPan(nextPan);
-  }, [renderItems, resetView]);
+  }, [renderItems, groupFrames, resetView]);
 
   const selectFileNode = useCallback(
     (nodeId: string) => {
@@ -506,12 +727,13 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     [graph]
   );
 
-  // Fit graph automatically when graph loads or groups expand/collapse
+  // Fit graph automatically when graph loads, groups expand/collapse, or canvas width changes
   useEffect(() => {
     if (renderItems.length > 0) {
       fitToScreen();
     }
-  }, [renderItems.length, fitToScreen]);
+  }, [renderItems.length, groupFrames.length, viewportSize.width, fitToScreen]);
+
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedId) ?? null,
     [graph, selectedId]
@@ -528,6 +750,19 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
   }, [graph, selectedId]);
 
   const blastSet = useMemo(() => new Set(selectedNode?.blastRadius ?? []), [selectedNode]);
+
+  const activeId = hoveredId ?? selectedId;
+
+  // Connected item IDs for the currently hovered/selected node (both file and group level)
+  const activeConnectedIds = useMemo(() => {
+    const out = new Set<string>();
+    if (!activeId) return out;
+    for (const e of renderEdges) {
+      if (e.from === activeId) out.add(e.to);
+      if (e.to === activeId) out.add(e.from);
+    }
+    return out;
+  }, [activeId, renderEdges]);
 
   const cycleNodes = useMemo(
     () => (graph?.nodes ?? []).filter((n) => n.inCycle).sort((a, b) => a.id.localeCompare(b.id)),
@@ -557,6 +792,15 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
       window.dispatchEvent(new CustomEvent("alpha://open-file", { detail: { path: relPath } }));
     }
   };
+
+  // Guarantee labels never render below 11px on screen regardless of zoom
+  const svgLabelFontSize = Math.max(11, Math.ceil(11 / Math.max(0.25, zoom)));
+
+  const toggleBtnStyle = (on: boolean): React.CSSProperties => ({
+    border: on ? "1px solid var(--accent)" : "1px solid var(--border-hairline)",
+    background: on ? "var(--accent-bg)" : "var(--bg-input)",
+    color: on ? "var(--text-primary)" : "var(--text-secondary)",
+  });
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
@@ -605,10 +849,20 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
             />
             <Button
               size="sm"
-              variant={includeDotFolders ? "primary" : "secondary"}
+              variant="secondary"
+              aria-pressed={includeDotFolders}
+              style={toggleBtnStyle(includeDotFolders)}
               onClick={() => setIncludeDotFolders((v) => !v)}
               tooltip="Include hidden dot-folders such as .agents/"
             >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: includeDotFolders ? "var(--accent)" : "var(--text-disabled)",
+                }}
+              />
               Dot-folders
             </Button>
             <Button
@@ -638,10 +892,20 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
             </Button>
             <Button
               size="sm"
-              variant={inspectorOpen ? "primary" : "secondary"}
+              variant="secondary"
+              aria-pressed={inspectorOpen}
+              style={toggleBtnStyle(inspectorOpen)}
               onClick={() => setInspectorOpen((v) => !v)}
               tooltip="Toggle Inspector panel"
             >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: inspectorOpen ? "var(--accent)" : "var(--text-disabled)",
+                }}
+              />
               Inspector
             </Button>
           </>
@@ -662,7 +926,11 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
             cursor: isPanning ? "grabbing" : "grab",
           }}
           onMouseDown={(e) => {
-            if ((e.target as HTMLElement).closest("[data-node-id]") || (e.target as HTMLElement).closest("[data-hud]")) {
+            if (
+              (e.target as HTMLElement).closest("[data-node-id]") ||
+              (e.target as HTMLElement).closest("[data-hud]") ||
+              (e.target as HTMLElement).closest("[data-group-collapse]")
+            ) {
               return;
             }
             e.preventDefault();
@@ -685,8 +953,10 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
             if (Math.abs(dxPx) > 3 || Math.abs(dyPx) > 3) {
               dragRef.current.moved = true;
             }
-            const scaleX = BASE_W / zoomRef.current / rect.width;
-            const scaleY = BASE_H / zoomRef.current / rect.height;
+            const vw = viewportSizeRef.current.width || rect.width;
+            const vh = viewportSizeRef.current.height || rect.height;
+            const scaleX = vw / zoomRef.current / rect.width;
+            const scaleY = vh / zoomRef.current / rect.height;
             const nextPan = {
               x: dragRef.current.startPanX - dxPx * scaleX,
               y: dragRef.current.startPanY - dyPx * scaleY,
@@ -709,7 +979,8 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
             }
             if (
               !(e.target as HTMLElement).closest("[data-node-id]") &&
-              !(e.target as HTMLElement).closest("[data-hud]")
+              !(e.target as HTMLElement).closest("[data-hud]") &&
+              !(e.target as HTMLElement).closest("[data-group-collapse]")
             ) {
               setSelectedId(null);
             }
@@ -743,7 +1014,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
             <svg
               width="100%"
               height="100%"
-              viewBox={`${pan.x} ${pan.y} ${BASE_W / zoom} ${BASE_H / zoom}`}
+              viewBox={`${pan.x} ${pan.y} ${viewportSize.width / zoom} ${viewportSize.height / zoom}`}
               shapeRendering="geometricPrecision"
               style={{ display: "block", userSelect: "none" }}
             >
@@ -753,14 +1024,14 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                   viewBox="0 0 10 10"
                   refX="8"
                   refY="5"
-                  markerWidth="6.5"
-                  markerHeight="6.5"
+                  markerWidth="6"
+                  markerHeight="6"
                   orient="auto"
                 >
                   <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--svg-edge)" />
                 </marker>
                 <marker
-                  id="arrow-active"
+                  id="arrow-import"
                   viewBox="0 0 10 10"
                   refX="8"
                   refY="5"
@@ -768,7 +1039,18 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                   markerHeight="7"
                   orient="auto"
                 >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#6366f1" />
+                </marker>
+                <marker
+                  id="arrow-dependent"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto"
+                >
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#10b981" />
                 </marker>
                 <marker
                   id="arrow-cycle"
@@ -783,11 +1065,88 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                 </marker>
               </defs>
 
+              {/* Expanded group titled boxes */}
+              <g>
+                {groupFrames.map((fr) => {
+                  const titleText = `${fr.group} (${fr.count})`;
+                  return (
+                    <g key={`frame-${fr.group}`}>
+                      <rect
+                        x={fr.x}
+                        y={fr.y}
+                        width={fr.w}
+                        height={fr.h}
+                        rx={10}
+                        fill="var(--bg-elevated)"
+                        fillOpacity={0.55}
+                        stroke="var(--border-strong)"
+                        strokeWidth={1.2}
+                      />
+                      <text
+                        x={fr.x + 12}
+                        y={fr.y + 20}
+                        fill="var(--text-primary)"
+                        fontSize={svgLabelFontSize}
+                        fontWeight={600}
+                        fontFamily="var(--font-mono)"
+                      >
+                        {titleText}
+                      </text>
+                      <g
+                        data-group-collapse={fr.group}
+                        style={{ cursor: "pointer" }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedGroups((prev) => {
+                            const next = new Set(prev);
+                            next.delete(fr.group);
+                            return next;
+                          });
+                        }}
+                      >
+                        <title>Collapse {fr.group}</title>
+                        <rect
+                          x={fr.x + fr.w - 30}
+                          y={fr.y + 6}
+                          width={22}
+                          height={20}
+                          rx={5}
+                          fill="var(--bg-input)"
+                          stroke="var(--border-hairline)"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={fr.x + fr.w - 19}
+                          y={fr.y + 20}
+                          textAnchor="middle"
+                          fill="var(--text-secondary)"
+                          fontSize={13}
+                          fontWeight={600}
+                        >
+                          −
+                        </text>
+                      </g>
+                    </g>
+                  );
+                })}
+              </g>
+
+              {/* Edges */}
               <g>
                 {renderEdges.map((edge, idx) => {
+                  const isImportOfActive = activeId !== null && edge.from === activeId;
+                  const isDependentOfActive = activeId !== null && edge.to === activeId;
+                  const isConnected = isImportOfActive || isDependentOfActive;
+
+                  // File-level lines stay hidden until hover or selection
+                  if (!edge.isGroupPair && !isConnected) {
+                    return null;
+                  }
+
                   const p1 = itemById.get(edge.from);
                   const p2 = itemById.get(edge.to);
                   if (!p1 || !p2) return null;
+
                   const dx = p2.x - p1.x;
                   const dy = p2.y - p1.y;
                   const dist = Math.hypot(dx, dy) || 1;
@@ -797,49 +1156,76 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                   const sy = p1.y + uy * (p1.r + 3);
                   const ex = p2.x - ux * (p2.r + 6);
                   const ey = p2.y - uy * (p2.r + 6);
-                  const mx = (sx + ex) / 2 - uy * 18;
-                  const my = (sy + ey) / 2 + ux * 18;
-                  const isConnected =
-                    selectedId !== null && (edge.from === selectedId || edge.to === selectedId);
-                  const dimmed = selectedId !== null && !isConnected;
-                  const stroke = edge.circular
+                  const mx = (sx + ex) / 2 - uy * 16;
+                  const my = (sy + ey) / 2 + ux * 16;
+
+                  const dimmed = activeId !== null && !isConnected;
+                  const stroke = edge.circular && isConnected
                     ? "#e11d48"
+                    : isImportOfActive
+                      ? "#6366f1"
+                      : isDependentOfActive
+                        ? "#10b981"
+                        : edge.circular
+                          ? "#e11d48"
+                          : "var(--svg-edge)";
+
+                  const strokeWidth = isConnected
+                    ? 2.1
+                    : edge.isGroupPair
+                      ? Math.min(5, 1 + Math.log2(edge.count + 1) * 1.05)
+                      : 1.2;
+
+                  const strokeOpacity = dimmed
+                    ? 0.08
                     : isConnected
-                      ? "var(--accent)"
-                      : "var(--svg-edge)";
+                      ? 0.95
+                      : edge.circular
+                        ? 0.45
+                        : 0.22;
+
                   return (
                     <path
                       key={`${edge.from}->${edge.to}-${idx}`}
                       d={`M ${sx} ${sy} Q ${mx} ${my} ${ex} ${ey}`}
                       fill="none"
                       stroke={stroke}
-                      strokeWidth={edge.circular || isConnected ? 1.8 : 1.15}
-                      strokeOpacity={dimmed ? 0.16 : edge.circular ? 0.92 : isConnected ? 0.95 : 0.72}
+                      strokeWidth={strokeWidth}
+                      strokeOpacity={strokeOpacity}
                       markerEnd={
-                        edge.circular
+                        edge.circular && isConnected
                           ? "url(#arrow-cycle)"
-                          : isConnected
-                            ? "url(#arrow-active)"
-                            : "url(#arrow-muted)"
+                          : isImportOfActive
+                            ? "url(#arrow-import)"
+                            : isDependentOfActive
+                              ? "url(#arrow-dependent)"
+                              : "url(#arrow-muted)"
                       }
                     />
                   );
                 })}
 
+                {/* Nodes */}
                 {renderItems.map((item) => {
-                  const activeId = hoveredId ?? selectedId;
                   const isSelected = item.id === selectedId || item.id === hoveredId;
                   const isNeighbor =
                     activeId !== null &&
-                    (directImports.has(item.id) || directDependents.has(item.id) || blastSet.has(item.id));
+                    (activeConnectedIds.has(item.id) ||
+                      directImports.has(item.id) ||
+                      directDependents.has(item.id) ||
+                      blastSet.has(item.id));
                   const dimmed = activeId !== null && !isSelected && !isNeighbor;
+
+                  const charW = svgLabelFontSize * 0.62;
+                  const pillW = item.label.length * charW + 14;
+                  const pillH = svgLabelFontSize + 6;
 
                   return (
                     <g
                       key={item.id}
                       data-node-id={item.id}
                       transform={`translate(${item.x}, ${item.y})`}
-                      style={{ cursor: "pointer", opacity: dimmed ? 0.2 : 1 }}
+                      style={{ cursor: "pointer", opacity: dimmed ? 0.16 : 1 }}
                       onMouseEnter={() => setHoveredId(item.id)}
                       onMouseLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
                       onClick={(e) => {
@@ -876,29 +1262,29 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                           y={3.5}
                           textAnchor="middle"
                           fill="var(--text-primary)"
-                          fontSize={10.5}
+                          fontSize={Math.max(10, svgLabelFontSize - 1)}
                           fontWeight={600}
                           fontFamily="var(--font-mono)"
                         >
                           {item.count}
                         </text>
                       )}
-                      <g transform={`translate(0, ${item.r + 14})`}>
+                      <g transform={`translate(0, ${item.r + pillH * 0.72 + 4})`}>
                         <rect
-                          x={-(item.label.length * 3.5 + 7)}
-                          y={-10}
-                          width={item.label.length * 7 + 14}
-                          height={16}
+                          x={-pillW / 2}
+                          y={-pillH / 2}
+                          width={pillW}
+                          height={pillH}
                           rx={4}
                           fill="var(--svg-node-bg)"
                           stroke="var(--border-hairline)"
                           strokeWidth={0.85}
                         />
                         <text
-                          y={1.5}
+                          dominantBaseline="central"
                           textAnchor="middle"
                           fill={isSelected ? "var(--text-primary)" : "var(--svg-label)"}
-                          fontSize={11}
+                          fontSize={svgLabelFontSize}
                           fontFamily="var(--font-mono)"
                         >
                           {item.label}
@@ -947,12 +1333,13 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                   <button
                     key={item.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setLegendFilter((prev) => (prev === item.id ? null : item.id))}
                     style={{
                       display: "inline-flex",
                       alignItems: "center",
                       gap: 5,
-                      padding: "2px 6px",
+                      padding: "2px 7px",
                       borderRadius: 4,
                       fontSize: 11.5,
                       background: active ? "var(--accent-bg)" : "transparent",
@@ -968,12 +1355,13 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
               {graph.cycleCount > 0 && (
                 <button
                   type="button"
+                  aria-pressed={legendFilter === "cycle"}
                   onClick={() => setLegendFilter((prev) => (prev === "cycle" ? null : "cycle"))}
                   style={{
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 5,
-                    padding: "2px 6px",
+                    padding: "2px 7px",
                     borderRadius: 4,
                     fontSize: 11.5,
                     background: legendFilter === "cycle" ? "var(--rose-bg)" : "transparent",
@@ -985,8 +1373,10 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                   Cycle
                 </button>
               )}
+              <span style={{ color: "#6366f1", fontSize: 11, fontWeight: 500 }}>→ Imports</span>
+              <span style={{ color: "#10b981", fontSize: 11, fontWeight: 500 }}>← Dependents</span>
               <span style={{ color: "var(--text-muted)", fontSize: 11, marginLeft: "auto" }}>
-                Click group to expand · Scroll to zoom · Drag to pan
+                Hover/select node for file links
               </span>
             </div>
           )}
@@ -1228,8 +1618,14 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                         <Button
                           key={d}
                           size="sm"
-                          variant={focusDepth === d ? "primary" : "secondary"}
-                          style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                          variant="secondary"
+                          aria-pressed={focusDepth === d}
+                          style={{
+                            height: 24,
+                            padding: "0 8px",
+                            fontSize: 11,
+                            ...toggleBtnStyle(focusDepth === d),
+                          }}
                           onClick={() => setFocusDepth(d)}
                         >
                           {d === 0 ? "All" : `${d} level`}

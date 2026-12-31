@@ -39,7 +39,7 @@ export const COMMAND_DEFS: CommandDef[] = [
   { id: "nav.share", title: "Go to Share", category: "Navigation", defaultKey: "Mod+3", when: "unlocked" },
   { id: "nav.team", title: "Go to Team", category: "Navigation", defaultKey: "Mod+4", when: "unlocked" },
   { id: "nav.codemap", title: "Go to Code Map", category: "Navigation", defaultKey: "Mod+5", when: "unlocked" },
-  { id: "nav.extensions", title: "Go to Extensions", category: "Navigation", defaultKey: "Mod+7", when: "unlocked" },
+  { id: "nav.extensions", title: "Go to Extensions", category: "Navigation", defaultKey: "Mod+6", when: "unlocked" },
   { id: "extensions.importGithub", title: "Import Extension from GitHub", category: "General", defaultKey: "", when: "unlocked" },
   { id: "workbench.view.explorer", title: "Show Explorer", category: "Navigation", defaultKey: "Mod+Shift+E", when: "unlocked" },
   { id: "workbench.view.changes", title: "Show Uncommitted Changes", category: "Navigation", defaultKey: "Ctrl+Shift+G", when: "unlocked" },

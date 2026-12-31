@@ -200,7 +200,7 @@ describe("Alpha Extension Manager UI", () => {
     const res = source!(ctx);
     expect(res && "options" in res ? res.options[0].label : null).toBe("prn");
 
-    expect(COMMAND_DEFS.some((c) => c.id === "nav.extensions" && c.defaultKey === "Mod+7")).toBe(
+    expect(COMMAND_DEFS.some((c) => c.id === "nav.extensions" && c.defaultKey === "Mod+6")).toBe(
       true
     );
     expect(COMMAND_DEFS.some((c) => c.id === "extensions.importGithub")).toBe(true);

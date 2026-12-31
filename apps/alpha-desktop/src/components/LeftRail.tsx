@@ -89,7 +89,7 @@ const NAV_ITEMS: { id: TabId; label: string; kbd: string }[] = [
   { id: "inbox", label: "Share", kbd: "⌘3" },
   { id: "governance", label: "Team", kbd: "⌘4" },
   { id: "dependencies", label: "Code Map", kbd: "⌘5" },
-  { id: "extensions", label: "Extensions", kbd: "⌘7" },
+  { id: "extensions", label: "Extensions", kbd: "⌘6" },
 ];
 
 export function LeftRail({
