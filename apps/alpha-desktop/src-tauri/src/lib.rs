@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod extensions;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
