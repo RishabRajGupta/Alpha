@@ -47,6 +47,7 @@ export const COMMAND_DEFS: CommandDef[] = [
   { id: "workbench.action.toggleTerminal", title: "Toggle Terminal", category: "Navigation", defaultKey: "Ctrl+`", when: "unlocked" },
   { id: "agents.openPanel", title: "Agents: Open Panel", category: "General", defaultKey: "", when: "unlocked" },
   { id: "agents.reviewDiff", title: "Agents: Review Working Diff", category: "Version Control", defaultKey: "", when: "unlocked" },
+  { id: "editor.toggleLivePreview", title: "View: Toggle Live Preview", category: "Editor", defaultKey: "Mod+Shift+V", when: "unlocked" },
 
   // Tabs
   { id: "workbench.action.closeActiveTab", title: "Close Active Tab", category: "Tabs", defaultKey: "Mod+W", when: "unlocked" },

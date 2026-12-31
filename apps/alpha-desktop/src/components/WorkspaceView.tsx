@@ -50,6 +50,13 @@ import { VisualMapView } from "./ExplorerView";
 import { AlphaVersionLoopIcon } from "./AlphaLogo";
 import { FileIcon } from "./FileIcon";
 const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
+const LivePreviewPane = lazy(() => import("./LivePreviewPane").then((m) => ({ default: m.LivePreviewPane })));
+
+function isLivePreviewPath(relPath: string | null | undefined): boolean {
+  if (!relPath) return false;
+  const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
+  return ext === "md" || ext === "mdx" || ext === "html" || ext === "htm" || ext === "css";
+}
 import { type AlphaSettings, resolveTheme } from "../settings/useSettings";
 
 function isBinaryViewerPath(relPath: string): boolean {
@@ -198,6 +205,8 @@ export function WorkspaceView({
     mode: "rename" | "move";
   } | null>(null);
   const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
+  const [splitPreviewOpen, setSplitPreviewOpen] = useState(false);
+  const [livePreviewText, setLivePreviewText] = useState("");
   const [openWithApps, setOpenWithApps] = useState<MacAppInfo[]>([]);
   const [openWithOpen, setOpenWithOpen] = useState(false);
   const [execWarning, setExecWarning] = useState<{
@@ -438,6 +447,7 @@ export function WorkspaceView({
     const dirty = text !== savedText;
     editorDirtyRef.current = dirty;
     setEditorDocValue(text);
+    setLivePreviewText(text);
     setEditorDirty(dirty);
   }, []);
 
@@ -874,6 +884,11 @@ export function WorkspaceView({
           break;
         case "explorer.undo":
           void handleUndoDelete();
+          break;
+        case "editor.toggleLivePreview":
+          setViewMode("edit");
+          setLivePreviewText(editorTextRef.current);
+          setSplitPreviewOpen((v) => !v);
           break;
         case "editor.action.save":
           void saveFile();
@@ -2124,6 +2139,18 @@ export function WorkspaceView({
                 )}
                 <button
                   type="button"
+                  className={`btn btn-sm ${splitPreviewOpen ? "btn-primary" : "btn-ghost"}`}
+                  title="Toggle Live Preview Split Pane (⌘⇧V)"
+                  onClick={() => {
+                    setViewMode("edit");
+                    setLivePreviewText(editorTextRef.current);
+                    setSplitPreviewOpen((v) => !v);
+                  }}
+                >
+                  {isLivePreviewPath(editingPath) ? "Split Preview" : "Preview Pane"}
+                </button>
+                <button
+                  type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -2201,6 +2228,18 @@ export function WorkspaceView({
                     {editorSaving ? "Saving…" : "Save ⌘S"}
                   </button>
                 )}
+                <button
+                  type="button"
+                  className={`btn btn-sm ${splitPreviewOpen ? "btn-primary" : "btn-ghost"}`}
+                  title="Toggle Live Preview Split Pane (⌘⇧V)"
+                  onClick={() => {
+                    setViewMode("edit");
+                    setLivePreviewText(editorTextRef.current);
+                    setSplitPreviewOpen((v) => !v);
+                  }}
+                >
+                  {isLivePreviewPath(editingPath) ? "Split Preview" : "Preview Pane"}
+                </button>
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -2287,62 +2326,77 @@ export function WorkspaceView({
               </div>
             ) : (
               <>
-                <div
-                  style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape" && editorViewRef.current) {
-                      if (closeSearchPanel(editorViewRef.current)) {
+                <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+                  <div
+                    style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && editorViewRef.current) {
+                        if (closeSearchPanel(editorViewRef.current)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }
+                      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
                         e.preventDefault();
-                        e.stopPropagation();
-                      }
-                    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                      e.preventDefault();
-                      void saveFile();
-                    }
-                  }}
-                >
-                  <CodeMirror
-                    value={editorDocValue}
-                    height="100%"
-                    style={{ height: "100%" }}
-                    theme="none"
-                    extensions={editorExtensions}
-                    onCreateEditor={(view) => {
-                      editorViewRef.current = view;
-                    }}
-                    onUpdate={(vu) => {
-                      if (vu.selectionSet && cursorLabelRef.current) {
-                        const head = vu.state.selection.main.head;
-                        const lineObj = vu.state.doc.lineAt(head);
-                        cursorLabelRef.current.textContent = `Ln ${lineObj.number}, Col ${head - lineObj.from + 1}`;
+                        void saveFile();
                       }
                     }}
-                    onChange={(val) => {
-                      editorTextRef.current = val;
-                      const path = editingPathRef.current;
-                      if (path) {
-                        bufferMgrRef.current.setEdit(path, val, editorSavedTextRef.current);
-                        scheduleAutoSave(path, val);
-                      }
-                      const nextDirty = val !== editorSavedTextRef.current;
-                      if (nextDirty !== editorDirtyRef.current) {
-                        editorDirtyRef.current = nextDirty;
-                        setEditorDirty(nextDirty);
-                      }
-                    }}
-                    basicSetup={{
-                      lineNumbers: settings?.lineNumbers ?? true,
-                      highlightActiveLineGutter: true,
-                      highlightActiveLine: true,
-                      foldGutter: false,
-                      bracketMatching: true,
-                      closeBrackets: true,
-                      autocompletion: true,
-                      tabSize: settings?.tabWidth ?? 2,
-                      indentOnInput: true,
-                      searchKeymap: true,
-                    }}
-                  />
+                  >
+                    <CodeMirror
+                      value={editorDocValue}
+                      height="100%"
+                      style={{ height: "100%" }}
+                      theme="none"
+                      extensions={editorExtensions}
+                      onCreateEditor={(view) => {
+                        editorViewRef.current = view;
+                      }}
+                      onUpdate={(vu) => {
+                        if (vu.selectionSet && cursorLabelRef.current) {
+                          const head = vu.state.selection.main.head;
+                          const lineObj = vu.state.doc.lineAt(head);
+                          cursorLabelRef.current.textContent = `Ln ${lineObj.number}, Col ${head - lineObj.from + 1}`;
+                        }
+                      }}
+                      onChange={(val) => {
+                        editorTextRef.current = val;
+                        if (splitPreviewOpen) {
+                          setLivePreviewText(val);
+                        }
+                        const path = editingPathRef.current;
+                        if (path) {
+                          bufferMgrRef.current.setEdit(path, val, editorSavedTextRef.current);
+                          scheduleAutoSave(path, val);
+                        }
+                        const nextDirty = val !== editorSavedTextRef.current;
+                        if (nextDirty !== editorDirtyRef.current) {
+                          editorDirtyRef.current = nextDirty;
+                          setEditorDirty(nextDirty);
+                        }
+                      }}
+                      basicSetup={{
+                        lineNumbers: settings?.lineNumbers ?? true,
+                        highlightActiveLineGutter: true,
+                        highlightActiveLine: true,
+                        foldGutter: false,
+                        bracketMatching: true,
+                        closeBrackets: true,
+                        autocompletion: true,
+                        tabSize: settings?.tabWidth ?? 2,
+                        indentOnInput: true,
+                        searchKeymap: true,
+                      }}
+                    />
+                  </div>
+                  {splitPreviewOpen && (
+                    <Suspense fallback={<div className="view-loading" role="status">Loading preview…</div>}>
+                      <LivePreviewPane
+                        relPath={editingPath}
+                        source={livePreviewText}
+                        themeMode={settings?.theme === "light" ? "light" : settings?.theme === "midnight" ? "midnight" : "dark"}
+                        onClose={() => setSplitPreviewOpen(false)}
+                      />
+                    </Suspense>
+                  )}
                 </div>
                 <div
                   style={{
