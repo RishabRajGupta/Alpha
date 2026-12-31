@@ -11,6 +11,19 @@ interface Props {
 
 type LangBucket = "rust" | "ts" | "python" | "cpp" | "other";
 
+function crateOrFolderGroup(node: DepNode): string {
+  const parts = node.id.split("/").filter(Boolean);
+  if (parts.length >= 2 && (parts[0] === "crates" || parts[0] === "apps" || parts[0] === "docs")) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  return node.group || ".";
+}
+
+function truncateMapLabel(text: string, maxLen = 22): string {
+  if (text.length <= maxLen) return text;
+  const keep = Math.floor((maxLen - 1) / 2);
+  return `${text.slice(0, keep)}…${text.slice(-(maxLen - 1 - keep))}`;
+}
 function langBucket(name: string): LangBucket {
   const lower = name.toLowerCase();
   if (lower.endsWith(".rs")) return "rust";
@@ -260,10 +273,11 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
   const nodeDisplayLabel = useCallback(
     (node: DepNode) => {
       if (duplicateNames.has(node.name)) {
-        const shortGroup = node.group.split("/").pop() ?? node.group;
-        return `${shortGroup}/${node.name}`;
+        const g = crateOrFolderGroup(node);
+        const shortGroup = g.split("/").pop() ?? g;
+        return truncateMapLabel(`${shortGroup}/${node.name}`, 24);
       }
-      return node.name;
+      return truncateMapLabel(node.name, 22);
     },
     [duplicateNames]
   );
@@ -307,81 +321,108 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
   // Auto-expand groups when filtering by text or focus mode
   const effectiveExpandedGroups = useMemo(() => {
     if (filter.trim() || focusNodeIds) {
-      return new Set(filteredNodes.map((n) => n.group));
+      return new Set(filteredNodes.map((n) => crateOrFolderGroup(n)));
     }
     return expandedGroups;
   }, [filter, focusNodeIds, filteredNodes, expandedGroups]);
 
-  // Compute non-overlapping layout for collapsed group nodes + expanded file nodes
+  // Compute dynamic non-overlapping layout for collapsed group nodes + expanded file nodes
   const { renderItems, renderEdges } = useMemo(() => {
     if (!graph || filteredNodes.length === 0) {
       return { renderItems: [] as RenderItem[], renderEdges: [] as RenderEdge[] };
     }
     const byGroup = new Map<string, DepNode[]>();
     for (const n of filteredNodes) {
-      const arr = byGroup.get(n.group) ?? [];
+      const g = crateOrFolderGroup(n);
+      const arr = byGroup.get(g) ?? [];
       arr.push(n);
-      byGroup.set(n.group, arr);
+      byGroup.set(g, arr);
     }
     const groupKeys = Array.from(byGroup.keys()).sort();
-    const cx = BASE_W / 2;
-    const cy = BASE_H / 2;
 
-    // Place group centers in a clean non-overlapping grid/ring
-    const cols = Math.max(2, Math.ceil(Math.sqrt(groupKeys.length)));
-    const rows = Math.ceil(groupKeys.length / cols);
-    const cellW = Math.max(190, (BASE_W - 140) / cols);
-    const cellH = Math.max(140, (BASE_H - 120) / Math.max(1, rows));
+    // Precompute bounding box for each group so expanded groups never overlap neighbors
+    const groupBoxes = groupKeys.map((gKey) => {
+      const groupNodes = byGroup.get(gKey) ?? [];
+      const isExpanded = effectiveExpandedGroups.has(gKey);
+      if (!isExpanded) {
+        const shortName = gKey === "." ? "(root)" : gKey.replace(/^crates\//, "").replace(/^apps\//, "");
+        const lbl = `${shortName} (${groupNodes.length})`;
+        const w = Math.max(150, lbl.length * 7.2 + 36);
+        const h = 92;
+        return { gKey, groupNodes, isExpanded, w, h, localCols: 1, localRows: 1, spacingX: 0, spacingY: 0 };
+      }
+      const localCols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(groupNodes.length))));
+      const localRows = Math.ceil(groupNodes.length / localCols);
+      const maxLblLen = groupNodes.reduce((m, n) => Math.max(m, nodeDisplayLabel(n).length), 8);
+      const spacingX = Math.max(168, maxLblLen * 7.2 + 28);
+      const spacingY = 66;
+      const w = localCols * spacingX + 48;
+      const h = localRows * spacingY + 56;
+      return { gKey, groupNodes, isExpanded, w, h, localCols, localRows, spacingX, spacingY };
+    });
+
+    // Shelf-pack group boxes into rows with generous gaps
+    const maxRowWidth = Math.max(
+      980,
+      ...groupBoxes.map((b) => b.w + 48)
+    );
+    const gapX = 44;
+    const gapY = 44;
+    let curX = 0;
+    let curY = 0;
+    let rowH = 0;
+    const placedBoxes = groupBoxes.map((box) => {
+      if (curX > 0 && curX + box.w > maxRowWidth) {
+        curX = 0;
+        curY += rowH + gapY;
+        rowH = 0;
+      }
+      const x = curX;
+      const y = curY;
+      curX += box.w + gapX;
+      rowH = Math.max(rowH, box.h);
+      return { ...box, x, y };
+    });
 
     const items: RenderItem[] = [];
     const nodeToRenderId = new Map<string, string>();
 
-    groupKeys.forEach((gKey, gIdx) => {
-      const groupNodes = byGroup.get(gKey) ?? [];
-      const col = gIdx % cols;
-      const row = Math.floor(gIdx / cols);
-      const gx = cx + (col - (cols - 1) / 2) * cellW;
-      const gy = cy + (row - (rows - 1) / 2) * cellH;
-      const isExpanded = effectiveExpandedGroups.has(gKey);
-
-      if (!isExpanded) {
-        const gid = `group:${gKey}`;
-        const anyCycle = groupNodes.some((n) => n.inCycle);
-        const shortName = gKey === "." ? "(root)" : gKey.replace(/^crates\//, "").replace(/^apps\//, "");
+    for (const box of placedBoxes) {
+      const gx = box.x + box.w / 2;
+      const gy = box.y + box.h / 2;
+      if (!box.isExpanded) {
+        const gid = `group:${box.gKey}`;
+        const anyCycle = box.groupNodes.some((n) => n.inCycle);
+        const shortName = box.gKey === "." ? "(root)" : box.gKey.replace(/^crates\//, "").replace(/^apps\//, "");
         items.push({
           kind: "group",
           id: gid,
-          label: `${shortName} (${groupNodes.length})`,
-          sublabel: gKey,
-          group: gKey,
+          label: `${shortName} (${box.groupNodes.length})`,
+          sublabel: box.gKey,
+          group: box.gKey,
           x: gx,
           y: gy,
-          r: Math.min(24, 12 + Math.sqrt(groupNodes.length) * 2.5),
+          r: Math.min(22, 12 + Math.sqrt(box.groupNodes.length) * 2.2),
           color: anyCycle ? "#f43f5e" : "#6366f1",
           inCycle: anyCycle,
-          count: groupNodes.length,
+          count: box.groupNodes.length,
         });
-        for (const n of groupNodes) {
+        for (const n of box.groupNodes) {
           nodeToRenderId.set(n.id, gid);
         }
       } else {
-        // Arrange expanded group files in a clean local grid so neither nodes nor labels overlap
-        const localCols = Math.max(1, Math.ceil(Math.sqrt(groupNodes.length)));
-        const spacingX = 112;
-        const spacingY = 56;
-        groupNodes.forEach((node, i) => {
-          const lc = i % localCols;
-          const lr = Math.floor(i / localCols);
-          const localRows = Math.ceil(groupNodes.length / localCols);
-          const nx = gx + (lc - (localCols - 1) / 2) * spacingX;
-          const ny = gy + (lr - (localRows - 1) / 2) * spacingY;
+        box.groupNodes.forEach((node, i) => {
+          const lc = i % box.localCols;
+          const lr = Math.floor(i / box.localCols);
+          const nx = box.x + 24 + box.spacingX * (lc + 0.5);
+          const ny = box.y + 24 + box.spacingY * (lr + 0.45);
           const r = Math.min(9, 5 + node.dependentsCount * 0.45);
           items.push({
             kind: "file",
             id: node.id,
             label: nodeDisplayLabel(node),
             sublabel: node.id,
-            group: node.group,
+            group: box.gKey,
             x: nx,
             y: ny,
             r,
@@ -392,7 +433,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
           nodeToRenderId.set(node.id, node.id);
         });
       }
-    });
+    }
 
     const edgeMap = new Map<string, RenderEdge>();
     for (const e of graph.edges) {
@@ -451,10 +492,11 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     (nodeId: string) => {
       const node = graph?.nodes.find((n) => n.id === nodeId);
       if (node) {
+        const g = crateOrFolderGroup(node);
         setExpandedGroups((prev) => {
-          if (prev.has(node.group)) return prev;
+          if (prev.has(g)) return prev;
           const next = new Set(prev);
-          next.add(node.group);
+          next.add(g);
           return next;
         });
       }
@@ -464,6 +506,12 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     [graph]
   );
 
+  // Fit graph automatically when graph loads or groups expand/collapse
+  useEffect(() => {
+    if (renderItems.length > 0) {
+      fitToScreen();
+    }
+  }, [renderItems.length, fitToScreen]);
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedId) ?? null,
     [graph, selectedId]
@@ -570,7 +618,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                 if (effectiveExpandedGroups.size > 0) {
                   setExpandedGroups(new Set());
                 } else if (graph) {
-                  setExpandedGroups(new Set(graph.nodes.map((n) => n.group)));
+                  setExpandedGroups(new Set(graph.nodes.map((n) => crateOrFolderGroup(n))));
                 }
               }}
               tooltip="Expand or collapse all folder groups"
