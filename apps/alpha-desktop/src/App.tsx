@@ -23,6 +23,8 @@ import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
 import { UnlockScreen } from "./components/UnlockScreen";
 const WorkspaceView = lazy(() => import("./components/WorkspaceView").then((m) => ({ default: m.WorkspaceView })));
+const AgentsDrawer = lazy(() => import("./components/AgentsDrawer").then((m) => ({ default: m.AgentsDrawer })));
+import type { AgentsDrawerTab } from "./components/AgentsDrawer";
 const TerminalPanel = lazy(() => import("./components/TerminalPanel").then((m) => ({ default: m.TerminalPanel })));
 import type { TerminalLaunchRequest } from "./components/TerminalPanel";
 import { Button, Modal } from "./components/ui";
@@ -87,6 +89,8 @@ export function App() {
     useState<TerminalLaunchRequest | null>(null);
   const [lockConfirmSessions, setLockConfirmSessions] = useState<TerminalSessionInfo[] | null>(null);
   const [agents, setAgents] = useState<AgentStatusInfo[]>([]);
+  const [agentsDrawerOpen, setAgentsDrawerOpen] = useState(false);
+  const [agentsDrawerTab, setAgentsDrawerTab] = useState<AgentsDrawerTab>("agents");
   const [agentModalTarget, setAgentModalTarget] = useState<AgentStatusInfo | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("workspace");
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
@@ -582,29 +586,13 @@ export function App() {
         case "workbench.action.toggleTerminal":
           setTerminalOpen((v) => !v);
           break;
-        case "agents.claude":
-        case "agents.agy": {
-          const targetId = id.slice("agents.".length);
-          const found = agents.find((a) => a.id === targetId);
-          if (found) {
-            launchDetectedAgent(found);
-          } else {
-            launchDetectedAgent({
-              id: targetId,
-              name: targetId === "claude" ? "Claude Code" : "Antigravity CLI",
-              command: targetId,
-              args: [],
-              installed: false,
-              resolvedPath: null,
-              installHint: "Run `alphaApi.agentsDetect` or configure the CLI on PATH.",
-              builtin: true,
-            });
-          }
+        case "agents.openPanel":
+          setAgentsDrawerTab("agents");
+          setAgentsDrawerOpen((v) => !v);
           break;
-        }
         case "agents.reviewDiff":
-          setActiveTab("workspace");
-          window.dispatchEvent(new CustomEvent("alpha://open-working-diff"));
+          setAgentsDrawerTab("review");
+          setAgentsDrawerOpen(true);
           break;
         case "nav.code":
           setActiveTab("workspace");
@@ -682,6 +670,15 @@ export function App() {
     },
     [cycleSidebarMode, handleError, handleLock, handleRunVerify, pushToast, refreshAll]
   );
+
+  const rescanAgents = useCallback(async () => {
+    try {
+      const list = await alphaApi.agentsDetect(settings.customAgents);
+      setAgents(list);
+    } catch {
+      // ignore detection errors
+    }
+  }, [settings.customAgents]);
 
   useEffect(() => {
     if (!status) return;
@@ -793,18 +790,27 @@ export function App() {
         return;
       }
       if (e.key !== "Escape") return;
-      e.preventDefault();
       if (settingsOpen) {
+        e.preventDefault();
         e.stopPropagation();
         setSettingsOpen(false);
       } else if (paletteOpen) {
+        e.preventDefault();
         e.stopPropagation();
         setPaletteOpen(false);
+      } else if (agentModalTarget) {
+        e.preventDefault();
+        e.stopPropagation();
+        setAgentModalTarget(null);
+      } else if (agentsDrawerOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setAgentsDrawerOpen(false);
       }
     };
     window.addEventListener("keydown", onCaptureKey, { capture: true });
     return () => window.removeEventListener("keydown", onCaptureKey, { capture: true });
-  }, [settingsOpen, paletteOpen, status]);
+  }, [settingsOpen, paletteOpen, agentModalTarget, agentsDrawerOpen, status]);
 
   // Unified Command Registry keyboard dispatcher
   useEffect(() => {
@@ -1086,21 +1092,13 @@ export function App() {
           syncStatus={syncStatus}
           sidebarMode={sidebarMode}
           agents={agents}
+          agentsOpen={agentsDrawerOpen}
           onCycleSidebar={cycleSidebarMode}
           onOpenSearch={() => {
             setPaletteInitialQuery("");
             setPaletteOpen(true);
           }}
-          onLaunchAgent={launchDetectedAgent}
-          onToggleTerminal={() => setTerminalOpen((v) => !v)}
-          onReviewDiff={() => {
-            setActiveTab("workspace");
-            window.dispatchEvent(new CustomEvent("alpha://open-working-diff"));
-          }}
-          onOpenAgentSettings={() => {
-            setSettingsSection("advanced");
-            setSettingsOpen(true);
-          }}
+          onToggleAgents={() => setAgentsDrawerOpen((v) => !v)}
         />
 
         <main
@@ -1546,6 +1544,62 @@ export function App() {
           />
         </Suspense>
       </div>
+
+      <Suspense fallback={null}>
+        <AgentsDrawer
+          open={agentsDrawerOpen}
+          tab={agentsDrawerTab}
+          status={status}
+          agents={agents}
+          busy={busy}
+          onChangeTab={setAgentsDrawerTab}
+          onClose={() => setAgentsDrawerOpen(false)}
+          onRescanAgents={rescanAgents}
+          onLaunchAgent={launchDetectedAgent}
+          onToggleTerminal={() => setTerminalOpen((v) => !v)}
+          onOpenAgentSettings={() => {
+            setSettingsSection("advanced");
+            setSettingsOpen(true);
+          }}
+          onOpenFile={(path) => {
+            setActiveTab("workspace");
+            window.setTimeout(() => {
+              window.dispatchEvent(new CustomEvent("alpha://open-file", { detail: { path } }));
+            }, 0);
+          }}
+          onCommitSnapshot={async (message) => {
+            if (status.changes.length === 0) {
+              pushToast({
+                kind: "warning",
+                title: "Nothing to commit — working tree clean",
+              });
+              return;
+            }
+            setBusy(true);
+            try {
+              const snap = await alphaApi.repoSnapshot(message);
+              await refreshAll();
+              if (settings.notifyCommits) {
+                setCommitCelebration({
+                  shortId: snap.shortId,
+                  message: snap.message,
+                  branch: status.activeBranch,
+                });
+                window.setTimeout(() => {
+                  setCommitCelebration((cur) =>
+                    cur?.shortId === snap.shortId ? null : cur
+                  );
+                }, 1700);
+              }
+            } catch (err) {
+              handleError("Commit failed", err);
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onError={handleError}
+        />
+      </Suspense>
 
       <Modal
         open={agentModalTarget !== null}

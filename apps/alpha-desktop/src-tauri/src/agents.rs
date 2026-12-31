@@ -75,6 +75,22 @@ fn resolve_command_on_path(cmd: &str) -> Option<String> {
                 }
             }
         }
+        let mut extra_dirs: Vec<std::path::PathBuf> = vec![
+            std::path::PathBuf::from("/opt/homebrew/bin"),
+            std::path::PathBuf::from("/usr/local/bin"),
+        ];
+        if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+            extra_dirs.push(home.join(".local/bin"));
+            extra_dirs.push(home.join(".npm-global/bin"));
+            extra_dirs.push(home.join(".cargo/bin"));
+            extra_dirs.push(home.join(".volta/bin"));
+        }
+        for dir in extra_dirs {
+            let candidate = dir.join(cmd);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
         let shell = std::env::var("SHELL").unwrap_or_else(|_| {
             if cfg!(target_os = "macos") {
                 "/bin/zsh".to_string()
@@ -102,35 +118,40 @@ fn resolve_command_on_path(cmd: &str) -> Option<String> {
     }
 }
 
-pub fn detect_agents_list(custom: Vec<CustomAgentInput>) -> Vec<AgentStatusDto> {
+fn detect_agents_with_resolver<F>(
+    custom: Vec<CustomAgentInput>,
+    mut resolver: F,
+) -> Vec<AgentStatusDto>
+where
+    F: FnMut(&str) -> Option<String>,
+{
     let mut out = Vec::new();
-    let builtins = [
-        (
-            "claude",
-            "Claude Code",
-            "claude",
-            "Install with: npm install -g @anthropic-ai/claude-code (or brew install --cask claude-code). Sign in by running `claude`.",
-        ),
-        (
-            "agy",
-            "Antigravity CLI",
-            "agy",
-            "Install the `agy` command-line tool from Antigravity settings, then sign in inside the CLI.",
-        ),
+    let known_system_agents = [
+        ("claude", "Claude Code", "claude"),
+        ("agy", "Antigravity CLI", "agy"),
+        ("codex", "Codex CLI", "codex"),
+        ("gemini", "Gemini CLI", "gemini"),
+        ("aider", "Aider", "aider"),
+        ("goose", "Goose", "goose"),
+        ("opencode", "OpenCode", "opencode"),
+        ("cline", "Cline", "cline"),
+        ("qwen", "Qwen Code", "qwen"),
+        ("kiro-cli", "Kiro CLI", "kiro-cli"),
     ];
 
-    for (id, name, cmd, hint) in builtins {
-        let resolved = resolve_command_on_path(cmd);
-        out.push(AgentStatusDto {
-            id: id.to_string(),
-            name: name.to_string(),
-            command: cmd.to_string(),
-            args: Vec::new(),
-            installed: resolved.is_some(),
-            resolved_path: resolved,
-            install_hint: hint.to_string(),
-            builtin: true,
-        });
+    for (id, name, cmd) in known_system_agents {
+        if let Some(resolved) = resolver(cmd) {
+            out.push(AgentStatusDto {
+                id: id.to_string(),
+                name: name.to_string(),
+                command: cmd.to_string(),
+                args: Vec::new(),
+                installed: true,
+                resolved_path: Some(resolved),
+                install_hint: String::new(),
+                builtin: false,
+            });
+        }
     }
 
     for entry in custom {
@@ -138,22 +159,38 @@ pub fn detect_agents_list(custom: Vec<CustomAgentInput>) -> Vec<AgentStatusDto> 
         if cmd.is_empty() {
             continue;
         }
-        let resolved = resolve_command_on_path(&cmd);
+        let resolved = resolver(&cmd);
+        let id = if entry.id.trim().is_empty() {
+            format!("custom-{}", cmd)
+        } else {
+            entry.id
+        };
+        if out.iter().any(|existing| existing.id == id) {
+            continue;
+        }
         out.push(AgentStatusDto {
-            id: entry.id,
-            name: entry.name,
-            command: cmd,
-            args: entry.args.unwrap_or_default(),
+            id,
+            name: if entry.name.trim().is_empty() {
+                cmd.clone()
+            } else {
+                entry.name
+            },
             installed: resolved.is_some(),
             resolved_path: resolved,
             install_hint:
                 "Ensure this binary is installed and executable on your login shell PATH."
                     .to_string(),
+            command: cmd,
+            args: entry.args.unwrap_or_default(),
             builtin: false,
         });
     }
 
     out
+}
+
+pub fn detect_agents_list(custom: Vec<CustomAgentInput>) -> Vec<AgentStatusDto> {
+    detect_agents_with_resolver(custom, resolve_command_on_path)
 }
 
 pub fn should_ignore_watch_path(root: &Path, path: &Path) -> bool {
@@ -324,15 +361,32 @@ mod tests {
     }
 
     #[test]
-    fn detect_agents_includes_builtins_with_hints() {
-        let list = detect_agents_list(vec![]);
-        assert!(
-            list.iter()
-                .any(|a| a.id == "claude" && a.builtin && !a.install_hint.is_empty())
+    fn detect_agents_excludes_uninstalled_presets() {
+        let list = detect_agents_with_resolver(vec![], |_| None);
+        assert!(list.is_empty(), "must not emit uninstalled preset entries");
+    }
+
+    #[test]
+    fn detect_agents_returns_only_detected_system_agents_and_custom() {
+        let list = detect_agents_with_resolver(
+            vec![CustomAgentInput {
+                id: "my-agent".into(),
+                name: "My Custom".into(),
+                command: "my-cli".into(),
+                args: Some(vec!["--yolo".into()]),
+            }],
+            |cmd| match cmd {
+                "claude" => Some("/opt/homebrew/bin/claude".into()),
+                "codex" => Some("/usr/local/bin/codex".into()),
+                "my-cli" => Some("/Users/dev/.local/bin/my-cli".into()),
+                _ => None,
+            },
         );
-        assert!(
-            list.iter()
-                .any(|a| a.id == "agy" && a.builtin && !a.install_hint.is_empty())
-        );
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().all(|a| a.installed && !a.builtin));
+        assert_eq!(list[0].id, "claude");
+        assert_eq!(list[1].id, "codex");
+        assert_eq!(list[2].id, "my-agent");
+        assert_eq!(list[2].args, vec!["--yolo"]);
     }
 }

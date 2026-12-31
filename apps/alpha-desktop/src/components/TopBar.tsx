@@ -1,18 +1,16 @@
 import type { AgentStatusInfo, RepoStatus, SyncStatusEvent } from "../types/alpha";
 import type { SidebarMode } from "./LeftRail";
-import { Button, Menu } from "./ui";
+import { Button } from "./ui";
 
 interface Props {
   status: RepoStatus;
   syncStatus: SyncStatusEvent;
   sidebarMode?: SidebarMode;
   agents?: AgentStatusInfo[];
+  agentsOpen?: boolean;
   onCycleSidebar?: () => void;
   onOpenSearch: () => void;
-  onLaunchAgent?: (agent: AgentStatusInfo) => void;
-  onToggleTerminal?: () => void;
-  onReviewDiff?: () => void;
-  onOpenAgentSettings?: () => void;
+  onToggleAgents?: () => void;
 }
 
 export function TopBar({
@@ -20,12 +18,10 @@ export function TopBar({
   syncStatus,
   sidebarMode,
   agents = [],
+  agentsOpen = false,
   onCycleSidebar,
   onOpenSearch,
-  onLaunchAgent,
-  onToggleTerminal,
-  onReviewDiff,
-  onOpenAgentSettings,
+  onToggleAgents,
 }: Props) {
   const isHealthy = status.durability.state === "Healthy";
   const isActive =
@@ -113,75 +109,28 @@ export function TopBar({
       </button>
 
       <div className="top-actions shrink-0">
-        {onLaunchAgent && (
-          <Menu
-            trigger={({ toggle }) => (
-              <Button size="sm" variant="secondary" onClick={toggle} tooltip="Coding Agents & Terminal">
-                Agents ▾
-              </Button>
+        {onToggleAgents && (
+          <Button
+            size="sm"
+            variant={agentsOpen ? "primary" : "secondary"}
+            aria-pressed={agentsOpen}
+            onClick={onToggleAgents}
+            tooltip="Open Agents & Diff Review Panel"
+          >
+            Agents
+            {agents.filter((a) => a.installed).length > 0 && (
+              <span
+                className="mono"
+                style={{
+                  marginLeft: 6,
+                  fontSize: 11,
+                  opacity: 0.85,
+                }}
+              >
+                {agents.filter((a) => a.installed).length}
+              </span>
             )}
-            items={[
-              ...(agents.length > 0
-                ? agents
-                : [
-                    {
-                      id: "claude",
-                      name: "Claude Code",
-                      command: "claude",
-                      args: [],
-                      installed: false,
-                      resolvedPath: null,
-                      installHint: "Install Claude Code CLI and sign in.",
-                      builtin: true,
-                    },
-                    {
-                      id: "agy",
-                      name: "Antigravity CLI",
-                      command: "agy",
-                      args: [],
-                      installed: false,
-                      resolvedPath: null,
-                      installHint: "Install Antigravity CLI and sign in.",
-                      builtin: true,
-                    },
-                  ]
-              ).map((ag) => ({
-                id: `agent-${ag.id}`,
-                label: ag.name,
-                hint: ag.installed ? "Ready" : "Install…",
-                onSelect: () => onLaunchAgent(ag),
-              })),
-              ...(onToggleTerminal
-                ? [
-                    {
-                      id: "term-toggle",
-                      label: "Toggle Terminal",
-                      hint: "⌃`",
-                      onSelect: onToggleTerminal,
-                    },
-                  ]
-                : []),
-              ...(onReviewDiff
-                ? [
-                    {
-                      id: "agent-diff",
-                      label: "Review Changes (Diff)",
-                      hint: status.changes.length > 0 ? `${status.changes.length}` : undefined,
-                      onSelect: onReviewDiff,
-                    },
-                  ]
-                : []),
-              ...(onOpenAgentSettings
-                ? [
-                    {
-                      id: "agent-settings",
-                      label: "Configure Custom Agents…",
-                      onSelect: onOpenAgentSettings,
-                    },
-                  ]
-                : []),
-            ]}
-          />
+          </Button>
         )}
         <div
           className="shrink-0"

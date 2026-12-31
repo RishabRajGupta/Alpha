@@ -1,12 +1,14 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentsDrawer } from "./AgentsDrawer";
 import { CommandPalette } from "./CommandPalette";
 import { GovernanceAuditView } from "./GovernanceAuditView";
 import { LeftRail } from "./LeftRail";
 import { SettingsPage } from "./SettingsPage";
 import { TopBar } from "./TopBar";
 import { DEFAULT_SETTINGS } from "../settings/useSettings";
+import { alphaApi } from "../api/tauri";
 import type { RepoStatus } from "../types/alpha";
 
 const MOCK_STATUS: RepoStatus = {
@@ -183,7 +185,7 @@ describe("Alpha Desktop UI Fixes", () => {
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
   });
 
-  it("LeftRail has gap-free ⌘1..⌘6 shortcuts and TopBar renders Agents menu", () => {
+  it("LeftRail has gap-free ⌘1..⌘6 shortcuts and TopBar toggles Agents drawer", () => {
     render(
       <LeftRail
         status={MOCK_STATUS}
@@ -205,7 +207,7 @@ describe("Alpha Desktop UI Fixes", () => {
     }
     expect(screen.queryByText("⌘7")).not.toBeInTheDocument();
 
-    const onLaunchAgent = vi.fn();
+    const onToggleAgents = vi.fn();
     render(
       <TopBar
         status={MOCK_STATUS}
@@ -225,16 +227,102 @@ describe("Alpha Desktop UI Fixes", () => {
             args: [],
             installed: true,
             resolvedPath: "/usr/local/bin/claude",
-            installHint: "Install claude",
-            builtin: true,
+            installHint: "",
+            builtin: false,
           },
         ]}
+        agentsOpen={false}
         onOpenSearch={vi.fn()}
-        onLaunchAgent={onLaunchAgent}
+        onToggleAgents={onToggleAgents}
       />
     );
     fireEvent.click(screen.getByRole("button", { name: /Agents/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /Claude Code/i }));
-    expect(onLaunchAgent).toHaveBeenCalledTimes(1);
+    expect(onToggleAgents).toHaveBeenCalledTimes(1);
+  });
+
+  it("AgentsDrawer shows only detected agents (no presets) and supports Review diff tab", async () => {
+    const listMock = vi.spyOn(alphaApi, "terminalListRunning").mockResolvedValue([]);
+    const diffMock = vi.spyOn(alphaApi, "repoWorkingDiff").mockResolvedValue({
+      totalAdditions: 2,
+      totalDeletions: 1,
+      files: [
+        {
+          path: "src/main.rs",
+          status: "modified",
+          additions: 2,
+          deletions: 1,
+          lines: [
+            { kind: "del", oldLine: 10, newLine: null, text: "old_line();" },
+            { kind: "add", oldLine: null, newLine: 10, text: "new_line();" },
+          ],
+        },
+      ],
+    });
+    const onLaunchAgent = vi.fn();
+    const onOpenFile = vi.fn();
+    const onChangeTab = vi.fn();
+
+    const { rerender } = render(
+      <AgentsDrawer
+        open
+        tab="agents"
+        status={{ ...MOCK_STATUS, changes: [{ path: "src/main.rs", status: "M" }] }}
+        agents={[]}
+        busy={false}
+        onChangeTab={onChangeTab}
+        onClose={vi.fn()}
+        onRescanAgents={vi.fn().mockResolvedValue(undefined)}
+        onLaunchAgent={onLaunchAgent}
+        onToggleTerminal={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onOpenFile={onOpenFile}
+        onCommitSnapshot={vi.fn().mockResolvedValue(undefined)}
+        onError={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("No coding agents found")).toBeInTheDocument();
+    expect(screen.queryByText("Antigravity CLI")).not.toBeInTheDocument();
+    expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
+
+    rerender(
+      <AgentsDrawer
+        open
+        tab="review"
+        status={{ ...MOCK_STATUS, changes: [{ path: "src/main.rs", status: "M" }] }}
+        agents={[
+          {
+            id: "codex",
+            name: "Codex CLI",
+            command: "codex",
+            args: [],
+            installed: true,
+            resolvedPath: "/opt/homebrew/bin/codex",
+            installHint: "",
+            builtin: false,
+          },
+        ]}
+        busy={false}
+        onChangeTab={onChangeTab}
+        onClose={vi.fn()}
+        onRescanAgents={vi.fn().mockResolvedValue(undefined)}
+        onLaunchAgent={onLaunchAgent}
+        onToggleTerminal={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onOpenFile={onOpenFile}
+        onCommitSnapshot={vi.fn().mockResolvedValue(undefined)}
+        onError={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("src/main.rs")).toBeInTheDocument();
+      expect(screen.getByText("new_line();")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(onOpenFile).toHaveBeenCalledWith("src/main.rs");
+
+    listMock.mockRestore();
+    diffMock.mockRestore();
   });
 });

@@ -45,8 +45,7 @@ export const COMMAND_DEFS: CommandDef[] = [
   { id: "workbench.view.changes", title: "Show Uncommitted Changes", category: "Navigation", defaultKey: "Ctrl+Shift+G", when: "unlocked" },
   { id: "workbench.action.findInFiles", title: "Search Across Files", category: "Navigation", defaultKey: "Mod+Shift+F", when: "unlocked" },
   { id: "workbench.action.toggleTerminal", title: "Toggle Terminal", category: "Navigation", defaultKey: "Ctrl+`", when: "unlocked" },
-  { id: "agents.claude", title: "Agents: Launch Claude Code", category: "General", defaultKey: "", when: "unlocked" },
-  { id: "agents.agy", title: "Agents: Launch Antigravity CLI", category: "General", defaultKey: "", when: "unlocked" },
+  { id: "agents.openPanel", title: "Agents: Open Panel", category: "General", defaultKey: "", when: "unlocked" },
   { id: "agents.reviewDiff", title: "Agents: Review Working Diff", category: "Version Control", defaultKey: "", when: "unlocked" },
 
   // Tabs
