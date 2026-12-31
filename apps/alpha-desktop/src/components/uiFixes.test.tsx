@@ -333,7 +333,7 @@ describe("Alpha Desktop UI Fixes", () => {
     diffMock.mockRestore();
   });
 
-  it("UnlockScreen and GovernanceAuditView support deleting repo from project and self-removal", async () => {
+  it("UnlockScreen and SettingsPage expose repo removal while Team view does not", async () => {
     const onRemoveProject = vi.fn().mockResolvedValue(undefined);
     render(
       <UnlockScreen
@@ -368,7 +368,32 @@ describe("Alpha Desktop UI Fixes", () => {
       expect(onRemoveProject).toHaveBeenCalledWith("/tmp/demo-repo", "demo-repo", true);
     });
 
-    const onLeaveRepo = vi.fn().mockResolvedValue(undefined);
+    const onLeaveAndRemoveRepo = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SettingsPage
+        open
+        initialSection="general"
+        settings={DEFAULT_SETTINGS}
+        keybindings={{}}
+        sidebarMode="full"
+        status={MOCK_STATUS}
+        identity={{ nodeId: "alpha-id:me", exists: true }}
+        onChange={vi.fn()}
+        onChangeKeybindings={vi.fn()}
+        onChangeSidebarMode={vi.fn()}
+        onIdentityChanged={vi.fn().mockResolvedValue(undefined)}
+        onLeaveAndRemoveRepo={onLeaveAndRemoveRepo}
+        onCopy={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Remove & Leave/i }));
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => {
+      expect(onLeaveAndRemoveRepo).toHaveBeenCalledWith(true, false);
+    });
+
     render(
       <GovernanceAuditView
         crs={[]}
@@ -400,18 +425,13 @@ describe("Alpha Desktop UI Fixes", () => {
         onApproveCr={vi.fn().mockResolvedValue(undefined)}
         onMergeCheckCr={vi.fn().mockResolvedValue(undefined)}
         onVerifyAudit={vi.fn().mockResolvedValue(undefined)}
-        onLeaveRepo={onLeaveRepo}
         onCopy={vi.fn()}
       />
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Remove Myself & Delete from Project/i })
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Leave & Remove Repo" }));
-    await waitFor(() => {
-      expect(onLeaveRepo).toHaveBeenCalledWith(true, false);
-    });
+    expect(
+      screen.queryByRole("button", { name: /Remove Myself & Delete from Project/i })
+    ).not.toBeInTheDocument();
   });
 
   it("UnlockScreen never unlocks on project row click and waits for Open Repository", async () => {

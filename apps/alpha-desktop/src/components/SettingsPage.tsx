@@ -196,6 +196,34 @@ export function SettingsPage({
   const [newAgentCmd, setNewAgentCmd] = useState("");
 
   useEffect(() => {
+    if (!open || !confirmLeaveRepo || !onLeaveAndRemoveRepo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setConfirmLeaveRepo(false);
+      } else if (e.key === "Enter" && !e.shiftKey) {
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.tagName === "INPUT" && (active as HTMLInputElement).type !== "checkbox") {
+          return;
+        }
+        if (active?.tagName === "BUTTON" && /\bcancel\b/i.test(active.textContent ?? "")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const del = leaveDeleteVault;
+        setConfirmLeaveRepo(false);
+        void onLeaveAndRemoveRepo(true, del);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [open, confirmLeaveRepo, leaveDeleteVault, onLeaveAndRemoveRepo]);
+
+  useEffect(() => {
     if (open && initialSection) {
       setSection(initialSection);
     }
@@ -712,6 +740,7 @@ export function SettingsPage({
                           <Button
                             size="sm"
                             variant="destructive"
+                            autoFocus
                             onClick={async () => {
                               const del = leaveDeleteVault;
                               setConfirmLeaveRepo(false);

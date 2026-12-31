@@ -1655,7 +1655,6 @@ export function App() {
                     setBusy(false);
                   }
                 }}
-                onLeaveRepo={handleLeaveAndRemoveRepo}
               />
             )}
 
