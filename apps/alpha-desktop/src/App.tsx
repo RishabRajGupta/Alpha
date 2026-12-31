@@ -36,6 +36,7 @@ import {
 } from "./settings/useSettings";
 import type {
   ActiveContributions,
+  AgentStatusInfo,
   AuditReport,
   BranchItem,
   CrItem,
@@ -85,6 +86,8 @@ export function App() {
   const [pendingTerminalLaunch, setPendingTerminalLaunch] =
     useState<TerminalLaunchRequest | null>(null);
   const [lockConfirmSessions, setLockConfirmSessions] = useState<TerminalSessionInfo[] | null>(null);
+  const [agents, setAgents] = useState<AgentStatusInfo[]>([]);
+  const [agentModalTarget, setAgentModalTarget] = useState<AgentStatusInfo | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("workspace");
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
     try {
@@ -579,6 +582,30 @@ export function App() {
         case "workbench.action.toggleTerminal":
           setTerminalOpen((v) => !v);
           break;
+        case "agents.claude":
+        case "agents.agy": {
+          const targetId = id.slice("agents.".length);
+          const found = agents.find((a) => a.id === targetId);
+          if (found) {
+            launchDetectedAgent(found);
+          } else {
+            launchDetectedAgent({
+              id: targetId,
+              name: targetId === "claude" ? "Claude Code" : "Antigravity CLI",
+              command: targetId,
+              args: [],
+              installed: false,
+              resolvedPath: null,
+              installHint: "Run `alphaApi.agentsDetect` or configure the CLI on PATH.",
+              builtin: true,
+            });
+          }
+          break;
+        }
+        case "agents.reviewDiff":
+          setActiveTab("workspace");
+          window.dispatchEvent(new CustomEvent("alpha://open-working-diff"));
+          break;
         case "nav.code":
           setActiveTab("workspace");
           break;
@@ -655,6 +682,64 @@ export function App() {
     },
     [cycleSidebarMode, handleError, handleLock, handleRunVerify, pushToast, refreshAll]
   );
+
+  useEffect(() => {
+    if (!status) return;
+    let cancelled = false;
+    void alphaApi
+      .agentsDetect(settings.customAgents)
+      .then((list) => {
+        if (!cancelled) setAgents(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [status?.repoPath, settings.customAgents]);
+
+  const launchDetectedAgent = useCallback((ag: AgentStatusInfo) => {
+    if (!ag.installed) {
+      setAgentModalTarget(ag);
+      return;
+    }
+    let disclosed: Record<string, boolean> = {};
+    try {
+      const raw = localStorage.getItem("alpha.agentDisclosed.v1");
+      if (raw) disclosed = JSON.parse(raw) as Record<string, boolean>;
+    } catch {
+      disclosed = {};
+    }
+    if (!disclosed[ag.id]) {
+      setAgentModalTarget(ag);
+      return;
+    }
+    setTerminalOpen(true);
+    setPendingTerminalLaunch({
+      title: ag.name,
+      command: ag.command,
+      args: ag.args,
+      nonce: Date.now() + Math.random(),
+    });
+  }, []);
+
+  const confirmAndLaunchAgent = useCallback((ag: AgentStatusInfo) => {
+    try {
+      const raw = localStorage.getItem("alpha.agentDisclosed.v1");
+      const disclosed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+      disclosed[ag.id] = true;
+      localStorage.setItem("alpha.agentDisclosed.v1", JSON.stringify(disclosed));
+    } catch {
+      // ignore
+    }
+    setAgentModalTarget(null);
+    setTerminalOpen(true);
+    setPendingTerminalLaunch({
+      title: ag.name,
+      command: ag.command,
+      args: ag.args,
+      nonce: Date.now() + Math.random(),
+    });
+  }, []);
 
   // Open Command Palette with optional initial query (e.g., "" or ">")
   useEffect(() => {
@@ -1000,10 +1085,21 @@ export function App() {
           status={status}
           syncStatus={syncStatus}
           sidebarMode={sidebarMode}
+          agents={agents}
           onCycleSidebar={cycleSidebarMode}
           onOpenSearch={() => {
             setPaletteInitialQuery("");
             setPaletteOpen(true);
+          }}
+          onLaunchAgent={launchDetectedAgent}
+          onToggleTerminal={() => setTerminalOpen((v) => !v)}
+          onReviewDiff={() => {
+            setActiveTab("workspace");
+            window.dispatchEvent(new CustomEvent("alpha://open-working-diff"));
+          }}
+          onOpenAgentSettings={() => {
+            setSettingsSection("advanced");
+            setSettingsOpen(true);
           }}
         />
 
@@ -1451,6 +1547,66 @@ export function App() {
         </Suspense>
       </div>
 
+      <Modal
+        open={agentModalTarget !== null}
+        title={
+          agentModalTarget?.installed
+            ? `Launch ${agentModalTarget.name}?`
+            : `${agentModalTarget?.name ?? "Agent"} is not installed`
+        }
+        subtitle={
+          agentModalTarget?.installed
+            ? "First-run agent disclosure"
+            : "Manual installation required (Alpha never auto-installs external CLIs)"
+        }
+        onClose={() => setAgentModalTarget(null)}
+        footer={
+          agentModalTarget?.installed ? (
+            <>
+              <Button variant="secondary" onClick={() => setAgentModalTarget(null)}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={() => confirmAndLaunchAgent(agentModalTarget)}>
+                Launch in Terminal
+              </Button>
+            </>
+          ) : (
+            <Button variant="primary" onClick={() => setAgentModalTarget(null)}>
+              Close
+            </Button>
+          )
+        }
+      >
+        {agentModalTarget &&
+          (agentModalTarget.installed ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
+              <p style={{ margin: 0, color: "var(--text-primary)", lineHeight: 1.5 }}>
+                <strong>{agentModalTarget.name}</strong> is an external coding agent that runs in your repository root. It can read and edit files in this repository and send repository code to its AI provider.
+              </p>
+              <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 12 }}>
+                Each CLI handles its own sign-in. Alpha stores no API keys and tracks agent file edits in Alpha version control.
+              </p>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
+              <p style={{ margin: 0, color: "var(--text-secondary)" }}>
+                Command <span className="mono">{agentModalTarget.command}</span> was not found on your login shell PATH.
+              </p>
+              <div
+                className="mono"
+                style={{
+                  padding: 10,
+                  borderRadius: "var(--radius-md)",
+                  background: "var(--bg-input)",
+                  border: "1px solid var(--border-hairline)",
+                  fontSize: 12,
+                }}
+              >
+                {agentModalTarget.installHint}
+              </div>
+            </div>
+          ))}
+      </Modal>
       <Modal
         open={lockConfirmSessions !== null}
         title="Close running terminal sessions?"

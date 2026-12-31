@@ -1,16 +1,16 @@
 # Alpha Desktop Revamp Handoff
 
 ## Done
-- **Phase 1 (Speed):** 27 async Tauri commands via `spawn_blocking`, `React.lazy` chunks (main JS `1,861 kB -> 295 kB`), ref-buffered typing (`WorkspaceView.tsx`), ADR-0034.
-- **Phase 2 (Design system):** Terminal theme tokens (`--term-*`), shared `Tabs`/`Menu`/`Modal`, `minWidth: 960`.
-- **Phase 3 (Terminal):**
-  - `src-tauri/src/terminal.rs`: `portable-pty` login shell in repo root, batched output (16ms/32KiB) with 256KiB unacked backpressure, vault-lock termination, 2 unit tests passing.
-  - `TerminalPanel.tsx`: lazy-loaded `xterm.js` bottom panel (`Ctrl+\``), tabs, split pane, resize, search, copy/paste, `--term-*` theme sync, lock confirmation modal in `App.tsx`.
+- **Phase 1 (Speed):** 27 async Tauri commands via `spawn_blocking`, `React.lazy` chunks (main JS `1,861 kB -> 306 kB`), ref-buffered typing, ADR-0034.
+- **Phase 2 (Design system):** Terminal tokens (`--term-*`), shared `Tabs`/`Menu`/`Modal`, `minWidth: 960`.
+- **Phase 3 (Terminal):** `portable-pty` login shell + `xterm.js` bottom panel (`Ctrl+\``), tabs, split, resize, search, copy/paste, backpressure, lock confirmation.
+- **Phase 4 (Agents):**
+  - `src-tauri/src/agents.rs`: `agents_detect` (`claude`, `agy`, custom Settings commands, install hints, never auto-installs or stores keys) + `notify` debounced FS watcher (`RepoWatcherState`), 3 unit tests passing.
+  - `TopBar` Agents menu, Command Palette entries, first-run disclosure modal, dirty-buffer Compare/Keep/Reload guard on external edits, and Alpha VCS Working Diff modal.
 
 ## Next
-- **Phase 4:** Coding agent launchers (`claude`, `agy`, custom), first-run disclosure, fs watcher with dirty-buffer guard, agent diff view.
-- **Phase 5:** PDF `devicePixelRatio` Retina sharpness, visible-page-only rendering, text selection, in-document find.
-- **Phase 6:** Final pass & full `scripts/ci.sh desktop` verification across all screens.
+- **Phase 5:** PDF `devicePixelRatio` Retina sharpness, visible-page-only rendering, text selection layer, in-document find (`pdfjs-dist`).
+- **Phase 6:** Final polish audit & full `scripts/ci.sh desktop` verification across all screens.
 
 ## Known Issues
-- Interactive PTY rendering in live WebView not tested headlessly.
+- Live WebView PTY/FSEvents interaction not tested headlessly.

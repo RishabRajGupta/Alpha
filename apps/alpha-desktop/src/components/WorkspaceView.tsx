@@ -22,7 +22,9 @@ import {
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
+import { listen } from "@tauri-apps/api/event";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button, Modal } from "./ui";
 import { alphaApi, normalizeError } from "../api/tauri";
 import type {
   FileTreeNode,
@@ -291,6 +293,12 @@ export function WorkspaceView({
   const [reviewPreviewPath, setReviewPreviewPath] = useState<string | null>(null);
   const [workingDiff, setWorkingDiff] = useState<WorkingDiff | null>(null);
   const [workingDiffLoading, setWorkingDiffLoading] = useState(false);
+  const [workingDiffModalOpen, setWorkingDiffModalOpen] = useState(false);
+  const [externalConflict, setExternalConflict] = useState<{
+    path: string;
+    diskText: string;
+  } | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const langInfo = useMemo(
     () => (editingPath ? languageInfoForFile(editingPath) : { label: "Plain Text", extensions: [] }),
@@ -669,8 +677,49 @@ export function WorkspaceView({
       void openFile(detail.path);
     };
     window.addEventListener("alpha://open-file", onOpenFileEvent);
-    return () => window.removeEventListener("alpha://open-file", onOpenFileEvent);
+    const onOpenWorkingDiff = () => {
+      void refreshWorkingDiff();
+      setWorkingDiffModalOpen(true);
+    };
+    window.addEventListener("alpha://open-working-diff", onOpenWorkingDiff);
+    return () => {
+      window.removeEventListener("alpha://open-file", onOpenFileEvent);
+      window.removeEventListener("alpha://open-working-diff", onOpenWorkingDiff);
+    };
   });
+
+  // Filesystem watcher refresh (preserves dirty editor buffers, offers Compare / Keep / Reload)
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void listen("alpha://repo-fs-changed", () => {
+      if (disposed) return;
+      void loadTree();
+      onRefresh?.();
+      void refreshWorkingDiff();
+      const curPath = editingPathRef.current;
+      if (!curPath || isBinaryViewerPath(curPath)) return;
+      void alphaApi
+        .repoReadFile(curPath)
+        .then((diskText) => {
+          if (editingPathRef.current !== curPath) return;
+          if (diskText === editorSavedTextRef.current) return;
+          if (!editorDirtyRef.current) {
+            setLoadedDocument(diskText, diskText);
+          } else {
+            setExternalConflict({ path: curPath, diskText });
+          }
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [loadTree, onRefresh, refreshWorkingDiff, setLoadedDocument]);
 
   // Scroll CodeMirror to target line after file load
   useEffect(() => {
@@ -2079,6 +2128,44 @@ export function WorkspaceView({
                 </button>
               </div>
             </div>
+            {/* External edit conflict guard (never silently overwrite dirty buffer) */}
+            {externalConflict && externalConflict.path === editingPath && (
+              <div
+                role="alert"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  padding: "6px 12px",
+                  background: "var(--amber-bg)",
+                  borderBottom: "1px solid var(--amber-border)",
+                  color: "var(--amber-text)",
+                  fontSize: 12,
+                }}
+              >
+                <span>File changed on disk while you have unsaved edits.</span>
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <Button size="sm" variant="secondary" onClick={() => setCompareOpen(true)}>
+                    Compare
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => setExternalConflict(null)}>
+                    Keep Mine
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      setLoadedDocument(externalConflict.diskText, externalConflict.diskText);
+                      setExternalConflict(null);
+                      setCompareOpen(false);
+                    }}
+                  >
+                    Reload
+                  </Button>
+                </div>
+              </div>
+            )}
             {/* Breadcrumb path bar (only for nested files) */}
             {editingPath.includes("/") && (
               <div
@@ -3025,6 +3112,118 @@ export function WorkspaceView({
         </div>
       )}
 
+      <Modal
+        open={compareOpen && externalConflict !== null}
+        title="Compare Unsaved Edits vs Disk"
+        subtitle={externalConflict?.path}
+        onClose={() => setCompareOpen(false)}
+        width={780}
+        footer={
+          externalConflict && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setExternalConflict(null);
+                  setCompareOpen(false);
+                }}
+              >
+                Keep Mine
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setLoadedDocument(externalConflict.diskText, externalConflict.diskText);
+                  setExternalConflict(null);
+                  setCompareOpen(false);
+                }}
+              >
+                Reload from Disk
+              </Button>
+            </>
+          )
+        }
+      >
+        {externalConflict && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="field-label">Your Buffer</span>
+              <pre className="mono" style={{ maxHeight: 320, overflow: "auto", padding: 10, background: "var(--bg-input)", borderRadius: 6, fontSize: 11.5, margin: 0 }}>
+                {editorTextRef.current}
+              </pre>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="field-label">On Disk</span>
+              <pre className="mono" style={{ maxHeight: 320, overflow: "auto", padding: 10, background: "var(--bg-input)", borderRadius: 6, fontSize: 11.5, margin: 0 }}>
+                {externalConflict.diskText}
+              </pre>
+            </div>
+          </div>
+        )}
+      </Modal>
+      <Modal
+        open={workingDiffModalOpen}
+        title="Working Tree Changes (Alpha VCS Diff)"
+        subtitle={`${status.activeBranch} · ${status.changes.length} changed file(s)`}
+        onClose={() => setWorkingDiffModalOpen(false)}
+        width={760}
+        footer={
+          <Button variant="primary" onClick={() => setWorkingDiffModalOpen(false)}>
+            Close
+          </Button>
+        }
+      >
+        {workingDiffLoading ? (
+          <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>Computing diff against HEAD…</div>
+        ) : !workingDiff || workingDiff.files.length === 0 ? (
+          <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>Working tree matches HEAD cleanly.</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {workingDiff.files.map((f) => (
+              <div
+                key={f.path}
+                style={{
+                  border: "1px solid var(--border-hairline)",
+                  borderRadius: "var(--radius-md)",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    padding: "6px 10px",
+                    background: "var(--bg-chrome-solid)",
+                    borderBottom: "1px solid var(--border-hairline)",
+                    fontSize: 12,
+                  }}
+                >
+                  <span className="mono">{f.path}</span>
+                  <span className="mono">
+                    <span style={{ color: "var(--emerald-text)" }}>+{f.additions}</span>{" "}
+                    <span style={{ color: "var(--rose-text)" }}>-{f.deletions}</span>
+                  </span>
+                </div>
+                <pre
+                  className="mono"
+                  style={{
+                    margin: 0,
+                    padding: 8,
+                    maxHeight: 200,
+                    overflow: "auto",
+                    fontSize: 11.5,
+                    background: "var(--bg-canvas)",
+                  }}
+                >
+                  {f.lines.length === 0
+                    ? "Diff omitted or binary."
+                    : f.lines.map((l) => `${l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "} ${l.text}`).join("\n")}
+                </pre>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
       {reviewOpen && (
         <div
           className="modal-backdrop"

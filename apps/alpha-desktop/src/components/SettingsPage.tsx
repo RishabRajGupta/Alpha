@@ -125,7 +125,7 @@ const SECTIONS: Array<{ id: SettingsSection; label: string; keywords: string }> 
   { id: "sync", label: "Sync & Backups", keywords: "auto sync interval metered network pause backup servers" },
   { id: "notifications", label: "Notifications", keywords: "commits approvals sync errors toast" },
   { id: "shortcuts", label: "Shortcuts", keywords: "keybindings hotkeys keyboard" },
-  { id: "advanced", label: "Advanced", keywords: "storage objects chunks audit verify integrity diagnostics logs version" },
+  { id: "advanced", label: "Advanced", keywords: "storage objects chunks audit verify integrity diagnostics logs version agents claude agy custom command" },
 ];
 
 interface Props {
@@ -188,6 +188,8 @@ export function SettingsPage({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [newExt, setNewExt] = useState("");
   const [newAppName, setNewAppName] = useState("");
+  const [newAgentName, setNewAgentName] = useState("");
+  const [newAgentCmd, setNewAgentCmd] = useState("");
 
   useEffect(() => {
     if (open && initialSection) {
@@ -1596,6 +1598,71 @@ export function SettingsPage({
                       </Button>
                     }
                   />
+                </SettingGroup>
+                <SettingGroup title="Coding Agents (Custom Terminal Commands)">
+                  <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                    <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      Configure extra CLI agents launched in a terminal tab. Each CLI manages its own login; Alpha stores no API keys.
+                    </span>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const name = newAgentName.trim();
+                        const command = newAgentCmd.trim();
+                        if (!name || !command) return;
+                        const id = `custom-${Date.now()}`;
+                        set("customAgents", [...(settings.customAgents ?? []), { id, name, command }]);
+                        setNewAgentName("");
+                        setNewAgentCmd("");
+                      }}
+                      style={{ display: "flex", gap: 8 }}
+                    >
+                      <Input
+                        noAutocorrect
+                        placeholder="Display name (e.g. Codex CLI)"
+                        value={newAgentName}
+                        onChange={(e) => setNewAgentName(e.target.value)}
+                        style={{ width: 180 }}
+                      />
+                      <Input
+                        noAutocorrect
+                        className="mono"
+                        placeholder="Command on PATH (e.g. codex)"
+                        value={newAgentCmd}
+                        onChange={(e) => setNewAgentCmd(e.target.value)}
+                        style={{ flex: 1 }}
+                      />
+                      <Button type="submit" variant="secondary" size="sm">
+                        Add
+                      </Button>
+                    </form>
+                    {(settings.customAgents ?? []).length > 0 && (
+                      <div className="list-stack">
+                        {(settings.customAgents ?? []).map((ag) => (
+                          <div key={ag.id} className="list-row">
+                            <span>
+                              <strong>{ag.name}</strong>{" "}
+                              <span className="mono" style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                                ({ag.command})
+                              </span>
+                            </span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() =>
+                                set(
+                                  "customAgents",
+                                  (settings.customAgents ?? []).filter((x) => x.id !== ag.id)
+                                )
+                              }
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </SettingGroup>
                 {diagErr && (
                   <div className="banner-rose mono" style={{ fontSize: 12 }}>

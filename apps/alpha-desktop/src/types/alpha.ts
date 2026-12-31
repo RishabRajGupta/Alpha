@@ -563,3 +563,21 @@ export interface TerminalSessionInfo {
   title: string;
   running: boolean;
 }
+
+export interface CustomAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args?: string[];
+}
+
+export interface AgentStatusInfo {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  installed: boolean;
+  resolvedPath: string | null;
+  installHint: string;
+  builtin: boolean;
+}

@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AgentStatusInfo,
   ApiError,
   AuditReport,
   BranchItem,
   CrItem,
   CrMergeCheck,
+  CustomAgentConfig,
   DecryptedInbox,
   DependencyGraph,
   DurabilityInfo,
@@ -264,4 +266,8 @@ export const alphaApi = {
   terminalClose: (sessionId: string) => call<void>("terminal_close", { sessionId }),
   terminalListRunning: () => call<TerminalSessionInfo[]>("terminal_list_running"),
   terminalCloseAll: () => call<void>("terminal_close_all"),
+
+  // Coding Agents
+  agentsDetect: (customCommands?: CustomAgentConfig[]) =>
+    call<AgentStatusInfo[]>("agents_detect", { customCommands }),
 };

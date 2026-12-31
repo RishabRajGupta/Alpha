@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod agents;
 pub mod extensions;
 pub mod terminal;
 
@@ -2985,6 +2986,9 @@ async fn repo_init(
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
     schedule_folder_icon_on_main_thread(&app_for_icon, PathBuf::from(&dto.repo_path));
+    app_for_icon
+        .state::<agents::RepoWatcherState>()
+        .watch(&app_for_icon, Path::new(&dto.repo_path));
     Ok(dto)
 }
 
@@ -3014,6 +3018,9 @@ async fn repo_unlock(
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
     schedule_folder_icon_on_main_thread(&app_bg, PathBuf::from(&dto.repo_path));
+    app_bg
+        .state::<agents::RepoWatcherState>()
+        .watch(&app_bg, Path::new(&dto.repo_path));
 
     tauri::async_runtime::spawn_blocking(move || {
         let has_replicas = {
@@ -3067,6 +3074,7 @@ fn repo_lock(
 ) -> Result<(), ApiError> {
     let mgr = app.state::<terminal::TerminalManager>();
     let _ = mgr.close_all();
+    app.state::<agents::RepoWatcherState>().stop();
     let mut vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
@@ -4360,6 +4368,9 @@ async fn join_repo_by_ticket(
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))??;
     schedule_folder_icon_on_main_thread(&app_for_icon, PathBuf::from(&dto.repo_path));
+    app_for_icon
+        .state::<agents::RepoWatcherState>()
+        .watch(&app_for_icon, Path::new(&dto.repo_path));
     Ok(dto)
 }
 
@@ -7991,6 +8002,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(SessionVault::default()))
         .manage(terminal::TerminalManager::new())
+        .manage(agents::RepoWatcherState::new())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
@@ -8224,6 +8236,7 @@ pub fn run() {
             terminal::terminal_close,
             terminal::terminal_list_running,
             terminal::terminal_close_all,
+            agents::agents_detect,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alpha desktop application");

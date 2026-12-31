@@ -58,6 +58,8 @@ export interface AlphaSettings {
   notifyCommits: boolean;
   notifyApprovals: boolean;
   notifySyncErrors: boolean;
+  // Agents
+  customAgents: Array<{ id: string; name: string; command: string; args?: string[] }>;
 }
 
 export const DEFAULT_SETTINGS: AlphaSettings = {
@@ -99,6 +101,7 @@ export const DEFAULT_SETTINGS: AlphaSettings = {
   notifyCommits: true,
   notifyApprovals: true,
   notifySyncErrors: true,
+  customAgents: [],
 };
 
 export const SECTION_SETTING_KEYS: Record<SettingsSection, Array<keyof AlphaSettings>> = {
@@ -124,7 +127,7 @@ export const SECTION_SETTING_KEYS: Record<SettingsSection, Array<keyof AlphaSett
   sync: ["autoSync", "autoSyncIntervalSecs", "pauseOnMetered"],
   notifications: ["notifyCommits", "notifyApprovals", "notifySyncErrors"],
   shortcuts: [],
-  advanced: [],
+  advanced: ["customAgents"],
 };
 
 export function resetSettingsSection(

@@ -1,20 +1,31 @@
-import type { RepoStatus, SyncStatusEvent } from "../types/alpha";
+import type { AgentStatusInfo, RepoStatus, SyncStatusEvent } from "../types/alpha";
 import type { SidebarMode } from "./LeftRail";
+import { Button, Menu } from "./ui";
 
 interface Props {
   status: RepoStatus;
   syncStatus: SyncStatusEvent;
   sidebarMode?: SidebarMode;
+  agents?: AgentStatusInfo[];
   onCycleSidebar?: () => void;
   onOpenSearch: () => void;
+  onLaunchAgent?: (agent: AgentStatusInfo) => void;
+  onToggleTerminal?: () => void;
+  onReviewDiff?: () => void;
+  onOpenAgentSettings?: () => void;
 }
 
 export function TopBar({
   status,
   syncStatus,
   sidebarMode,
+  agents = [],
   onCycleSidebar,
   onOpenSearch,
+  onLaunchAgent,
+  onToggleTerminal,
+  onReviewDiff,
+  onOpenAgentSettings,
 }: Props) {
   const isHealthy = status.durability.state === "Healthy";
   const isActive =
@@ -82,7 +93,7 @@ export function TopBar({
           padding: "0 12px",
           borderRadius: "var(--radius-md)",
           border: "1px solid var(--border-hairline)",
-          background: "rgba(255, 255, 255, 0.04)",
+          background: "var(--bg-input)",
           color: "var(--text-secondary)",
           display: "flex",
           alignItems: "center",
@@ -102,6 +113,76 @@ export function TopBar({
       </button>
 
       <div className="top-actions shrink-0">
+        {onLaunchAgent && (
+          <Menu
+            trigger={({ toggle }) => (
+              <Button size="sm" variant="secondary" onClick={toggle} tooltip="Coding Agents & Terminal">
+                Agents ▾
+              </Button>
+            )}
+            items={[
+              ...(agents.length > 0
+                ? agents
+                : [
+                    {
+                      id: "claude",
+                      name: "Claude Code",
+                      command: "claude",
+                      args: [],
+                      installed: false,
+                      resolvedPath: null,
+                      installHint: "Install Claude Code CLI and sign in.",
+                      builtin: true,
+                    },
+                    {
+                      id: "agy",
+                      name: "Antigravity CLI",
+                      command: "agy",
+                      args: [],
+                      installed: false,
+                      resolvedPath: null,
+                      installHint: "Install Antigravity CLI and sign in.",
+                      builtin: true,
+                    },
+                  ]
+              ).map((ag) => ({
+                id: `agent-${ag.id}`,
+                label: ag.name,
+                hint: ag.installed ? "Ready" : "Install…",
+                onSelect: () => onLaunchAgent(ag),
+              })),
+              ...(onToggleTerminal
+                ? [
+                    {
+                      id: "term-toggle",
+                      label: "Toggle Terminal",
+                      hint: "⌃`",
+                      onSelect: onToggleTerminal,
+                    },
+                  ]
+                : []),
+              ...(onReviewDiff
+                ? [
+                    {
+                      id: "agent-diff",
+                      label: "Review Changes (Diff)",
+                      hint: status.changes.length > 0 ? `${status.changes.length}` : undefined,
+                      onSelect: onReviewDiff,
+                    },
+                  ]
+                : []),
+              ...(onOpenAgentSettings
+                ? [
+                    {
+                      id: "agent-settings",
+                      label: "Configure Custom Agents…",
+                      onSelect: onOpenAgentSettings,
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        )}
         <div
           className="shrink-0"
           title={syncStatus.error ?? syncLabel}
@@ -117,7 +198,7 @@ export function TopBar({
             padding: "3px 9px",
             borderRadius: 999,
             border: "1px solid var(--border-hairline)",
-            background: "rgba(255,255,255,0.02)",
+            background: "var(--bg-elevated)",
           }}
         >
           {isActive && (
