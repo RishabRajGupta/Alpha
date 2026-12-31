@@ -390,10 +390,16 @@ export function App() {
     }
   };
 
+  const unlockInFlightRef = useRef(false);
   const handleUnlock = async (path: string, passphrase: string) => {
+    if (unlockInFlightRef.current) return;
+    unlockInFlightRef.current = true;
     setBusy(true);
     try {
-      const st = await alphaApi.repoUnlock(path, passphrase);
+      const st = await alphaApi.repoUnlock(path, passphrase, settings.useTouchId);
+      if (!st?.unlocked) {
+        throw new Error("ALPHA-E-AUTH-002: Repository unlock failed verification");
+      }
       setRecentPaths(saveRecentPath(st.repoPath));
       setStatus(st);
       await refreshAll();
@@ -404,6 +410,7 @@ export function App() {
     } catch (err) {
       handleError("Failed to unlock vault", err);
     } finally {
+      unlockInFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -578,11 +585,13 @@ export function App() {
   useEffect(() => {
     if (autoOpenedRef.current) return;
     autoOpenedRef.current = true;
-    if (!settings.openLastProject || status || recentPaths.length === 0) return;
+    // Never auto-open on launch while Touch ID / device auth confirmation is enabled:
+    // fingerprint must only be requested when the user explicitly presses "Open Repository".
+    if (!settings.openLastProject || settings.useTouchId || status || recentPaths.length === 0) return;
     const lastPath = recentPaths[0];
     if (!lastPath) return;
     void alphaApi
-      .repoUnlock(lastPath, "")
+      .repoUnlock(lastPath, "", false)
       .then(async (st) => {
         setStatus(st);
         await refreshAll();
@@ -590,7 +599,7 @@ export function App() {
       .catch(() => {
         // Ignore auto-open errors (e.g., passphrase-protected or moved repo)
       });
-  }, [settings.openLastProject, status, recentPaths, refreshAll]);
+  }, [settings.openLastProject, settings.useTouchId, status, recentPaths, refreshAll]);
 
   // Idle auto-lock and window-blur/sleep lock
   useEffect(() => {

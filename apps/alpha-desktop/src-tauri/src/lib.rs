@@ -2992,6 +2992,23 @@ async fn repo_init(
     Ok(dto)
 }
 
+pub fn repo_unlock_with_auth<F>(
+    vault: &mut SessionVault,
+    path: &str,
+    passphrase: &str,
+    require_device_auth: bool,
+    auth_fn: F,
+) -> Result<RepoStatusDto, ApiError>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    if require_device_auth {
+        auth_fn("Unlock Alpha encrypted repository")
+            .map_err(|e| ApiError::from_msg(format!("ALPHA-E-AUTH-002: {e}")))?;
+    }
+    repo_unlock_inner(vault, path, passphrase)
+}
+
 #[tauri::command]
 async fn repo_unlock(
     app: tauri::AppHandle,
@@ -3001,10 +3018,11 @@ async fn repo_unlock(
 ) -> Result<RepoStatusDto, ApiError> {
     let app_bg = app.clone();
     let trimmed_path = path.trim().to_string();
-    let needs_touch_id = use_touch_id.unwrap_or(true)
-        && LocalRepo::is_identity_wrapped(&PathBuf::from(&trimmed_path))
-        && alpha_macos::auth_status().device_auth_available;
+    let req_touch_id = use_touch_id.unwrap_or(true);
     let dto = tauri::async_runtime::spawn_blocking(move || {
+        let needs_touch_id = req_touch_id
+            && LocalRepo::is_identity_wrapped(&PathBuf::from(&trimmed_path))
+            && alpha_macos::auth_status().device_auth_available;
         if needs_touch_id {
             alpha_macos::authenticate_user("Unlock Alpha encrypted repository")
                 .map_err(|e| ApiError::from_msg(format!("ALPHA-E-AUTH-002: {e}")))?;

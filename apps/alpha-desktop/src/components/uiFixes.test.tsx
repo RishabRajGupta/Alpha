@@ -412,4 +412,41 @@ describe("Alpha Desktop UI Fixes", () => {
       expect(onLeaveRepo).toHaveBeenCalledWith(true, false);
     });
   });
+
+  it("UnlockScreen never unlocks on project row click and waits for Open Repository", async () => {
+    const wrappedMock = vi.spyOn(alphaApi, "repoIsIdentityWrapped").mockResolvedValue(true);
+    const onUnlock = vi.fn().mockRejectedValue(new Error("Authentication failed"));
+    render(
+      <UnlockScreen
+        recentPaths={[]}
+        projects={[
+          {
+            projectIdHex: "e".repeat(64),
+            name: "guarded-repo",
+            localPath: "/tmp/guarded-repo",
+            role: "Owner",
+            peerNodeIds: [],
+            branches: ["main"],
+            updatedAt: 1,
+          },
+        ]}
+        identity={{ hasIdentity: true, nodeId: "alpha-id:" + "f".repeat(64) }}
+        busy={false}
+        onUnlock={onUnlock}
+        onInit={vi.fn()}
+        onJoin={vi.fn()}
+        onCreateIdentity={vi.fn()}
+        onOpenIdentitySettings={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByText("guarded-repo"));
+    expect(onUnlock).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(wrappedMock).toHaveBeenCalledWith("/tmp/guarded-repo"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Repository" }));
+    await waitFor(() => expect(onUnlock).toHaveBeenCalledWith("/tmp/guarded-repo", ""));
+    wrappedMock.mockRestore();
+  });
 });

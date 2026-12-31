@@ -90,18 +90,22 @@ export function UnlockScreen({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!path.trim()) return;
-    if (mode === "open") {
-      if (!isIdentityWrapped && !passphrase) return;
-      await onUnlock(path.trim(), isIdentityWrapped ? "" : passphrase);
-    } else if (mode === "init") {
-      if (!identity.hasIdentity && !passphrase) return;
-      await onInit(path.trim(), passphrase, rMin, acceptSingleCopy);
-    } else {
-      if (!ticket.trim() || !passphrase) return;
-      await onJoin(ticket.trim(), path.trim(), passphrase);
+    if (busy || !path.trim()) return;
+    try {
+      if (mode === "open") {
+        if (!isIdentityWrapped && !passphrase) return;
+        await onUnlock(path.trim(), isIdentityWrapped ? "" : passphrase);
+      } else if (mode === "init") {
+        if (!identity.hasIdentity && !passphrase) return;
+        await onInit(path.trim(), passphrase, rMin, acceptSingleCopy);
+      } else {
+        if (!ticket.trim() || !passphrase) return;
+        await onJoin(ticket.trim(), path.trim(), passphrase);
+      }
+      setPassphrase("");
+    } catch {
+      // Errors are handled and surfaced by caller.
     }
-    setPassphrase("");
   };
 
   const actions: {
@@ -301,15 +305,8 @@ export function UnlockScreen({
                     >
                       <button
                         type="button"
-                        onClick={async () => {
-                          setPath(p.localPath);
-                          const wrapped = await alphaApi
-                            .repoIsIdentityWrapped(p.localPath)
-                            .catch(() => false);
-                          if (wrapped) {
-                            await onUnlock(p.localPath, "");
-                          }
-                        }}
+                        disabled={busy}
+                        onClick={() => setPath(p.localPath)}
                         title={p.localPath}
                         style={{
                           flex: 1,

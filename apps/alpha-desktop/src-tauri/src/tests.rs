@@ -1334,3 +1334,40 @@ fn projects_remove_and_repo_leave_cleanly_remove_index_policy_and_vault() {
     assert!(!alpha_dir.exists());
     assert!(dir.path().join("main.rs").exists());
 }
+
+#[test]
+fn repo_unlock_refuses_to_open_when_device_auth_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let path_str = dir.path().to_string_lossy().to_string();
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+
+    let _ = identity_init_inner(&vault).expect("init identity");
+    let _ = repo_init_inner(&mut vault, &path_str, "", 1, true).expect("init repo");
+    assert!(LocalRepo::is_identity_wrapped(dir.path()));
+    vault.lock();
+    assert!(vault.session.is_none());
+
+    let err = repo_unlock_with_auth(&mut vault, &path_str, "", true, |_| {
+        Err("Biometric authentication failed".to_string())
+    })
+    .expect_err("failed fingerprint must block repo unlock");
+    assert!(err.code == "ALPHA-E-AUTH-002");
+    assert!(
+        vault.session.is_none(),
+        "vault session must remain locked after failed fingerprint"
+    );
+
+    let ok = repo_unlock_with_auth(&mut vault, &path_str, "", true, |_| Ok(()))
+        .expect("matching fingerprint unlocks repo");
+    assert!(ok.unlocked);
+    assert!(vault.session.is_some());
+}

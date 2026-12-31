@@ -66,8 +66,8 @@ mod mac {
     pub fn authenticate_user(reason: &str) -> Result<(), String> {
         let reason_str = NSString::from_str(reason);
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let ctx = unsafe { LAContext::new() };
         unsafe {
-            let ctx = LAContext::new();
             if let Err(err) = ctx.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthentication) {
                 return Err(format!(
                     "Touch ID / Mac password unavailable: {}",
@@ -75,7 +75,7 @@ mod mac {
                 ));
             }
             let block = RcBlock::new(move |success: Bool, err: *mut NSError| {
-                if success.as_bool() {
+                if success.as_bool() && err.is_null() {
                     let _ = tx.send(Ok(()));
                 } else if !err.is_null() {
                     let desc = (&*err).localizedDescription().to_string();
@@ -90,8 +90,13 @@ mod mac {
                 &block,
             );
         }
-        rx.recv()
-            .map_err(|_| "Authentication interrupted".to_string())?
+        let res = rx
+            .recv()
+            .map_err(|_| "Authentication interrupted".to_string())?;
+        unsafe {
+            ctx.invalidate();
+        }
+        res
     }
 
     pub fn list_apps_for_file(path: &Path) -> Vec<MacAppInfo> {
