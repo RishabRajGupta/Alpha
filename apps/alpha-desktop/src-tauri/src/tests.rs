@@ -1270,3 +1270,67 @@ fn search_finds_function_only_inside_file_and_respects_alphaignore() {
     assert_eq!(hits[0].line, 1);
     assert!(hits[0].preview.contains("compute_merkle_root_v2"));
 }
+
+#[test]
+fn projects_remove_and_repo_leave_cleanly_remove_index_policy_and_vault() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id_dir = tempfile::tempdir().expect("id_dir");
+    let path_str = dir.path().to_string_lossy().to_string();
+    fs::write(dir.path().join("main.rs"), b"fn main() {}\n").expect("write source");
+
+    let mut vault = SessionVault {
+        session: None,
+        argon_params: Some(Argon2idParams {
+            m_cost_kib: 4096,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+        identity_dir_override: Some(id_dir.path().to_path_buf()),
+    };
+
+    let _ = identity_init_inner(&vault).expect("init identity");
+    let _ = repo_init_inner(&mut vault, &path_str, "", 1, true).expect("init repo");
+    assert_eq!(projects_list_inner(&vault).expect("list").len(), 1);
+
+    // Add a second Owner so self-removal from policy succeeds without deleting `.alpha`.
+    let other_keys = alpha_crypto::identity_from_seed(&[99u8; 32]);
+    let other_nid = hex_encode(&other_keys.signing_public);
+    let alpha_dir = dir.path().join(REPO_DIR_NAME);
+    let (my_nid, my_sk) = {
+        let s = vault.session.as_ref().expect("session");
+        let id = s.repo.keystore().get_identity_keys().expect("id");
+        (
+            hex_encode(&id.signing_public),
+            SecretKey::from_bytes(*id.signing_secret.expose_secret()),
+        )
+    };
+    let pm = policy_set_member_in_dir(
+        &alpha_dir,
+        &my_nid,
+        &my_sk,
+        PolicyMemberInput {
+            node_id: &other_nid,
+            display_name: "Co-Owner",
+            role: "Owner",
+            teams: vec![],
+            branch_scopes: vec![],
+        },
+    )
+    .expect("add co-owner");
+    assert_eq!(pm.members.len(), 2);
+
+    let rep = repo_leave_and_remove_inner(&mut vault, true, false).expect("leave");
+    assert!(rep.removed_from_index);
+    assert!(!rep.removed_from_policy);
+    assert!(!rep.vault_deleted);
+    assert!(rep.note.as_deref().is_some_and(|n| n.contains("co-Owner")));
+    assert!(vault.session.is_none());
+    assert!(projects_list_inner(&vault).expect("list").is_empty());
+    assert!(alpha_dir.exists());
+
+    // Re-init / re-register and verify leaving with `delete_vault = true` removes `.alpha` and keeps working files.
+    let del = projects_remove_inner(&mut vault, &path_str, true).expect("delete vault");
+    assert!(del.vault_deleted);
+    assert!(!alpha_dir.exists());
+    assert!(dir.path().join("main.rs").exists());
+}

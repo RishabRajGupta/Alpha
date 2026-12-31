@@ -4970,6 +4970,92 @@ async fn identity_import(
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoRemoveReportDto {
+    pub removed_from_index: bool,
+    pub removed_from_policy: bool,
+    pub vault_deleted: bool,
+    pub note: Option<String>,
+}
+
+fn remove_alpha_vault_dir(repo_path: &Path) -> Result<bool, ApiError> {
+    let alpha_dir = repo_path.join(REPO_DIR_NAME);
+    let meta = match std::fs::symlink_metadata(&alpha_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(ApiError::from_msg(format!(
+                "ALPHA-E-FS-005: cannot inspect vault directory: {e}"
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(ApiError::from_msg(
+            "ALPHA-E-FS-005: refusing to delete symlinked or non-directory .alpha path",
+        ));
+    }
+    std::fs::remove_dir_all(&alpha_dir).map_err(|e| {
+        ApiError::from_msg(format!(
+            "ALPHA-E-FS-005: failed to delete .alpha vault data: {e}"
+        ))
+    })?;
+    Ok(true)
+}
+
+fn resolve_project_path_for_target(store: &ProjectIndexStore, target: &str) -> Option<PathBuf> {
+    let q = target.trim();
+    if q.is_empty() {
+        return None;
+    }
+    if let Ok(entries) = store.load_raw() {
+        for e in entries {
+            let pid_hex = hex_encode(&e.project_id);
+            if pid_hex.starts_with(q)
+                || e.name.eq_ignore_ascii_case(q)
+                || Path::new(&e.local_path) == Path::new(q)
+            {
+                return Some(PathBuf::from(e.local_path));
+            }
+        }
+    }
+    let candidate = PathBuf::from(q);
+    if candidate.is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+pub fn projects_remove_inner(
+    vault: &mut SessionVault,
+    target: &str,
+    delete_vault: bool,
+) -> Result<RepoRemoveReportDto, ApiError> {
+    let store = vault_project_index_store(vault);
+    let resolved_path = resolve_project_path_for_target(&store, target);
+    let removed_from_index = store
+        .remove(target)
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+
+    let mut vault_deleted = false;
+    if delete_vault && let Some(ref repo_path) = resolved_path {
+        if let Some(ref s) = vault.session
+            && s.repo_path == *repo_path
+        {
+            vault.lock();
+        }
+        vault_deleted = remove_alpha_vault_dir(repo_path)?;
+    }
+
+    Ok(RepoRemoveReportDto {
+        removed_from_index,
+        removed_from_policy: false,
+        vault_deleted,
+        note: None,
+    })
+}
+
 #[tauri::command]
 async fn projects_list(app: tauri::AppHandle) -> Result<Vec<ProjectIndexDto>, ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -4978,6 +5064,40 @@ async fn projects_list(app: tauri::AppHandle) -> Result<Vec<ProjectIndexDto>, Ap
             .lock()
             .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
         projects_list_inner(&vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
+#[tauri::command]
+async fn projects_remove(
+    app: tauri::AppHandle,
+    target: String,
+    delete_vault: Option<bool>,
+) -> Result<RepoRemoveReportDto, ApiError> {
+    let del = delete_vault.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<SessionVault>>();
+        let should_stop = {
+            let vault = state
+                .lock()
+                .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+            let store = vault_project_index_store(&vault);
+            let target_path = resolve_project_path_for_target(&store, &target);
+            del && vault
+                .session
+                .as_ref()
+                .is_some_and(|s| target_path.as_ref().is_some_and(|p| *p == s.repo_path))
+        };
+        if should_stop {
+            let mgr = app.state::<terminal::TerminalManager>();
+            let _ = mgr.close_all();
+            app.state::<agents::RepoWatcherState>().stop();
+        }
+        let mut vault = state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        projects_remove_inner(&mut vault, &target, del)
     })
     .await
     .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
@@ -7694,6 +7814,105 @@ async fn policy_remove_member(
     .map_err(|e| ApiError::from_msg(e.to_string()))?
 }
 
+pub fn repo_leave_and_remove_inner(
+    vault: &mut SessionVault,
+    remove_from_project: bool,
+    delete_vault: bool,
+) -> Result<RepoRemoveReportDto, ApiError> {
+    let (repo_path, alpha_dir, actor_nid, sk) = {
+        let s = require_session(vault)?;
+        let id = s
+            .repo
+            .keystore()
+            .get_identity_keys()
+            .map_err(|e| ApiError::from_msg(e.to_string()))?;
+        let nid = hex_encode(&id.signing_public);
+        let sk = SecretKey::from_bytes(*id.signing_secret.expose_secret());
+        (s.repo_path.clone(), s.repo.alpha_dir(), nid, sk)
+    };
+
+    let pm = alpha_store::load_or_init_policy(&alpha_dir, &actor_nid, &sk, unix_now_ms())
+        .map_err(|e| ApiError::from_msg(e.to_string()))?;
+    let owner_count = pm
+        .members
+        .iter()
+        .filter(|m| m.role == alpha_store::Role::Owner)
+        .count();
+    let is_owner = pm.role_of(&actor_nid) == Some(alpha_store::Role::Owner);
+
+    // Note: `PolicyManifest::sign` requires the signer to remain an Owner in the resulting
+    // manifest, so no peer (Owner or Writer) can sign their own removal from shared policy.
+    // Leaving locally removes the repo from this device's project index, locks/unloads the
+    // session, and optionally deletes the local `.alpha` vault directory (preserving source files).
+    let note = if !delete_vault {
+        if !is_owner {
+            Some(
+                "Removed from your local Alpha projects. Only an Owner can remove your Device ID from shared policy."
+                    .to_string(),
+            )
+        } else if owner_count > 1 {
+            Some(
+                "Removed from your local Alpha projects. Ask a co-Owner to remove your Device ID from shared policy if needed."
+                    .to_string(),
+            )
+        } else {
+            Some(
+                "Removed from Alpha projects. Local .alpha vault kept on disk because you did not opt to delete it."
+                    .to_string(),
+            )
+        }
+    } else {
+        None
+    };
+
+    let repo_path_str = repo_path.to_string_lossy().to_string();
+    vault.lock();
+
+    let removed_from_index = if remove_from_project {
+        vault_project_index_store(vault)
+            .remove(&repo_path_str)
+            .map_err(|e| ApiError::from_msg(e.to_string()))?
+    } else {
+        false
+    };
+
+    let vault_deleted = if delete_vault {
+        remove_alpha_vault_dir(&repo_path)?
+    } else {
+        false
+    };
+
+    Ok(RepoRemoveReportDto {
+        removed_from_index,
+        removed_from_policy: false,
+        vault_deleted,
+        note,
+    })
+}
+
+#[tauri::command]
+async fn repo_leave_and_remove(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Mutex<SessionVault>>,
+    remove_from_project: bool,
+    delete_vault: bool,
+) -> Result<RepoRemoveReportDto, ApiError> {
+    let mgr = app.state::<terminal::TerminalManager>();
+    let _ = mgr.close_all();
+    app.state::<agents::RepoWatcherState>().stop();
+    let app_clone = app.clone();
+    let _ = &state;
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault_state = app_clone.state::<Mutex<SessionVault>>();
+        let mut vault = vault_state
+            .lock()
+            .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
+        repo_leave_and_remove_inner(&mut vault, remove_from_project, delete_vault)
+    })
+    .await
+    .map_err(|e| ApiError::from_msg(format!("ALPHA-E-DESKTOP-002: {e}")))?
+}
+
 #[tauri::command]
 async fn policy_create_team(
     state: tauri::State<'_, Mutex<SessionVault>>,
@@ -8174,6 +8393,8 @@ pub fn run() {
             identity_export,
             identity_import,
             projects_list,
+            projects_remove,
+            repo_leave_and_remove,
             repo_is_identity_wrapped,
             identity_list,
             identity_switch,

@@ -21,6 +21,7 @@ interface Props {
   onCreateIdentity: (optionalKeyHex?: string) => Promise<void>;
   onOpenIdentitySettings: () => void;
   onOpenSettings: () => void;
+  onRemoveProject?: (targetPath: string, name: string, deleteVault: boolean) => Promise<void>;
 }
 
 export function UnlockScreen({
@@ -35,6 +36,7 @@ export function UnlockScreen({
   onCreateIdentity,
   onOpenIdentitySettings,
   onOpenSettings,
+  onRemoveProject,
 }: Props) {
   const cleanProjects = useMemo(
     () => projects.filter((p) => !p.name.startsWith(".tmp")),
@@ -53,6 +55,8 @@ export function UnlockScreen({
   const [importKey, setImportKey] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [isIdentityWrapped, setIsIdentityWrapped] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<{ path: string; name: string } | null>(null);
+  const [deleteVaultOnRemove, setDeleteVaultOnRemove] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -285,35 +289,75 @@ export function UnlockScreen({
                 {cleanProjects.map((p) => {
                   const selected = path === p.localPath;
                   return (
-                    <button
+                    <div
                       key={p.projectIdHex}
-                      type="button"
                       className="list-row"
-                      onClick={async () => {
-                        setPath(p.localPath);
-                        const wrapped = await alphaApi
-                          .repoIsIdentityWrapped(p.localPath)
-                          .catch(() => false);
-                        if (wrapped) {
-                          await onUnlock(p.localPath, "");
-                        }
-                      }}
-                      title={p.localPath}
                       style={{
+                        padding: 0,
+                        gap: 4,
                         borderColor: selected ? "rgba(129, 140, 248, 0.55)" : undefined,
                         background: selected ? "rgba(99, 102, 241, 0.08)" : undefined,
                       }}
                     >
-                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0 }}>
-                        <span style={{ fontSize: 13.5, fontWeight: 600 }}>{p.name}</span>
-                        <span className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: "100%" }}>
-                          {p.localPath} · {p.branches.join(", ")}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setPath(p.localPath);
+                          const wrapped = await alphaApi
+                            .repoIsIdentityWrapped(p.localPath)
+                            .catch(() => false);
+                          if (wrapped) {
+                            await onUnlock(p.localPath, "");
+                          }
+                        }}
+                        title={p.localPath}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          padding: "10px 12px",
+                          background: "transparent",
+                          border: "none",
+                          color: "inherit",
+                          textAlign: "left",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0 }}>
+                          <span style={{ fontSize: 13.5, fontWeight: 600 }}>{p.name}</span>
+                          <span className="mono truncate" style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: "100%" }}>
+                            {p.localPath} · {p.branches.join(", ")}
+                          </span>
+                        </div>
+                        <span className="shrink-0 pill pill-emerald" style={{ fontSize: 11.5 }}>
+                          {p.role}
                         </span>
-                      </div>
-                      <span className="shrink-0 pill pill-emerald" style={{ fontSize: 11.5 }}>
-                        {p.role}
-                      </span>
-                    </button>
+                      </button>
+                      {onRemoveProject && (
+                        <button
+                          type="button"
+                          className="btn-ghost shrink-0"
+                          disabled={busy}
+                          aria-label={`Remove ${p.name} from projects`}
+                          title="Delete repo from project list…"
+                          onClick={() => {
+                            setDeleteVaultOnRemove(false);
+                            setRemoveTarget({ path: p.localPath, name: p.name });
+                          }}
+                          style={{
+                            marginRight: 8,
+                            padding: "4px 8px",
+                            fontSize: 12,
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -324,25 +368,67 @@ export function UnlockScreen({
             <div className="field">
               <span className="field-label">Recent Repositories</span>
               <div className="list-stack">
-                {recentPaths.slice(0, 4).map((rp) => (
-                  <button
-                    key={rp}
-                    type="button"
-                    className="list-row"
-                    onClick={() => setPath(rp)}
-                    title={rp}
-                    style={{
-                      borderColor: path === rp ? "var(--ring-active)" : undefined,
-                    }}
-                  >
-                    <span className="mono truncate" style={{ fontSize: 12.5 }}>
-                      {rp}
-                    </span>
-                    <span className="shrink-0" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      Select
-                    </span>
-                  </button>
-                ))}
+                {recentPaths.slice(0, 4).map((rp) => {
+                  const baseName = rp.split(/[/\\]/).filter(Boolean).pop() ?? rp;
+                  return (
+                    <div
+                      key={rp}
+                      className="list-row"
+                      style={{
+                        padding: 0,
+                        gap: 4,
+                        borderColor: path === rp ? "var(--ring-active)" : undefined,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPath(rp)}
+                        title={rp}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          padding: "10px 12px",
+                          background: "transparent",
+                          border: "none",
+                          color: "inherit",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <span className="mono truncate" style={{ fontSize: 12.5 }}>
+                          {rp}
+                        </span>
+                        <span className="shrink-0" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                          Select
+                        </span>
+                      </button>
+                      {onRemoveProject && (
+                        <button
+                          type="button"
+                          className="btn-ghost shrink-0"
+                          disabled={busy}
+                          aria-label={`Remove ${baseName} from projects`}
+                          title="Delete repo from recent list…"
+                          onClick={() => {
+                            setDeleteVaultOnRemove(false);
+                            setRemoveTarget({ path: rp, name: baseName });
+                          }}
+                          style={{
+                            marginRight: 8,
+                            padding: "4px 8px",
+                            fontSize: 12,
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -546,6 +632,84 @@ export function UnlockScreen({
           </button>
         </form>
       </div>
+
+      {removeTarget && onRemoveProject && (
+        <div
+          className="modal-backdrop"
+          style={{ paddingTop: 0, alignItems: "center" }}
+          onClick={() => setRemoveTarget(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Remove ${removeTarget.name}`}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(440px, 92vw)",
+              background: "var(--bg-elevated)",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "var(--radius-lg)",
+              padding: 20,
+              display: "flex",
+              flexDirection: "column",
+              gap: 14,
+            }}
+          >
+            <div>
+              <h3 className="card-title" style={{ margin: 0 }}>
+                Delete repo from projects?
+              </h3>
+              <p className="card-subtitle" style={{ marginTop: 6 }}>
+                Removes <span className="mono">{removeTarget.name}</span> from your Alpha project index and recent list.
+              </p>
+            </div>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+                cursor: "pointer",
+                fontSize: 12.5,
+                color: "var(--text-secondary)",
+                lineHeight: 1.4,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={deleteVaultOnRemove}
+                onChange={(e) => setDeleteVaultOnRemove(e.target.checked)}
+                style={{ marginTop: 2 }}
+              />
+              <span>
+                Also delete local <span className="mono">.alpha</span> vault &amp; keys from disk (keeps your source files)
+              </span>
+            </label>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setRemoveTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-destructive"
+                disabled={busy}
+                onClick={async () => {
+                  const target = removeTarget;
+                  const del = deleteVaultOnRemove;
+                  setRemoveTarget(null);
+                  await onRemoveProject(target.path, target.name, del);
+                  if (path === target.path) setPath("");
+                }}
+              >
+                Remove Repository
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

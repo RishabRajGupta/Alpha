@@ -581,3 +581,10 @@ export interface AgentStatusInfo {
   installHint: string;
   builtin: boolean;
 }
+
+export interface RepoRemoveReport {
+  removedFromIndex: boolean;
+  removedFromPolicy: boolean;
+  vaultDeleted: boolean;
+  note?: string | null;
+}

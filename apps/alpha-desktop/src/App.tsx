@@ -81,6 +81,16 @@ function saveRecentPath(path: string): string[] {
   return next;
 }
 
+function removeRecentPath(path: string): string[] {
+  const next = loadRecentPaths().filter((p) => p !== path);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
 export function App() {
   const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
   const [status, setStatus] = useState<RepoStatus | null>(null);
@@ -446,6 +456,7 @@ export function App() {
     } finally {
       setLockConfirmSessions(null);
       setTerminalOpen(false);
+      setAgentsDrawerOpen(false);
       setStatus(null);
       setBranches([]);
       setSnapshots([]);
@@ -453,12 +464,80 @@ export function App() {
       setGrants([]);
       setCrs([]);
       setAudit(null);
+      setPolicy(null);
       setLastSync(null);
       setP2pTicket(null);
       setPaletteOpen(false);
       pushToast({ kind: "success", title: "Vault locked & memory zeroized" });
     }
   }, [pushToast]);
+
+  const handleRemoveProjectFromWelcome = useCallback(
+    async (targetPath: string, name: string, deleteVault: boolean) => {
+      setBusy(true);
+      try {
+        const rep = await alphaApi.projectsRemove(targetPath, deleteVault);
+        setRecentPaths(removeRecentPath(targetPath));
+        await refreshIdentity();
+        pushToast({
+          kind: "success",
+          title: `Removed ${name} from Alpha projects`,
+          detail: rep.vaultDeleted ? "Deleted local .alpha vault data (source files kept)." : undefined,
+        });
+      } catch (err) {
+        handleError("Failed to remove project", err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [handleError, pushToast, refreshIdentity]
+  );
+
+  const handleLeaveAndRemoveRepo = useCallback(
+    async (removeFromProject: boolean, deleteVault: boolean) => {
+      const repoPath = status?.repoPath;
+      const repoName = status?.repoName ?? "repository";
+      setBusy(true);
+      try {
+        const rep = await alphaApi.repoLeaveAndRemove(removeFromProject, deleteVault);
+        if (repoPath && removeFromProject) {
+          setRecentPaths(removeRecentPath(repoPath));
+        }
+        setLockConfirmSessions(null);
+        setTerminalOpen(false);
+        setAgentsDrawerOpen(false);
+        setSettingsOpen(false);
+        setPaletteOpen(false);
+        setStatus(null);
+        setBranches([]);
+        setSnapshots([]);
+        setNodes([]);
+        setGrants([]);
+        setCrs([]);
+        setAudit(null);
+        setPolicy(null);
+        setLastSync(null);
+        setP2pTicket(null);
+        await refreshIdentity();
+        pushToast({
+          kind: "success",
+          title: `Left & removed ${repoName}`,
+          detail:
+            rep.note ??
+            (rep.vaultDeleted
+              ? "Deleted local .alpha vault data and project entry (source files kept)."
+              : rep.removedFromPolicy
+                ? "Removed yourself from policy and Alpha projects."
+                : "Removed from Alpha projects."),
+        });
+      } catch (err) {
+        handleError("Failed to remove repository", err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [handleError, pushToast, refreshIdentity, status?.repoName, status?.repoPath]
+  );
 
   const handleLock = useCallback(
     async (force = false) => {
@@ -1050,6 +1129,7 @@ export function App() {
             setSettingsSection("general");
             setSettingsOpen(true);
           }}
+          onRemoveProject={handleRemoveProjectFromWelcome}
         />
         <Suspense fallback={null}>
         <SettingsPage
@@ -1548,6 +1628,7 @@ export function App() {
                     setBusy(false);
                   }
                 }}
+                onLeaveRepo={handleLeaveAndRemoveRepo}
               />
             )}
 
@@ -1780,6 +1861,7 @@ export function App() {
         }}
         onChangeSidebarMode={setSidebarMode}
         onIdentityChanged={refreshIdentity}
+        onLeaveAndRemoveRepo={handleLeaveAndRemoveRepo}
         onOpenBackups={() => setActiveTab("replicas")}
         onVerify={() => void handleRunVerify()}
         onCopy={copyText}

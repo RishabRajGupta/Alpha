@@ -140,6 +140,7 @@ interface Props {
   onChangeKeybindings: (next: Record<string, string>) => void;
   onChangeSidebarMode: (mode: SidebarMode) => void;
   onIdentityChanged: () => Promise<void>;
+  onLeaveAndRemoveRepo?: (removeFromProject: boolean, deleteVault: boolean) => Promise<void>;
   onOpenBackups?: () => void;
   onVerify?: () => void;
   onCopy: (text: string, label: string) => void;
@@ -158,6 +159,7 @@ export function SettingsPage({
   onChangeKeybindings,
   onChangeSidebarMode,
   onIdentityChanged,
+  onLeaveAndRemoveRepo,
   onOpenBackups,
   onVerify,
   onCopy,
@@ -166,6 +168,8 @@ export function SettingsPage({
   const [section, setSection] = useState<SettingsSection>(initialSection ?? "general");
   const [searchQuery, setSearchQuery] = useState("");
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [confirmLeaveRepo, setConfirmLeaveRepo] = useState(false);
+  const [leaveDeleteVault, setLeaveDeleteVault] = useState(false);
   const [diagText, setDiagText] = useState<string | null>(null);
   const [diagErr, setDiagErr] = useState<string | null>(null);
 
@@ -613,42 +617,115 @@ export function SettingsPage({
             </div>
 
             {section === "general" && (
-              <SettingGroup title="Startup &amp; Safety">
-                <SettingRow
-                  title="Open last project automatically"
-                  description="Reopen the most recent repository folder when Alpha launches."
-                  control={
-                    <Switch
-                      checked={settings.openLastProject}
-                      onChange={(v) => set("openLastProject", v)}
-                      aria-label="Open last project automatically"
+              <>
+                <SettingGroup title="Startup &amp; Safety">
+                  <SettingRow
+                    title="Open last project automatically"
+                    description="Reopen the most recent repository folder when Alpha launches."
+                    control={
+                      <Switch
+                        checked={settings.openLastProject}
+                        onChange={(v) => set("openLastProject", v)}
+                        aria-label="Open last project automatically"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    title="Restore open editor tabs"
+                    description="Reopen previously viewed files after unlocking a repository."
+                    control={
+                      <Switch
+                        checked={settings.restoreTabs}
+                        onChange={(v) => set("restoreTabs", v)}
+                        aria-label="Restore open editor tabs"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    title="Confirm before moving files to Trash"
+                    description="Prompt before moving repository files into the encrypted Trash."
+                    last
+                    control={
+                      <Switch
+                        checked={settings.confirmBeforeDelete}
+                        onChange={(v) => set("confirmBeforeDelete", v)}
+                        aria-label="Confirm before moving files to Trash"
+                      />
+                    }
+                  />
+                </SettingGroup>
+                {status && onLeaveAndRemoveRepo && (
+                  <SettingGroup title="Repository">
+                    <SettingRow
+                      title={`Delete "${status.repoName}" from Project & Remove Myself`}
+                      description="Removes this repository from your Alpha project list, locks the vault, and optionally deletes local .alpha vault data."
+                      last={!confirmLeaveRepo}
+                      control={
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => {
+                            setLeaveDeleteVault(false);
+                            setConfirmLeaveRepo((v) => !v);
+                          }}
+                        >
+                          Remove &amp; Leave…
+                        </Button>
+                      }
                     />
-                  }
-                />
-                <SettingRow
-                  title="Restore open editor tabs"
-                  description="Reopen previously viewed files after unlocking a repository."
-                  control={
-                    <Switch
-                      checked={settings.restoreTabs}
-                      onChange={(v) => set("restoreTabs", v)}
-                      aria-label="Restore open editor tabs"
-                    />
-                  }
-                />
-                <SettingRow
-                  title="Confirm before moving files to Trash"
-                  description="Prompt before moving repository files into the encrypted Trash."
-                  last
-                  control={
-                    <Switch
-                      checked={settings.confirmBeforeDelete}
-                      onChange={(v) => set("confirmBeforeDelete", v)}
-                      aria-label="Confirm before moving files to Trash"
-                    />
-                  }
-                />
-              </SettingGroup>
+                    {confirmLeaveRepo && (
+                      <div
+                        style={{
+                          padding: 14,
+                          borderTop: "1px solid var(--border-hairline)",
+                          background: "var(--rose-bg)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 10,
+                        }}
+                      >
+                        <label
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            fontSize: 12.5,
+                            color: "var(--text-primary)",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={leaveDeleteVault}
+                            onChange={(e) => setLeaveDeleteVault(e.target.checked)}
+                          />
+                          Also delete local <span className="mono">.alpha</span> vault &amp; keys from disk (keeps working files)
+                        </label>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setConfirmLeaveRepo(false)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={async () => {
+                              const del = leaveDeleteVault;
+                              setConfirmLeaveRepo(false);
+                              await onLeaveAndRemoveRepo(true, del);
+                            }}
+                          >
+                            Confirm Leave &amp; Remove
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </SettingGroup>
+                )}
+              </>
             )}
 
             {section === "appearance" && (

@@ -7,6 +7,7 @@ import { GovernanceAuditView } from "./GovernanceAuditView";
 import { LeftRail } from "./LeftRail";
 import { SettingsPage } from "./SettingsPage";
 import { TopBar } from "./TopBar";
+import { UnlockScreen } from "./UnlockScreen";
 import { DEFAULT_SETTINGS } from "../settings/useSettings";
 import { alphaApi } from "../api/tauri";
 import type { RepoStatus } from "../types/alpha";
@@ -329,5 +330,86 @@ describe("Alpha Desktop UI Fixes", () => {
 
     listMock.mockRestore();
     diffMock.mockRestore();
+  });
+
+  it("UnlockScreen and GovernanceAuditView support deleting repo from project and self-removal", async () => {
+    const onRemoveProject = vi.fn().mockResolvedValue(undefined);
+    render(
+      <UnlockScreen
+        recentPaths={[]}
+        projects={[
+          {
+            projectIdHex: "c".repeat(64),
+            name: "demo-repo",
+            localPath: "/tmp/demo-repo",
+            role: "Owner",
+            peerNodeIds: [],
+            branches: ["main"],
+            updatedAt: 1,
+          },
+        ]}
+        identity={{ hasIdentity: true, nodeId: "alpha-id:" + "d".repeat(64) }}
+        busy={false}
+        onUnlock={vi.fn()}
+        onInit={vi.fn()}
+        onJoin={vi.fn()}
+        onCreateIdentity={vi.fn()}
+        onOpenIdentitySettings={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onRemoveProject={onRemoveProject}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove demo-repo from projects" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Repository" }));
+    await waitFor(() => {
+      expect(onRemoveProject).toHaveBeenCalledWith("/tmp/demo-repo", "demo-repo", true);
+    });
+
+    const onLeaveRepo = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GovernanceAuditView
+        crs={[]}
+        branches={[]}
+        audit={{ recordCount: 0, verified: true, records: [] }}
+        policy={{
+          version: 1,
+          myNodeId: "alpha-id:me",
+          myRole: "Owner",
+          members: [
+            {
+              nodeId: "alpha-id:me",
+              displayName: "Me",
+              role: "Owner",
+              teams: [],
+              branchScopes: [],
+            },
+          ],
+          teams: [],
+          branchRules: [],
+        }}
+        busy={false}
+        onRefreshPolicy={vi.fn().mockResolvedValue(undefined)}
+        onAddMember={vi.fn().mockResolvedValue(undefined)}
+        onRemoveMember={vi.fn().mockResolvedValue(undefined)}
+        onCreateTeam={vi.fn().mockResolvedValue(undefined)}
+        onProtectBranch={vi.fn().mockResolvedValue(undefined)}
+        onCreateCr={vi.fn().mockResolvedValue(undefined)}
+        onApproveCr={vi.fn().mockResolvedValue(undefined)}
+        onMergeCheckCr={vi.fn().mockResolvedValue(undefined)}
+        onVerifyAudit={vi.fn().mockResolvedValue(undefined)}
+        onLeaveRepo={onLeaveRepo}
+        onCopy={vi.fn()}
+      />
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Remove Myself & Delete from Project/i })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Leave & Remove Repo" }));
+    await waitFor(() => {
+      expect(onLeaveRepo).toHaveBeenCalledWith(true, false);
+    });
   });
 });

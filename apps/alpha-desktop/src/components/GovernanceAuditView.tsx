@@ -27,6 +27,7 @@ interface Props {
   onApproveCr: (crId: string) => Promise<void>;
   onMergeCheckCr: (crId: string) => Promise<void>;
   onVerifyAudit: () => Promise<void>;
+  onLeaveRepo?: (removeFromProject: boolean, deleteVault: boolean) => Promise<void>;
   onCopy: (text: string, label: string) => void;
 }
 
@@ -62,6 +63,7 @@ export function GovernanceAuditView({
   onApproveCr,
   onMergeCheckCr,
   onVerifyAudit,
+  onLeaveRepo,
   onCopy,
 }: Props) {
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
@@ -69,6 +71,8 @@ export function GovernanceAuditView({
   const [teamSheetOpen, setTeamSheetOpen] = useState(false);
   const [ruleSheetOpen, setRuleSheetOpen] = useState(false);
   const [crSheetOpen, setCrSheetOpen] = useState(false);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [leaveDeleteVault, setLeaveDeleteVault] = useState(false);
 
   const [title, setTitle] = useState("");
   const [branch, setBranch] = useState(branches[0]?.name ?? "main");
@@ -311,21 +315,40 @@ export function GovernanceAuditView({
                   </span>
                 </div>
 
-                {isSelectedLastOwner ? (
+                {isSelectedLastOwner && (
                   <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-                    This is the last Owner. Promote another member to Owner before changing this role or removing them.
+                    This is the last Owner. Promote another member to Owner before demoting or removing them from policy.
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ color: "var(--rose-text)", alignSelf: "flex-start" }}
-                    disabled={busy}
-                    onClick={() => void onRemoveMember(selectedMember.nodeId)}
-                  >
-                    Remove Member
-                  </button>
                 )}
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {!isSelectedLastOwner &&
+                    !(policy?.myNodeId && selectedMember.nodeId === policy.myNodeId) && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ color: "var(--rose-text)" }}
+                        disabled={busy}
+                        onClick={() => void onRemoveMember(selectedMember.nodeId)}
+                      >
+                        Remove Member
+                      </button>
+                    )}
+                  {onLeaveRepo && policy?.myNodeId && selectedMember.nodeId === policy.myNodeId && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ color: "var(--rose-text)" }}
+                      disabled={busy}
+                      onClick={() => {
+                        setLeaveDeleteVault(false);
+                        setLeaveModalOpen(true);
+                      }}
+                    >
+                      Remove Myself &amp; Delete from Project…
+                    </button>
+                  )}
+                </div>
               </>
             )}
           </div>
@@ -648,6 +671,72 @@ export function GovernanceAuditView({
               <button type="submit" className="btn btn-primary" disabled={busy || !title.trim()}>Create Request</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {leaveModalOpen && onLeaveRepo && (
+        <div className="modal-backdrop" style={{ paddingTop: 0, alignItems: "center" }} onClick={() => setLeaveModalOpen(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Leave and remove repository"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(440px, 92vw)",
+              background: "var(--bg-elevated)",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "var(--radius-lg)",
+              padding: 20,
+              display: "flex",
+              flexDirection: "column",
+              gap: 14,
+            }}
+          >
+            <div>
+              <h3 className="card-title">Remove yourself &amp; delete from project?</h3>
+              <p className="card-subtitle" style={{ marginTop: 6 }}>
+                Unregisters this repository from your Alpha project list and locks/closes the vault. If shared with teammates, ask another Owner to remove your Device ID from team policy.
+              </p>
+            </div>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+                cursor: "pointer",
+                fontSize: 12.5,
+                color: "var(--text-secondary)",
+                lineHeight: 1.4,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={leaveDeleteVault}
+                onChange={(e) => setLeaveDeleteVault(e.target.checked)}
+                style={{ marginTop: 2 }}
+              />
+              <span>
+                Also delete local <span className="mono">.alpha</span> vault &amp; keys from disk (keeps working source files)
+              </span>
+            </label>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setLeaveModalOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-destructive"
+                disabled={busy}
+                onClick={async () => {
+                  const del = leaveDeleteVault;
+                  setLeaveModalOpen(false);
+                  await onLeaveRepo(true, del);
+                }}
+              >
+                Leave &amp; Remove Repo
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

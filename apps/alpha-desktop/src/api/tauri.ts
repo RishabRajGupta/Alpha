@@ -23,6 +23,7 @@ import type {
   P2pTicketInfo,
   PolicyInfo,
   ProjectIndexItem,
+  RepoRemoveReport,
   RepoStatus,
   SnapshotInspect,
   SnapshotItem,
@@ -133,6 +134,10 @@ export const alphaApi = {
   identityImport: (input: string, label?: string) =>
     call<IdentityShow>("identity_import_labeled", { input, label: label || null }),
   projectsList: () => call<ProjectIndexItem[]>("projects_list"),
+  projectsRemove: (target: string, deleteVault?: boolean) =>
+    call<RepoRemoveReport>("projects_remove", { target, deleteVault }),
+  repoLeaveAndRemove: (removeFromProject: boolean, deleteVault: boolean) =>
+    call<RepoRemoveReport>("repo_leave_and_remove", { removeFromProject, deleteVault }),
   repoIsIdentityWrapped: (path: string) =>
     call<boolean>("repo_is_identity_wrapped", { path }),
   repoApplyRemoteUpdate: () => call<RepoStatus>("repo_apply_remote_update"),
