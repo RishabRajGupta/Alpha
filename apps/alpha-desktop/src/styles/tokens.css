@@ -174,8 +174,14 @@ button {
 
 .btn:active:not(:disabled),
 .icon-btn:active:not(:disabled),
-.lock-btn:active:not(:disabled) {
-  transform: scale(0.975);
+.lock-btn:active:not(:disabled),
+.nav-item:active:not(:disabled),
+.explorer-tree-row:active,
+.seg-tab:active:not(:disabled),
+.ui-tab:active:not(:disabled),
+.ui-menu-item:active:not(:disabled),
+.palette-row:active {
+  transform: scale(0.985);
 }
 
 button:disabled {
@@ -186,9 +192,36 @@ button:disabled {
 input:focus,
 textarea:focus,
 select:focus,
-button:focus-visible {
+button:focus-visible,
+[role="tab"]:focus-visible,
+[role="button"]:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--ring-active);
+}
+
+/* Native UI chrome non-selectable + compositor-only focus dimming */
+.left-rail,
+.top-bar,
+.pane-header,
+.nav-item,
+.nav-section,
+.seg-tabs,
+.ui-tabs,
+.btn,
+.icon-btn,
+.lock-btn {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.left-rail,
+.top-bar {
+  transition: opacity 150ms var(--ease-out);
+}
+
+html.window-inactive .left-rail,
+html.window-inactive .top-bar {
+  opacity: 0.86;
 }
 
 .app-shell {
@@ -1279,8 +1312,25 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 .top-bar button,
 .top-bar input,
-.top-bar select {
+.top-bar select,
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] select {
   -webkit-app-region: no-drag;
+}
+
+.cm-editor .cm-scroller::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.cm-editor .cm-scroller::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+
+.cm-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .cm-editor .cm-panels {

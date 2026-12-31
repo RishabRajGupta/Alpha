@@ -263,6 +263,23 @@ export function App() {
     };
   }, []);
 
+  // Inactive OS window focus dimming
+  useEffect(() => {
+    const syncFocus = () => {
+      document.documentElement.classList.toggle("window-inactive", !document.hasFocus());
+    };
+    const onBlur = () => document.documentElement.classList.add("window-inactive");
+    const onFocus = () => document.documentElement.classList.remove("window-inactive");
+    syncFocus();
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      document.documentElement.classList.remove("window-inactive");
+    };
+  }, []);
+
   const pushToast = useCallback(
     (toast: Omit<ToastMessage, "id">) => {
       const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
