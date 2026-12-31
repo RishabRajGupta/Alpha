@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod extensions;
+pub mod terminal;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -3060,7 +3061,12 @@ async fn repo_unlock(
 }
 
 #[tauri::command]
-fn repo_lock(state: tauri::State<'_, Mutex<SessionVault>>) -> Result<(), ApiError> {
+fn repo_lock(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Mutex<SessionVault>>,
+) -> Result<(), ApiError> {
+    let mgr = app.state::<terminal::TerminalManager>();
+    let _ = mgr.close_all();
     let mut vault = state
         .lock()
         .map_err(|_| ApiError::from_msg("ALPHA-E-DESKTOP-002: vault mutex poisoned"))?;
@@ -7984,6 +7990,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(SessionVault::default()))
+        .manage(terminal::TerminalManager::new())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
@@ -8210,6 +8217,13 @@ pub fn run() {
             extensions::commands::get_active_contributions,
             extensions::commands::get_catalog_url,
             extensions::commands::set_catalog_url,
+            terminal::terminal_create,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_ack,
+            terminal::terminal_close,
+            terminal::terminal_list_running,
+            terminal::terminal_close_all,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alpha desktop application");

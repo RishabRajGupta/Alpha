@@ -23,6 +23,9 @@ import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
 import { UnlockScreen } from "./components/UnlockScreen";
 const WorkspaceView = lazy(() => import("./components/WorkspaceView").then((m) => ({ default: m.WorkspaceView })));
+const TerminalPanel = lazy(() => import("./components/TerminalPanel").then((m) => ({ default: m.TerminalPanel })));
+import type { TerminalLaunchRequest } from "./components/TerminalPanel";
+import { Button, Modal } from "./components/ui";
 import {
   applySettingsToDocument,
   loadSettings,
@@ -48,6 +51,7 @@ import type {
   SyncResult,
   SyncStatusEvent,
   TabId,
+  TerminalSessionInfo,
   ToastMessage,
 } from "./types/alpha";
 
@@ -77,6 +81,10 @@ function saveRecentPath(path: string): string[] {
 export function App() {
   const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
   const [status, setStatus] = useState<RepoStatus | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [pendingTerminalLaunch, setPendingTerminalLaunch] =
+    useState<TerminalLaunchRequest | null>(null);
+  const [lockConfirmSessions, setLockConfirmSessions] = useState<TerminalSessionInfo[] | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("workspace");
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
     try {
@@ -424,10 +432,13 @@ export function App() {
     }
   };
 
-  const handleLock = useCallback(async () => {
+  const executeLockNow = useCallback(async () => {
     try {
+      await alphaApi.terminalCloseAll().catch(() => {});
       await alphaApi.repoLock();
     } finally {
+      setLockConfirmSessions(null);
+      setTerminalOpen(false);
       setStatus(null);
       setBranches([]);
       setSnapshots([]);
@@ -441,6 +452,25 @@ export function App() {
       pushToast({ kind: "success", title: "Vault locked & memory zeroized" });
     }
   }, [pushToast]);
+
+  const handleLock = useCallback(
+    async (force = false) => {
+      if (!force) {
+        try {
+          const sessions = await alphaApi.terminalListRunning();
+          const running = sessions.filter((s) => s.running);
+          if (running.length > 0) {
+            setLockConfirmSessions(running);
+            return;
+          }
+        } catch {
+          // ignore if terminal manager unavailable
+        }
+      }
+      await executeLockNow();
+    },
+    [executeLockNow]
+  );
 
   const handleSettingsChange = useCallback((next: AlphaSettings) => {
     saveSettings(next);
@@ -546,6 +576,9 @@ export function App() {
         case "workbench.action.toggleSidebar":
           cycleSidebarMode();
           break;
+        case "workbench.action.toggleTerminal":
+          setTerminalOpen((v) => !v);
+          break;
         case "nav.code":
           setActiveTab("workspace");
           break;
@@ -631,7 +664,24 @@ export function App() {
       setPaletteOpen(true);
     };
     window.addEventListener("alpha://open-palette", onOpenPalette);
-    return () => window.removeEventListener("alpha://open-palette", onOpenPalette);
+    const onOpenTerminal = (e: Event) => {
+      const detail = (e as CustomEvent<{ title?: string; command?: string; args?: string[] }>)
+        .detail;
+      setTerminalOpen(true);
+      if (detail?.command) {
+        setPendingTerminalLaunch({
+          title: detail.title,
+          command: detail.command,
+          args: detail.args,
+          nonce: Date.now() + Math.random(),
+        });
+      }
+    };
+    window.addEventListener("alpha://open-terminal", onOpenTerminal);
+    return () => {
+      window.removeEventListener("alpha://open-palette", onOpenPalette);
+      window.removeEventListener("alpha://open-terminal", onOpenTerminal);
+    };
   }, []);
 
   // Listen for native macOS menu events (Close Tab ⌘W, Settings ⌘,)
@@ -648,9 +698,15 @@ export function App() {
     };
   }, [executeCommand]);
 
-  // Global capture-phase Escape (always calls preventDefault so macOS never exits fullscreen)
+  // Global capture-phase Escape & Terminal toggle (⌃`)
   useEffect(() => {
-    const onCaptureEsc = (e: KeyboardEvent) => {
+    const onCaptureKey = (e: KeyboardEvent) => {
+      if (status && e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTerminalOpen((v) => !v);
+        return;
+      }
       if (e.key !== "Escape") return;
       e.preventDefault();
       if (settingsOpen) {
@@ -661,9 +717,9 @@ export function App() {
         setPaletteOpen(false);
       }
     };
-    window.addEventListener("keydown", onCaptureEsc, { capture: true });
-    return () => window.removeEventListener("keydown", onCaptureEsc, { capture: true });
-  }, [settingsOpen, paletteOpen]);
+    window.addEventListener("keydown", onCaptureKey, { capture: true });
+    return () => window.removeEventListener("keydown", onCaptureKey, { capture: true });
+  }, [settingsOpen, paletteOpen, status]);
 
   // Unified Command Registry keyboard dispatcher
   useEffect(() => {
@@ -1384,8 +1440,42 @@ export function App() {
           </div>
           </Suspense>
         </main>
+        <Suspense fallback={null}>
+          <TerminalPanel
+            open={terminalOpen}
+            themeKey={`${settings.theme}-${settings.accent}`}
+            pendingLaunch={pendingTerminalLaunch}
+            onClose={() => setTerminalOpen(false)}
+            onError={handleError}
+          />
+        </Suspense>
       </div>
 
+      <Modal
+        open={lockConfirmSessions !== null}
+        title="Close running terminal sessions?"
+        subtitle="Locking the vault ends all active terminal processes."
+        onClose={() => setLockConfirmSessions(null)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setLockConfirmSessions(null)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={() => void executeLockNow()}>
+              End Sessions &amp; Lock
+            </Button>
+          </>
+        }
+      >
+        <div className="list-stack">
+          {(lockConfirmSessions ?? []).map((s) => (
+            <div key={s.id} className="list-row mono" style={{ fontSize: 12 }}>
+              <span>{s.title}</span>
+              <span className="pill pill-amber">Running</span>
+            </div>
+          ))}
+        </div>
+      </Modal>
       <CommandPalette
         open={paletteOpen}
         initialQuery={paletteInitialQuery}

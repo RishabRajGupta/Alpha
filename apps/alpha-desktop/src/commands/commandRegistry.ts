@@ -44,6 +44,7 @@ export const COMMAND_DEFS: CommandDef[] = [
   { id: "workbench.view.explorer", title: "Show Explorer", category: "Navigation", defaultKey: "Mod+Shift+E", when: "unlocked" },
   { id: "workbench.view.changes", title: "Show Uncommitted Changes", category: "Navigation", defaultKey: "Ctrl+Shift+G", when: "unlocked" },
   { id: "workbench.action.findInFiles", title: "Search Across Files", category: "Navigation", defaultKey: "Mod+Shift+F", when: "unlocked" },
+  { id: "workbench.action.toggleTerminal", title: "Toggle Terminal", category: "Navigation", defaultKey: "Ctrl+`", when: "unlocked" },
 
   // Tabs
   { id: "workbench.action.closeActiveTab", title: "Close Active Tab", category: "Tabs", defaultKey: "Mod+W", when: "unlocked" },

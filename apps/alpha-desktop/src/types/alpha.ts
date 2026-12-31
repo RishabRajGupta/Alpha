@@ -557,3 +557,9 @@ export interface DependencyGraph {
   edges: DepEdge[];
   cycleCount: number;
 }
+
+export interface TerminalSessionInfo {
+  id: string;
+  title: string;
+  running: boolean;
+}

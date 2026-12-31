@@ -26,6 +26,7 @@ import type {
   SnapshotItem,
   StorageNodeItem,
   SyncResult,
+  TerminalSessionInfo,
   VerifyReport,
   WorkingDiff,
 } from "../types/alpha";
@@ -245,4 +246,22 @@ export const alphaApi = {
   getCatalogUrl: () => call<string | null>("get_catalog_url"),
   setCatalogUrl: (url?: string | null) =>
     call<void>("set_catalog_url", { url: url ?? null }),
+
+  // Integrated PTY Terminal
+  terminalCreate: (
+    cols: number,
+    rows: number,
+    title?: string,
+    command?: string,
+    args?: string[]
+  ) => call<TerminalSessionInfo>("terminal_create", { cols, rows, title, command, args }),
+  terminalWrite: (sessionId: string, data: number[]) =>
+    call<void>("terminal_write", { sessionId, data }),
+  terminalResize: (sessionId: string, cols: number, rows: number) =>
+    call<void>("terminal_resize", { sessionId, cols, rows }),
+  terminalAck: (sessionId: string, bytes: number) =>
+    call<void>("terminal_ack", { sessionId, bytes }),
+  terminalClose: (sessionId: string) => call<void>("terminal_close", { sessionId }),
+  terminalListRunning: () => call<TerminalSessionInfo[]>("terminal_list_running"),
+  terminalCloseAll: () => call<void>("terminal_close_all"),
 };
