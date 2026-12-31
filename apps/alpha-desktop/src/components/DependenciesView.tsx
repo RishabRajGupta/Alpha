@@ -11,6 +11,71 @@ interface Props {
 
 type LangBucket = "rust" | "ts" | "python" | "cpp" | "other";
 
+let measureCanvasCtx: CanvasRenderingContext2D | null = null;
+function measureTextPx(text: string, fontSize: number): number {
+  if (typeof document !== "undefined") {
+    if (!measureCanvasCtx) {
+      const c = document.createElement("canvas");
+      measureCanvasCtx = c.getContext("2d");
+    }
+    if (measureCanvasCtx) {
+      measureCanvasCtx.font = `${fontSize}px Menlo, "SF Mono", ui-monospace, monospace`;
+      const w = measureCanvasCtx.measureText(text).width;
+      if (w > 0) return w;
+    }
+  }
+  return text.length * fontSize * 0.65;
+}
+
+/**
+ * Enumerate distinct elementary cycle loops from directed edges (bounded for safety).
+ * Counts cycles as loops rather than files or edges.
+ */
+function findCycleLoops(edges: Array<{ from: string; to: string }>, maxLoops = 48): string[][] {
+  const adj = new Map<string, string[]>();
+  const nodesSet = new Set<string>();
+  for (const e of edges) {
+    nodesSet.add(e.from);
+    nodesSet.add(e.to);
+    const list = adj.get(e.from) ?? [];
+    if (!list.includes(e.to)) list.push(e.to);
+    adj.set(e.from, list);
+  }
+  const nodes = Array.from(nodesSet).sort();
+  const loops: string[][] = [];
+  const seenKeys = new Set<string>();
+
+  for (let startIdx = 0; startIdx < nodes.length && loops.length < maxLoops; startIdx++) {
+    const start = nodes[startIdx];
+    const allowed = new Set(nodes.slice(startIdx));
+    const stack: string[] = [start];
+    const onStack = new Set<string>([start]);
+
+    const dfs = (u: string) => {
+      if (loops.length >= maxLoops) return;
+      for (const v of adj.get(u) ?? []) {
+        if (!allowed.has(v)) continue;
+        if (v === start) {
+          const cycle = [...stack];
+          const key = cycle.join("->");
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            loops.push(cycle);
+          }
+        } else if (!onStack.has(v) && stack.length < 12) {
+          onStack.add(v);
+          stack.push(v);
+          dfs(v);
+          stack.pop();
+          onStack.delete(v);
+        }
+      }
+    };
+    dfs(start);
+  }
+  return loops;
+}
+
 function crateOrFolderGroup(node: DepNode): string {
   const parts = node.id.split("/").filter(Boolean);
   if (parts.length >= 2 && (parts[0] === "crates" || parts[0] === "apps" || parts[0] === "docs")) {
@@ -431,24 +496,37 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
 
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>();
+    const parentCounts = new Map<string, number>();
     for (const n of graph?.nodes ?? []) {
       counts.set(n.name, (counts.get(n.name) ?? 0) + 1);
+      const parts = n.id.split("/").filter(Boolean);
+      const parentKey = parts.length >= 2 ? `${parts[parts.length - 2]}/${n.name}` : n.name;
+      parentCounts.set(parentKey, (parentCounts.get(parentKey) ?? 0) + 1);
     }
     const dups = new Set<string>();
     for (const [name, c] of counts.entries()) {
       if (c > 1) dups.add(name);
     }
-    return dups;
+    return { dups, parentCounts };
   }, [graph]);
 
   const nodeDisplayLabel = useCallback(
     (node: DepNode) => {
-      if (duplicateNames.has(node.name)) {
-        const g = crateOrFolderGroup(node);
-        const shortGroup = g.split("/").pop() ?? g;
-        return truncateMapLabel(`${shortGroup}/${node.name}`, 24);
+      if (!duplicateNames.dups.has(node.name)) {
+        return truncateMapLabel(node.name, 26);
       }
-      return truncateMapLabel(node.name, 22);
+      const parts = node.id.split("/").filter(Boolean);
+      const parentName = parts.length >= 2 ? parts[parts.length - 2] : "";
+      const parentKey = parentName ? `${parentName}/${node.name}` : node.name;
+      if ((duplicateNames.parentCounts.get(parentKey) ?? 0) <= 1 && parentName) {
+        return truncateMapLabel(parentKey, 28);
+      }
+      const g = crateOrFolderGroup(node);
+      const shortGroup = g.split("/").pop() ?? g;
+      if (parentName && parentName !== shortGroup) {
+        return truncateMapLabel(`${shortGroup}/${parentName}/${node.name}`, 30);
+      }
+      return truncateMapLabel(`${shortGroup}/${node.name}`, 28);
     },
     [duplicateNames]
   );
@@ -530,7 +608,8 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
 
     const layers = assignLayeredGroups(groupKeys, groupLinks);
 
-    // Precompute box size per group
+    // Precompute box size per group using measured label widths so labels never overlap
+    const baseMeasureFont = 12;
     const boxMap = new Map<
       string,
       {
@@ -551,24 +630,29 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
       if (!isExpanded) {
         const shortName = gKey === "." ? "(root)" : gKey.replace(/^crates\//, "").replace(/^apps\//, "");
         const lbl = `${shortName} (${groupNodes.length})`;
-        const w = Math.max(150, lbl.length * 7.2 + 32);
-        const h = 84;
+        const w = Math.max(156, Math.ceil(measureTextPx(lbl, baseMeasureFont)) + 36);
+        const h = 88;
         boxMap.set(gKey, { gKey, groupNodes, isExpanded, w, h, localCols: 1, spacingX: 0, spacingY: 0 });
       } else {
         const localCols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(groupNodes.length))));
         const localRows = Math.ceil(groupNodes.length / localCols);
-        const maxLblLen = groupNodes.reduce((m, n) => Math.max(m, nodeDisplayLabel(n).length), 8);
-        const spacingX = Math.max(176, maxLblLen * 7.4 + 32);
-        const spacingY = 66;
-        const w = Math.max(220, localCols * spacingX + 40);
-        const h = localRows * spacingY + 68;
+        const maxMeasuredPx = groupNodes.reduce(
+          (m, n) => Math.max(m, measureTextPx(nodeDisplayLabel(n), baseMeasureFont)),
+          64
+        );
+        const titlePx = measureTextPx(`${gKey} (${groupNodes.length})`, baseMeasureFont) + 56;
+        const spacingX = Math.max(164, Math.ceil(maxMeasuredPx) + 38);
+        const spacingY = 70;
+        const w = Math.max(240, titlePx, localCols * spacingX + 40);
+        const h = localRows * spacingY + 72;
         boxMap.set(gKey, { gKey, groupNodes, isExpanded, w, h, localCols, spacingX, spacingY });
       }
     }
 
-    // Place each layer centered horizontally, stacking layers vertically with generous room
-    const gapX = 38;
-    const gapY = 58;
+    // Spread layers across the canvas width while keeping generous gaps
+    const minGapX = 44;
+    const gapY = 64;
+    const targetSpanW = Math.max(920, viewportSize.width * 0.92);
     const items: RenderItem[] = [];
     const frames: GroupFrame[] = [];
     const nodeToRenderId = new Map<string, string>();
@@ -576,7 +660,13 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     let curY = 24;
     for (const layerKeys of layers) {
       const layerBoxes = layerKeys.map((k) => boxMap.get(k)!).filter(Boolean);
-      const totalW = layerBoxes.reduce((s, b) => s + b.w, 0) + Math.max(0, layerBoxes.length - 1) * gapX;
+      const sumWidths = layerBoxes.reduce((s, b) => s + b.w, 0);
+      const extraSpace = Math.max(0, targetSpanW - sumWidths);
+      const gapX =
+        layerBoxes.length > 1
+          ? Math.max(minGapX, Math.min(180, extraSpace / (layerBoxes.length + 1)))
+          : minGapX;
+      const totalW = sumWidths + Math.max(0, layerBoxes.length - 1) * gapX;
       const layerH = layerBoxes.reduce((m, b) => Math.max(m, b.h), 0);
       let curX = -totalW / 2;
 
@@ -662,7 +752,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     }
 
     return { renderItems: items, groupFrames: frames, renderEdges: Array.from(edgeMap.values()) };
-  }, [graph, filteredNodes, effectiveExpandedGroups, nodeDisplayLabel]);
+  }, [graph, filteredNodes, effectiveExpandedGroups, nodeDisplayLabel, viewportSize.width]);
 
   const itemById = useMemo(() => {
     const m = new Map<string, RenderItem>();
@@ -680,11 +770,11 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     let maxX = -Infinity;
     let maxY = -Infinity;
     for (const it of renderItems) {
-      const padX = Math.max(75, it.label.length * 4 + 18);
+      const padX = Math.max(80, Math.ceil(measureTextPx(it.label, 12) / 2) + 20);
       minX = Math.min(minX, it.x - padX);
       maxX = Math.max(maxX, it.x + padX);
       minY = Math.min(minY, it.y - it.r - 18);
-      maxY = Math.max(maxY, it.y + it.r + 34);
+      maxY = Math.max(maxY, it.y + it.r + 36);
     }
     for (const fr of groupFrames) {
       minX = Math.min(minX, fr.x - 16);
@@ -694,14 +784,21 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     }
     const vw = viewportSizeRef.current.width || 960;
     const vh = viewportSizeRef.current.height || 640;
+    // Reserve bottom clearance for the floating legend + zoom HUD so no node sits behind them
+    const topPadPx = 18;
+    const bottomHudReservePx = 76;
+    const sidePadPx = 24;
+    const usableW = Math.max(200, vw - sidePadPx * 2);
+    const usableH = Math.max(160, vh - topPadPx - bottomHudReservePx);
     const spanW = Math.max(160, maxX - minX);
     const spanH = Math.max(160, maxY - minY);
-    const nextZoom = Math.max(0.25, Math.min(1.6, Math.min(vw / spanW, vh / spanH) * 0.92));
+    const nextZoom = Math.max(0.25, Math.min(1.5, Math.min(usableW / spanW, usableH / spanH)));
     const viewW = vw / nextZoom;
     const viewH = vh / nextZoom;
+    const centerShiftY = (bottomHudReservePx - topPadPx) / (2 * nextZoom);
     const nextPan = {
       x: minX + spanW / 2 - viewW / 2,
-      y: minY + spanH / 2 - viewH / 2,
+      y: minY + spanH / 2 - viewH / 2 + centerShiftY,
     };
     zoomRef.current = nextZoom;
     panRef.current = nextPan;
@@ -764,6 +861,11 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
     return out;
   }, [activeId, renderEdges]);
 
+  const cycleLoops = useMemo(
+    () => (graph ? findCycleLoops(graph.edges.filter((e) => e.circular)) : []),
+    [graph]
+  );
+
   const cycleNodes = useMemo(
     () => (graph?.nodes ?? []).filter((n) => n.inCycle).sort((a, b) => a.id.localeCompare(b.id)),
     [graph]
@@ -811,7 +913,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
             {graph && (
               <span className="muted mono" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
                 <span>{graph.nodes.length} files · {graph.edges.length} links ·</span>
-                {graph.cycleCount > 0 ? (
+                {cycleLoops.length > 0 ? (
                   <button
                     type="button"
                     className="btn-ghost"
@@ -827,9 +929,9 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                       setInspectorOpen(true);
                       setInspectorSection("cycles");
                     }}
-                    title="Inspect circular dependencies"
+                    title="Inspect cycle loops"
                   >
-                    {graph.cycleCount} circular
+                    {cycleLoops.length} {cycleLoops.length === 1 ? "cycle" : "cycles"}
                   </button>
                 ) : (
                   <span>0 cycles</span>
@@ -1193,13 +1295,13 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                       strokeWidth={strokeWidth}
                       strokeOpacity={strokeOpacity}
                       markerEnd={
-                        edge.circular && isConnected
-                          ? "url(#arrow-cycle)"
-                          : isImportOfActive
-                            ? "url(#arrow-import)"
-                            : isDependentOfActive
-                              ? "url(#arrow-dependent)"
-                              : "url(#arrow-muted)"
+                        !isConnected
+                          ? undefined
+                          : edge.circular
+                            ? "url(#arrow-cycle)"
+                            : isImportOfActive
+                              ? "url(#arrow-import)"
+                              : "url(#arrow-dependent)"
                       }
                     />
                   );
@@ -1216,8 +1318,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                       blastSet.has(item.id));
                   const dimmed = activeId !== null && !isSelected && !isNeighbor;
 
-                  const charW = svgLabelFontSize * 0.62;
-                  const pillW = item.label.length * charW + 14;
+                  const pillW = Math.ceil(measureTextPx(item.label, svgLabelFontSize)) + 16;
                   const pillH = svgLabelFontSize + 6;
 
                   return (
@@ -1496,7 +1597,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
               >
                 {!selectedNode ? (
                   <>
-                    {cycleNodes.length > 0 && (
+                    {(cycleLoops.length > 0 || cycleNodes.length > 0) && (
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         <div
                           className="field-label"
@@ -1504,32 +1605,47 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                             color: inspectorSection === "cycles" ? "var(--rose-text)" : undefined,
                           }}
                         >
-                          Cycles ({cycleNodes.length})
+                          Cycle Loops ({cycleLoops.length})
                         </div>
-                        {cycleNodes.map((n) => (
-                          <button
-                            key={n.id}
-                            type="button"
-                            className="compact-row"
+                        {cycleLoops.map((loop, lIdx) => (
+                          <div
+                            key={`loop-${lIdx}`}
                             style={{
-                              width: "100%",
-                              justifyContent: "space-between",
-                              padding: "5px 8px",
+                              padding: "6px 8px",
                               borderRadius: 6,
                               background: "var(--rose-bg)",
                               border: "1px solid var(--rose-border)",
-                              textAlign: "left",
+                              display: "flex",
+                              flexWrap: "wrap",
+                              alignItems: "center",
+                              gap: 4,
+                              fontSize: 11,
                             }}
-                            onClick={() => selectFileNode(n.id)}
-                            title={n.id}
                           >
-                            <span className="mono truncate" style={{ fontSize: 11.5, color: "var(--rose-text)" }}>
-                              {nodeDisplayLabel(n)}
+                            {loop.map((nid, idx) => {
+                              const nObj = graph?.nodes.find((x) => x.id === nid);
+                              return (
+                                <span key={`${nid}-${idx}`} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                  <button
+                                    type="button"
+                                    className="mono btn-ghost"
+                                    style={{ padding: "1px 4px", fontSize: 11, color: "var(--rose-text)", borderRadius: 4 }}
+                                    onClick={() => selectFileNode(nid)}
+                                    title={nid}
+                                  >
+                                    {nObj ? nodeDisplayLabel(nObj) : nid}
+                                  </button>
+                                  <span style={{ color: "var(--text-muted)" }}>→</span>
+                                </span>
+                              );
+                            })}
+                            <span className="mono" style={{ fontSize: 11, color: "var(--rose-text)" }}>
+                              {(() => {
+                                const first = graph?.nodes.find((x) => x.id === loop[0]);
+                                return first ? nodeDisplayLabel(first) : loop[0];
+                              })()}
                             </span>
-                            <span className="mono shrink-0" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                              {n.dependentsCount} dep
-                            </span>
-                          </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -1554,13 +1670,13 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                               textAlign: "left",
                             }}
                             onClick={() => selectFileNode(n.id)}
-                            title={n.id}
+                            title={`${n.id} — ${n.dependentsCount} direct dependents, ${n.blastRadius.length} transitive dependents`}
                           >
                             <span className="mono truncate" style={{ fontSize: 11.5 }}>
                               {nodeDisplayLabel(n)}
                             </span>
                             <span className="mono shrink-0" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                              {n.dependentsCount}
+                              {n.dependentsCount} direct · {n.blastRadius.length} trans.
                             </span>
                           </button>
                         ))
@@ -1637,8 +1753,8 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                       {(
                         [
                           { id: "imports", label: "Imports", count: directImports.size },
-                          { id: "direct", label: "Direct", count: directDependents.size },
-                          { id: "blast", label: "Blast", count: selectedNode.blastRadius.length },
+                          { id: "direct", label: "Direct Dep.", count: directDependents.size },
+                          { id: "blast", label: "Transitive", count: selectedNode.blastRadius.length },
                         ] as const
                       ).map((item) => {
                         const active = inspectorTab === item.id;
@@ -1706,7 +1822,7 @@ export function DependenciesView({ onCopy, onNotify, onOpenFile }: Props) {
                           ? `Imports (${listIds.length})`
                           : inspectorTab === "direct"
                             ? `Direct Dependents (${listIds.length})`
-                            : `Blast Radius (${listIds.length})`;
+                            : `Transitive Dependents (${listIds.length})`;
                       const emptyText =
                         inspectorTab === "imports"
                           ? "No outgoing static imports."
