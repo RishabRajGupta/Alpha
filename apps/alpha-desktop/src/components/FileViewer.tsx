@@ -1,5 +1,5 @@
 import * as pdfjsLib from "pdfjs-dist";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { alphaApi, normalizeError } from "../api/tauri";
 import type { BinaryFileData, MacAppInfo } from "../types/alpha";
 
@@ -162,6 +162,13 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
   } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const canvasRef2 = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
+  const textLayerRef2 = useRef<HTMLDivElement>(null);
+  const pageTextCacheRef = useRef<Map<number, string>>(new Map());
+  const [pdfFindOpen, setPdfFindOpen] = useState(false);
+  const [pdfFindQuery, setPdfFindQuery] = useState("");
+  const [pdfFindHits, setPdfFindHits] = useState<Array<{ page: number; matches: number }>>([]);
+  const [pdfFindIdx, setPdfFindIdx] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -192,6 +199,9 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
     setPdfDoc(null);
     setPageNum(1);
     setNumPages(0);
+    pageTextCacheRef.current.clear();
+    setPdfFindHits([]);
+    setPdfFindIdx(0);
     void alphaApi
       .repoReadFileBytes(relPath)
       .then(async (res) => {
@@ -286,7 +296,17 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
   useEffect(() => {
     if (!pdfDoc) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "f") {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest(".cm-editor") || target?.closest(".xterm")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setPdfFindOpen((v) => !v);
+        return;
+      }
+      if (k !== "z") return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -309,39 +329,122 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [pdfDoc, relPath]);
 
+  // Scan document pages for in-document PDF find
+  useEffect(() => {
+    if (!pdfDoc) return;
+    const q = pdfFindQuery.trim().toLowerCase();
+    if (!q) {
+      setPdfFindHits([]);
+      setPdfFindIdx(0);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const hits: Array<{ page: number; matches: number }> = [];
+      for (let p = 1; p <= pdfDoc.numPages; p++) {
+        if (cancelled) return;
+        let pageText = pageTextCacheRef.current.get(p);
+        if (pageText === undefined) {
+          const page = await pdfDoc.getPage(p);
+          const content = await page.getTextContent();
+          pageText = content.items
+            .map((it) => ("str" in it ? it.str : ""))
+            .join(" ")
+            .toLowerCase();
+          pageTextCacheRef.current.set(p, pageText);
+        }
+        let count = 0;
+        let pos = 0;
+        while ((pos = pageText.indexOf(q, pos)) !== -1) {
+          count++;
+          pos += q.length;
+        }
+        if (count > 0) hits.push({ page: p, matches: count });
+      }
+      if (cancelled) return;
+      setPdfFindHits(hits);
+      setPdfFindIdx(0);
+      if (hits.length > 0) {
+        setPageNum(hits[0].page);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, pdfFindQuery]);
+
   useEffect(() => {
     if (!pdfDoc) return;
     let cancelled = false;
     const tasks: Array<pdfjsLib.RenderTask> = [];
+    const textLayers: Array<pdfjsLib.TextLayer> = [];
+    const q = pdfFindQuery.trim().toLowerCase();
 
-    const renderInto = (pageNo: number, canvas: HTMLCanvasElement | null) => {
+    const renderInto = (
+      pageNo: number,
+      canvas: HTMLCanvasElement | null,
+      textContainer: HTMLDivElement | null
+    ) => {
       if (!canvas || pageNo < 1 || pageNo > pdfDoc.numPages) return;
       void pdfDoc
         .getPage(pageNo)
-        .then((page) => {
+        .then(async (page) => {
           if (cancelled || !canvas) return;
+          const dpr = Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, 3);
           const viewport = page.getViewport({ scale: pdfScale, rotation: pdfRotation });
           const ctx = canvas.getContext("2d");
           if (!ctx) return;
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          const task = page.render({ canvasContext: ctx, viewport, canvas });
+          const cssW = Math.floor(viewport.width);
+          const cssH = Math.floor(viewport.height);
+          canvas.width = Math.floor(viewport.width * dpr);
+          canvas.height = Math.floor(viewport.height * dpr);
+          canvas.style.width = `${cssW}px`;
+          canvas.style.height = `${cssH}px`;
+          const task = page.render({
+            canvasContext: ctx,
+            viewport,
+            canvas,
+            transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+          });
           tasks.push(task);
-          return task.promise;
+          await task.promise;
+          if (cancelled || !textContainer) return;
+          textContainer.innerHTML = "";
+          textContainer.style.width = `${cssW}px`;
+          textContainer.style.height = `${cssH}px`;
+          textContainer.style.setProperty("--scale-factor", String(pdfScale));
+          const tl = new pdfjsLib.TextLayer({
+            textContentSource: page.streamTextContent(),
+            container: textContainer,
+            viewport,
+          });
+          textLayers.push(tl);
+          await tl.render();
+          if (cancelled) return;
+          if (q) {
+            for (const div of tl.textDivs) {
+              if ((div.textContent ?? "").toLowerCase().includes(q)) {
+                div.classList.add("alpha-pdf-hit");
+              }
+            }
+          }
         })
         .catch(() => {});
     };
 
-    renderInto(pageNum, canvasRef.current);
+    renderInto(pageNum, canvasRef.current, textLayerRef.current);
     if (twoPageView && pageNum + 1 <= pdfDoc.numPages) {
-      renderInto(pageNum + 1, canvasRef2.current);
+      renderInto(pageNum + 1, canvasRef2.current, textLayerRef2.current);
+    } else if (textLayerRef2.current) {
+      textLayerRef2.current.innerHTML = "";
     }
 
     return () => {
       cancelled = true;
       for (const t of tasks) t.cancel();
+      for (const tl of textLayers) tl.cancel();
     };
-  }, [pdfDoc, pageNum, pdfScale, pdfRotation, twoPageView]);
+  }, [pdfDoc, pageNum, pdfScale, pdfRotation, twoPageView, pdfFindQuery]);
 
   const blobUrl = useMemo(() => {
     if (!data || data.mimeType === "application/pdf" || data.mimeType === "application/octet-stream") {
@@ -443,7 +546,11 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
     const pagesToShow =
       twoPageView && pageNum + 1 <= numPages ? [pageNum, pageNum + 1] : [pageNum];
 
-    const renderPdfPage = (pNo: number, ref: React.RefObject<HTMLCanvasElement | null>) => {
+    const renderPdfPage = (
+      pNo: number,
+      ref: React.RefObject<HTMLCanvasElement | null>,
+      tlRef: React.RefObject<HTMLDivElement | null>
+    ) => {
       const strokes = pdfAnnotations[pNo] ?? [];
       const inProgress = activeStroke && activeStroke.page === pNo ? activeStroke.points : null;
 
@@ -524,6 +631,14 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
               borderRadius: 6,
               boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
             }}
+          />
+          <div
+            ref={tlRef}
+            className="alpha-pdf-textlayer"
+            style={{
+              pointerEvents: pdfTool === "select" ? "auto" : "none",
+              ["--scale-factor" as string]: String(pdfScale),
+            } as CSSProperties}
           />
           <svg
             viewBox="0 0 1000 1000"
@@ -741,8 +856,16 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
             )}
           </div>
 
-          {/* Layout, Rotate & Zoom */}
+          {/* Layout, Rotate, Find & Zoom */}
           <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${pdfFindOpen ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => setPdfFindOpen((v) => !v)}
+              title="Find in PDF (⌘F)"
+            >
+              Find
+            </button>
             <button
               type="button"
               className={`btn btn-sm ${twoPageView ? "btn-primary" : "btn-secondary"}`}
@@ -797,6 +920,83 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
             </button>
           </div>
         </div>
+        {pdfFindOpen && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "6px 12px",
+              borderBottom: "1px solid var(--border-hairline)",
+              background: "var(--bg-chrome-solid)",
+            }}
+          >
+            <input
+              autoFocus
+              className="input"
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Find text in document…"
+              value={pdfFindQuery}
+              onChange={(e) => setPdfFindQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setPdfFindOpen(false);
+                } else if (e.key === "Enter" && pdfFindHits.length > 0) {
+                  const dir = e.shiftKey ? -1 : 1;
+                  const next = (pdfFindIdx + dir + pdfFindHits.length) % pdfFindHits.length;
+                  setPdfFindIdx(next);
+                  setPageNum(pdfFindHits[next].page);
+                }
+              }}
+              style={{ width: 220, height: 28, fontSize: 12 }}
+            />
+            <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              {pdfFindHits.length > 0
+                ? `Page ${pdfFindHits[pdfFindIdx]?.page} (${pdfFindIdx + 1}/${pdfFindHits.length} pages)`
+                : pdfFindQuery.trim()
+                  ? "0 matches"
+                  : ""}
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={pdfFindHits.length === 0}
+              onClick={() => {
+                const next = (pdfFindIdx - 1 + pdfFindHits.length) % pdfFindHits.length;
+                setPdfFindIdx(next);
+                setPageNum(pdfFindHits[next].page);
+              }}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={pdfFindHits.length === 0}
+              onClick={() => {
+                const next = (pdfFindIdx + 1) % pdfFindHits.length;
+                setPdfFindIdx(next);
+                setPageNum(pdfFindHits[next].page);
+              }}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ marginLeft: "auto" }}
+              onClick={() => {
+                setPdfFindOpen(false);
+                setPdfFindQuery("");
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
         <div
           style={{
             flex: 1,
@@ -808,7 +1008,13 @@ export function FileViewer({ relPath, textContent, mode = "binary", onOpenWithRe
             gap: 18,
           }}
         >
-          {pagesToShow.map((pNo, idx) => renderPdfPage(pNo, idx === 0 ? canvasRef : canvasRef2))}
+          {pagesToShow.map((pNo, idx) =>
+            renderPdfPage(
+              pNo,
+              idx === 0 ? canvasRef : canvasRef2,
+              idx === 0 ? textLayerRef : textLayerRef2
+            )
+          )}
         </div>
       </div>
     );

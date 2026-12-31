@@ -1998,3 +1998,32 @@ html[data-theme="midnight"] {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+.alpha-pdf-textlayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.alpha-pdf-textlayer span,
+.alpha-pdf-textlayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.alpha-pdf-textlayer ::selection {
+  background: var(--term-selection);
+}
+
+.alpha-pdf-textlayer .alpha-pdf-hit {
+  background: rgba(250, 204, 21, 0.38);
+  border-radius: 2px;
+}
