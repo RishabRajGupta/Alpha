@@ -332,6 +332,12 @@ export function WorkspaceView({
     const snippetSource = buildExtensionSnippetCompletion(matchedSnippets);
 
     return [
+      EditorView.contentAttributes.of({
+        autocorrect: "off",
+        autocapitalize: "off",
+        autocomplete: "off",
+        spellcheck: "false",
+      }),
       ...themeExts,
       ...langInfo.extensions,
       indentUnit.of(tabStr),

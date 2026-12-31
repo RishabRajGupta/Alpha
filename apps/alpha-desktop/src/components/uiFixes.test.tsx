@@ -5,6 +5,7 @@ import { CommandPalette } from "./CommandPalette";
 import { GovernanceAuditView } from "./GovernanceAuditView";
 import { LeftRail } from "./LeftRail";
 import { SettingsPage } from "./SettingsPage";
+import { TopBar } from "./TopBar";
 import { DEFAULT_SETTINGS } from "../settings/useSettings";
 import type { RepoStatus } from "../types/alpha";
 
@@ -180,5 +181,60 @@ describe("Alpha Desktop UI Fixes", () => {
     expect(screen.getAllByText("All branches").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("alpha-id:0…89abcdef")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+  });
+
+  it("LeftRail has gap-free ⌘1..⌘6 shortcuts and TopBar renders Agents menu", () => {
+    render(
+      <LeftRail
+        status={MOCK_STATUS}
+        branches={[{ name: "main", refIdHex: "0".repeat(64), headShort: "bbbbbbbbbbbb", active: true }]}
+        activeTab="workspace"
+        mode="full"
+        width={242}
+        onChangeMode={vi.fn()}
+        onResizeWidth={vi.fn()}
+        onSelectTab={vi.fn()}
+        onLock={vi.fn()}
+        onSwitchBranch={vi.fn()}
+        onCreateBranch={vi.fn().mockResolvedValue(undefined)}
+        onOpenSettings={vi.fn()}
+      />
+    );
+    for (let i = 1; i <= 6; i++) {
+      expect(screen.getByText(`⌘${i}`)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("⌘7")).not.toBeInTheDocument();
+
+    const onLaunchAgent = vi.fn();
+    render(
+      <TopBar
+        status={MOCK_STATUS}
+        syncStatus={{
+          state: "synced",
+          phase: "synced",
+          progressPct: 100,
+          lastSyncedAt: Date.now(),
+          behindCount: 0,
+          updated: false,
+        }}
+        agents={[
+          {
+            id: "claude",
+            name: "Claude Code",
+            command: "claude",
+            args: [],
+            installed: true,
+            resolvedPath: "/usr/local/bin/claude",
+            installHint: "Install claude",
+            builtin: true,
+          },
+        ]}
+        onOpenSearch={vi.fn()}
+        onLaunchAgent={onLaunchAgent}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Agents/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Claude Code/i }));
+    expect(onLaunchAgent).toHaveBeenCalledTimes(1);
   });
 });
