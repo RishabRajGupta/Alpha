@@ -909,6 +909,9 @@ pub(crate) fn sync_session_push_repo(
                 remote_sm.apply_signed_entry(&se.entry, now_ms)?;
             }
             let remote_head = remote_sm.head(&meta.ref_id).map(|(_, oid)| oid);
+            session
+                .authority
+                .add_trusted_authors(vec![id_keys.signing_public]);
 
             let nodes_map: BTreeMap<[u8; 32], &mut StorageNode<InMemoryNodeStorage, FixedClock>> =
                 session.nodes.iter_mut().map(|(k, v)| (*k, v)).collect();

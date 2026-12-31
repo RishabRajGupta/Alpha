@@ -1,0 +1,34 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="alpha-bg-dark" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#23262f" />
+      <stop offset="100%" stop-color="#12141a" />
+    </linearGradient>
+    <linearGradient id="alpha-rim-dark" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05" />
+    </linearGradient>
+    <linearGradient id="alpha-rib-dark" x1="220" y1="270" x2="790" y2="750" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="45%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#9333ea" />
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="212" fill="url(#alpha-bg-dark)" />
+  <rect x="67" y="67" width="890" height="890" rx="209" stroke="url(#alpha-rim-dark)" stroke-width="6" />
+  <path
+    d="M736 300C684 360 634 432 590 506C548 578 498 666 420 688C334 712 248 648 242 544C236 436 312 340 416 334C506 329 564 404 606 496C648 588 686 664 736 724"
+    stroke="url(#alpha-rib-dark)"
+    stroke-width="86"
+    stroke-linecap="butt"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M736 300C684 360 634 432 590 506C548 578 498 666 420 688C334 712 248 648 242 544C236 436 312 340 416 334C506 329 564 404 606 496C648 588 686 664 736 724"
+    stroke="#181a22"
+    stroke-opacity="0.75"
+    stroke-width="12"
+    stroke-linecap="butt"
+    stroke-linejoin="round"
+  />
+</svg>

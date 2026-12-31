@@ -13,7 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha_authority::AuthorityGroup;
 use alpha_chunker::{open_chunk, seal_chunk};
-use alpha_crypto::{blake3_hash, ed25519_public_key, Clock, Rng, SecretKey, SUITE_ID_V1};
+use alpha_crypto::{
+    blake3_hash, ed25519_public_key, ed25519_sign_domain, ed25519_verify_domain_strict, Clock,
+    EpochSecret, IdentityKeys, Rng, SecretKey, SUITE_ID_V1,
+};
 use alpha_format::{
     decode_canonical, encode_canonical, CborValue, FormatError, NodeCert, Object, ObjectSchema,
     PrincipalKeys, RefClass, RefLogEntry, SequencedRefLogEntry, SignedObject,
@@ -23,7 +26,8 @@ use alpha_node::{
 };
 use alpha_proto::{SyncEnvelope, SyncMessage, WireErrorCode};
 use alpha_refs::{open_ref_meta, KeyStore, RefId, RefLogStateMachine, RefStore};
-use alpha_store::LocalRepo;
+use alpha_store::policy::{load_policy, verify_policy_chain, PolicyManifest, Role};
+use alpha_store::{LocalRepo, UnlockedKeyStore};
 use alpha_vcs::{
     build_manifest, collect_reachable_set, ChunkSource, InMemoryVcsStore, ObjectStore,
 };
@@ -41,8 +45,12 @@ use crate::{
 
 pub const ALPHA_SYNC_ALPN: &[u8] = b"alpha/sync/1";
 const RELAYS_FILE_NAME: &str = "relays.cbor";
+const INVITES_FILE_NAME: &str = "invites.cbor";
+const ALLOWLIST_FILE_NAME: &str = "allowlist.cbor";
 const TICKET_PREFIX: &str = "alpha-iroh-v1:";
 const ALPHA_ID_PREFIX: &str = "alpha-id:";
+const INVITE_PREFIX: &str = "alpha-invite-v1:";
+const DOMAIN_JOIN_BIND: &str = "alpha/v1/join-bind";
 const MAX_QUIC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 /// Builds and seals `Manifest` chunks for `snap_id`, stores them in `repo`, and returns
@@ -155,7 +163,41 @@ pub struct DecodedTicket {
     pub endpoint_addr: EndpointAddr,
     pub node_id: [u8; 32],
     pub auth_pk: [u8; 32],
-    pub node_cert: SignedObject<NodeCert>,
+    pub node_cert: Option<SignedObject<NodeCert>>,
+}
+
+/// Decoded one-time expiring invite (`alpha-invite-v1:<hex>`).
+#[derive(Clone, Debug)]
+pub struct AlphaInviteV1 {
+    pub project_id: [u8; 16],
+    pub inviter_node_id: [u8; 32],
+    pub inviter_addr: EndpointAddr,
+    pub invite_secret: [u8; 32],
+    pub bound_joiner_node_id: [u8; 32],
+    pub role: Role,
+    pub include_history: bool,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+struct StoredInviteRecord {
+    invite_hash: [u8; 32],
+    bound_joiner_node_id: [u8; 32],
+    role: Role,
+    include_history: bool,
+    expires_at_ms: u64,
+    used: bool,
+    used_by: Option<[u8; 32]>,
+}
+
+/// Result returned to the joiner after mutual authentication & invite redemption.
+pub struct RedeemedInvite {
+    pub project_id: [u8; 16],
+    pub inviter_node_id: [u8; 32],
+    pub inviter_ticket: String,
+    pub authority_pk: [u8; 32],
+    pub epochs: BTreeMap<u64, EpochSecret>,
+    pub policy: Option<PolicyManifest>,
 }
 
 fn encode_ticket(
@@ -248,11 +290,13 @@ pub fn decode_ticket(raw: &str) -> Result<DecodedTicket, NetError> {
         endpoint_addr: EndpointAddr::from_parts(eid, addrs),
         node_id: id_bytes,
         auth_pk,
-        node_cert,
+        node_cert: Some(node_cert),
     })
 }
 
-/// Decodes either a short `alpha-id:<hex>` (for `iroh` N0 pkarr/DNS discovery) or a full `alpha-iroh-v1:<hex>` ticket.
+/// Decodes either a short `alpha-id:<hex>` or a full `alpha-iroh-v1:<hex>` ticket.
+/// Note: `alpha-id:` does not synthesize a fake `NodeCert`; the peer's live `NodeCert`
+/// is verified during `connect_and_handshake`.
 pub fn decode_peer_target(raw: &str) -> Result<DecodedTicket, NetError> {
     let clean = sanitize_replica_input(raw)?;
     if clean.starts_with(TICKET_PREFIX) {
@@ -265,29 +309,203 @@ pub fn decode_peer_target(raw: &str) -> Result<DecodedTicket, NetError> {
         .try_into()
         .map_err(|_| NetError::TransportFailed)?;
     let eid = EndpointId::from_bytes(&id_bytes).map_err(|_| NetError::TransportFailed)?;
-    let auth_secret = SecretKey::from_bytes(blake3_hash(b"alpha-p2p-auth-key-v1"));
-    let auth_pk = ed25519_public_key(&auth_secret);
-    let now_ms = WallClock.now_ms();
-    let node_cert = SignedObject::sign(
-        SUITE_ID_V1,
-        &auth_secret,
-        NodeCert {
-            node_id: id_bytes,
-            class_bits: NODE_CLASS_STORAGE,
-            operator_identity: id_bytes,
-            failure_domain: "p2p-peer".to_string(),
-            not_before: now_ms.saturating_sub(600_000),
-            not_after: now_ms.saturating_add(31_536_000_000),
-            capabilities: vec!["storage".into(), "p2p".into()],
-            network_id: [0xA1u8; 16],
-        },
-    )?;
     Ok(DecodedTicket {
         endpoint_addr: EndpointAddr::new(eid),
         node_id: id_bytes,
-        auth_pk,
-        node_cert,
+        auth_pk: id_bytes,
+        node_cert: None,
     })
+}
+
+fn encode_endpoint_addr_cbor(addr: &EndpointAddr) -> CborValue {
+    let mut relays = Vec::new();
+    let mut ip_addrs = Vec::new();
+    for ta in &addr.addrs {
+        match ta {
+            TransportAddr::Relay(url) => relays.push(CborValue::Text(url.to_string())),
+            TransportAddr::Ip(sa) => ip_addrs.push(CborValue::Text(sa.to_string())),
+            _ => {}
+        }
+    }
+    CborValue::Map(vec![
+        (
+            CborValue::Unsigned(0),
+            CborValue::Bytes(addr.id.as_bytes().to_vec()),
+        ),
+        (CborValue::Unsigned(1), CborValue::Array(relays)),
+        (CborValue::Unsigned(2), CborValue::Array(ip_addrs)),
+    ])
+}
+
+fn decode_endpoint_addr_cbor(val: &CborValue) -> Result<EndpointAddr, NetError> {
+    let CborValue::Map(m) = val else {
+        return Err(NetError::TransportFailed);
+    };
+    let id_bytes: [u8; 32] = m
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (CborValue::Unsigned(0), CborValue::Bytes(b)) => b.clone().try_into().ok(),
+            _ => None,
+        })
+        .ok_or(NetError::TransportFailed)?;
+    let eid = EndpointId::from_bytes(&id_bytes).map_err(|_| NetError::TransportFailed)?;
+    let mut addrs = Vec::new();
+    if let Some(CborValue::Array(relays)) = m.iter().find_map(|(k, v)| match k {
+        CborValue::Unsigned(1) => Some(v),
+        _ => None,
+    }) {
+        for r in relays {
+            if let CborValue::Text(s) = r {
+                if let Ok(url) = s.parse::<RelayUrl>() {
+                    addrs.push(TransportAddr::Relay(url));
+                }
+            }
+        }
+    }
+    if let Some(CborValue::Array(ips)) = m.iter().find_map(|(k, v)| match k {
+        CborValue::Unsigned(2) => Some(v),
+        _ => None,
+    }) {
+        for ip in ips {
+            if let CborValue::Text(s) = ip {
+                if let Ok(sa) = s.parse::<SocketAddr>() {
+                    addrs.push(TransportAddr::Ip(sa));
+                }
+            }
+        }
+    }
+    Ok(EndpointAddr::from_parts(eid, addrs))
+}
+
+/// Encodes an [`AlphaInviteV1`] into `alpha-invite-v1:<hex>`.
+pub fn encode_invite_v1(inv: &AlphaInviteV1) -> Result<String, NetError> {
+    let val = CborValue::Map(vec![
+        (CborValue::Unsigned(0), CborValue::Unsigned(1)),
+        (
+            CborValue::Unsigned(1),
+            CborValue::Bytes(inv.project_id.to_vec()),
+        ),
+        (
+            CborValue::Unsigned(2),
+            CborValue::Bytes(inv.inviter_node_id.to_vec()),
+        ),
+        (
+            CborValue::Unsigned(3),
+            encode_endpoint_addr_cbor(&inv.inviter_addr),
+        ),
+        (
+            CborValue::Unsigned(4),
+            CborValue::Bytes(inv.invite_secret.to_vec()),
+        ),
+        (
+            CborValue::Unsigned(5),
+            CborValue::Bytes(inv.bound_joiner_node_id.to_vec()),
+        ),
+        (
+            CborValue::Unsigned(6),
+            CborValue::Unsigned(u64::from(inv.role.rank())),
+        ),
+        (CborValue::Unsigned(7), CborValue::Bool(inv.include_history)),
+        (
+            CborValue::Unsigned(8),
+            CborValue::Unsigned(inv.expires_at_ms),
+        ),
+    ]);
+    let cbor = encode_canonical(&val)?;
+    Ok(format!("{INVITE_PREFIX}{}", hex_encode(&cbor)))
+}
+
+/// Decodes an `alpha-invite-v1:<hex>` token.
+pub fn decode_invite_v1(raw: &str) -> Result<AlphaInviteV1, NetError> {
+    let clean = sanitize_replica_input(raw)?;
+    let hex_part = clean
+        .strip_prefix(INVITE_PREFIX)
+        .ok_or(NetError::TransportFailed)?;
+    let cbor = hex_decode(hex_part)?;
+    let CborValue::Map(m) = decode_canonical(&cbor)? else {
+        return Err(NetError::TransportFailed);
+    };
+    let find = |key: u64| {
+        m.iter()
+            .find(|(k, _)| *k == CborValue::Unsigned(key))
+            .map(|(_, v)| v)
+    };
+    let version = find(0)
+        .and_then(|v| v.as_u64().ok())
+        .ok_or(NetError::TransportFailed)?;
+    if version != 1 {
+        return Err(NetError::TransportFailed);
+    }
+    let project_id: [u8; 16] = match find(1) {
+        Some(CborValue::Bytes(b)) => b
+            .clone()
+            .try_into()
+            .map_err(|_| NetError::TransportFailed)?,
+        _ => return Err(NetError::TransportFailed),
+    };
+    let inviter_node_id: [u8; 32] = match find(2) {
+        Some(CborValue::Bytes(b)) => b
+            .clone()
+            .try_into()
+            .map_err(|_| NetError::TransportFailed)?,
+        _ => return Err(NetError::TransportFailed),
+    };
+    let inviter_addr = decode_endpoint_addr_cbor(find(3).ok_or(NetError::TransportFailed)?)?;
+    let invite_secret: [u8; 32] = match find(4) {
+        Some(CborValue::Bytes(b)) => b
+            .clone()
+            .try_into()
+            .map_err(|_| NetError::TransportFailed)?,
+        _ => return Err(NetError::TransportFailed),
+    };
+    let bound_joiner_node_id: [u8; 32] = match find(5) {
+        Some(CborValue::Bytes(b)) => b
+            .clone()
+            .try_into()
+            .map_err(|_| NetError::TransportFailed)?,
+        _ => return Err(NetError::TransportFailed),
+    };
+    let role_rank = find(6)
+        .and_then(|v| v.as_u64().ok())
+        .ok_or(NetError::TransportFailed)?;
+    let role = match role_rank {
+        1 => Role::Reader,
+        2 => Role::Writer,
+        3 => Role::Lead,
+        4 => Role::Owner,
+        _ => return Err(NetError::TransportFailed),
+    };
+    let include_history = match find(7) {
+        Some(CborValue::Bool(b)) => *b,
+        _ => return Err(NetError::TransportFailed),
+    };
+    let expires_at_ms = find(8)
+        .and_then(|v| v.as_u64().ok())
+        .ok_or(NetError::TransportFailed)?;
+    Ok(AlphaInviteV1 {
+        project_id,
+        inviter_node_id,
+        inviter_addr,
+        invite_secret,
+        bound_joiner_node_id,
+        role,
+        include_history,
+        expires_at_ms,
+    })
+}
+
+fn invite_aad(
+    project_id: &[u8; 16],
+    invite_hash: &[u8; 32],
+    joiner_ed25519_pk: &[u8; 32],
+    joiner_x25519_pk: &[u8; 32],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + 32 + 32 + 32);
+    out.extend_from_slice(project_id);
+    out.extend_from_slice(invite_hash);
+    out.extend_from_slice(joiner_ed25519_pk);
+    out.extend_from_slice(joiner_x25519_pk);
+    out
 }
 
 struct DiskChunkStore {
@@ -325,11 +543,14 @@ struct PeerServerState {
     authority: AuthorityGroup<WallClock>,
     local_cert: SignedObject<NodeCert>,
     revoked_nodes: BTreeSet<[u8; 32]>,
-    join_epoch0_envelope: Option<Vec<u8>>,
+    allowed_peers: BTreeSet<[u8; 32]>,
+    invites: Vec<StoredInviteRecord>,
+    invite_epochs: BTreeMap<u64, EpochSecret>,
+    policy: Option<PolicyManifest>,
     pending_incoming: AtomicBool,
 }
 
-/// Validates a peer's [`SignedObject<NodeCert>`] signature, validity window, node-id binding, and revocation status.
+/// Validates a peer's [`SignedObject<NodeCert>`] signature, identity binding, validity window, node-id binding, and revocation status.
 pub fn validate_node_cert(
     cert: &SignedObject<NodeCert>,
     expected_node_id: Option<&[u8; 32]>,
@@ -347,11 +568,163 @@ pub fn validate_node_cert(
         return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
     }
     if let Some(expected) = expected_node_id {
-        if &cert.body.node_id != expected {
+        if cert.body.node_id != *expected || cert.signer_public_key != *expected {
             return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
         }
     }
     Ok(())
+}
+
+fn load_allowlist(alpha_dir: &Path) -> BTreeSet<[u8; 32]> {
+    let path = alpha_dir.join(ALLOWLIST_FILE_NAME);
+    let Ok(bytes) = fs::read(path) else {
+        return BTreeSet::new();
+    };
+    let Ok(CborValue::Array(items)) = decode_canonical(&bytes) else {
+        return BTreeSet::new();
+    };
+    let mut set = BTreeSet::new();
+    for item in items {
+        if let CborValue::Bytes(b) = item {
+            if let Ok(arr) = <[u8; 32]>::try_from(b) {
+                set.insert(arr);
+            }
+        }
+    }
+    set
+}
+
+fn save_allowlist(alpha_dir: &Path, peers: &BTreeSet<[u8; 32]>) -> Result<(), NetError> {
+    let arr = peers.iter().map(|p| CborValue::Bytes(p.to_vec())).collect();
+    let bytes = encode_canonical(&CborValue::Array(arr))?;
+    let target = alpha_dir.join(ALLOWLIST_FILE_NAME);
+    let tmp = alpha_dir.join(format!("{ALLOWLIST_FILE_NAME}.tmp"));
+    fs::write(&tmp, bytes).map_err(|_| NetError::TransportFailed)?;
+    fs::rename(&tmp, &target).map_err(|_| NetError::TransportFailed)?;
+    Ok(())
+}
+
+fn load_invites(alpha_dir: &Path) -> Vec<StoredInviteRecord> {
+    let path = alpha_dir.join(INVITES_FILE_NAME);
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(CborValue::Array(items)) = decode_canonical(&bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let CborValue::Map(m) = item else { continue };
+        let find = |k: u64| {
+            m.iter()
+                .find(|(kk, _)| *kk == CborValue::Unsigned(k))
+                .map(|(_, v)| v)
+        };
+        let Some(CborValue::Bytes(ih)) = find(0) else {
+            continue;
+        };
+        let Ok(invite_hash) = <[u8; 32]>::try_from(ih.clone()) else {
+            continue;
+        };
+        let Some(CborValue::Bytes(bj)) = find(1) else {
+            continue;
+        };
+        let Ok(bound_joiner_node_id) = <[u8; 32]>::try_from(bj.clone()) else {
+            continue;
+        };
+        let Some(role_u64) = find(2).and_then(|v| v.as_u64().ok()) else {
+            continue;
+        };
+        let role = match role_u64 {
+            1 => Role::Reader,
+            2 => Role::Writer,
+            3 => Role::Lead,
+            4 => Role::Owner,
+            _ => continue,
+        };
+        let Some(CborValue::Bool(include_history)) = find(3) else {
+            continue;
+        };
+        let Some(expires_at_ms) = find(4).and_then(|v| v.as_u64().ok()) else {
+            continue;
+        };
+        let Some(CborValue::Bool(used)) = find(5) else {
+            continue;
+        };
+        let used_by = match find(6) {
+            Some(CborValue::Bytes(b)) => <[u8; 32]>::try_from(b.clone()).ok(),
+            _ => None,
+        };
+        out.push(StoredInviteRecord {
+            invite_hash,
+            bound_joiner_node_id,
+            role,
+            include_history: *include_history,
+            expires_at_ms,
+            used: *used,
+            used_by,
+        });
+    }
+    out
+}
+
+fn save_invites(alpha_dir: &Path, invites: &[StoredInviteRecord]) -> Result<(), NetError> {
+    let arr = invites
+        .iter()
+        .map(|rec| {
+            let ub = match rec.used_by {
+                Some(b) => CborValue::Bytes(b.to_vec()),
+                None => CborValue::Null,
+            };
+            CborValue::Map(vec![
+                (
+                    CborValue::Unsigned(0),
+                    CborValue::Bytes(rec.invite_hash.to_vec()),
+                ),
+                (
+                    CborValue::Unsigned(1),
+                    CborValue::Bytes(rec.bound_joiner_node_id.to_vec()),
+                ),
+                (
+                    CborValue::Unsigned(2),
+                    CborValue::Unsigned(u64::from(rec.role.rank())),
+                ),
+                (CborValue::Unsigned(3), CborValue::Bool(rec.include_history)),
+                (
+                    CborValue::Unsigned(4),
+                    CborValue::Unsigned(rec.expires_at_ms),
+                ),
+                (CborValue::Unsigned(5), CborValue::Bool(rec.used)),
+                (CborValue::Unsigned(6), ub),
+            ])
+        })
+        .collect();
+    let bytes = encode_canonical(&CborValue::Array(arr))?;
+    let target = alpha_dir.join(INVITES_FILE_NAME);
+    let tmp = alpha_dir.join(format!("{INVITES_FILE_NAME}.tmp"));
+    fs::write(&tmp, bytes).map_err(|_| NetError::TransportFailed)?;
+    fs::rename(&tmp, &target).map_err(|_| NetError::TransportFailed)?;
+    Ok(())
+}
+
+fn sync_policy_allowlists(
+    policy: Option<&PolicyManifest>,
+    allowed_peers: &mut BTreeSet<[u8; 32]>,
+    authority: &mut AuthorityGroup<WallClock>,
+) {
+    if let Some(pol) = policy {
+        let mut authors = Vec::new();
+        for m in &pol.members {
+            let clean = m.node_id.strip_prefix("alpha-id:").unwrap_or(&m.node_id);
+            if let Ok(raw) = hex_decode(clean) {
+                if let Ok(pk) = <[u8; 32]>::try_from(raw) {
+                    allowed_peers.insert(pk);
+                    authors.push(pk);
+                }
+            }
+        }
+        authority.set_trusted_authors(authors);
+    }
 }
 
 /// Loads explicitly configured relay URLs from `.alpha/relays.cbor` (empty by default per `ADR-0029`).
@@ -400,14 +773,12 @@ fn build_peer_state(
     let storage = DiskChunkStore::new(&alpha_dir)?;
 
     let node_pk = ed25519_public_key(node_secret);
-    let auth_secret = SecretKey::from_bytes(blake3_hash(b"alpha-p2p-auth-key-v1"));
-    let auth_pk = ed25519_public_key(&auth_secret);
     let now_ms = WallClock.now_ms();
-    let mut authority = AuthorityGroup::new(WallClock, auth_pk, vec![auth_secret.duplicate()], 1)
+    let mut authority = AuthorityGroup::new(WallClock, node_pk, vec![node_secret.duplicate()], 1)
         .map_err(|_| NetError::TransportFailed)?;
     let cert = SignedObject::sign(
         SUITE_ID_V1,
-        &auth_secret,
+        node_secret,
         NodeCert {
             node_id: node_pk,
             class_bits: NODE_CLASS_STORAGE,
@@ -422,6 +793,11 @@ fn build_peer_state(
     authority
         .register_node_cert(cert.clone())
         .map_err(|_| NetError::TransportFailed)?;
+
+    let mut allowed_peers = load_allowlist(&alpha_dir);
+    let invites = load_invites(&alpha_dir);
+    let policy = load_policy(&alpha_dir).ok().flatten();
+    sync_policy_allowlists(policy.as_ref(), &mut allowed_peers, &mut authority);
 
     let reflog_path = alpha_dir.join("p2p_authority.cbor");
     if reflog_path.exists() {
@@ -444,10 +820,13 @@ fn build_peer_state(
             authority,
             local_cert: cert.clone(),
             revoked_nodes: BTreeSet::new(),
-            join_epoch0_envelope: None,
+            allowed_peers,
+            invites,
+            invite_epochs: BTreeMap::new(),
+            policy,
             pending_incoming: AtomicBool::new(false),
         })),
-        auth_pk,
+        node_pk,
         cert,
     ))
 }
@@ -563,42 +942,164 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                             break;
                         };
                         match &env.message {
-                            SyncMessage::ProposeRefUpdate { entry_bytes, .. } => {
-                                let reply = guard.authority.handle_frame(&frame);
-                                if let Ok(decoded) = SyncEnvelope::decode_frame(&reply) {
-                                    if matches!(
-                                        decoded.message,
-                                        SyncMessage::RefUpdateResult { accepted: true, .. }
-                                    ) {
-                                        if let Some(ref ad) = guard.alpha_dir {
-                                            persist_p2p_entry(ad, entry_bytes);
-                                        }
-                                        guard.pending_incoming.store(true, Ordering::Release);
+                            SyncMessage::RedeemInvite {
+                                project_id,
+                                payload,
+                            } => {
+                                let reply = handle_redeem_invite(
+                                    &mut guard,
+                                    &remote_id,
+                                    project_id,
+                                    payload,
+                                    WallClock.now_ms(),
+                                );
+                                SyncEnvelope::new(env.request_id, reply)
+                                    .encode_frame()
+                                    .unwrap_or_default()
+                            }
+                            _ if !guard.allowed_peers.contains(&remote_id) => SyncEnvelope::new(
+                                env.request_id,
+                                SyncMessage::Error {
+                                    code: WireErrorCode::NotAuthorized,
+                                    detail: "peer not in allowlist".to_string(),
+                                },
+                            )
+                            .encode_frame()
+                            .unwrap_or_default(),
+                            SyncMessage::PolicyUpdate {
+                                project_id,
+                                chain_bytes,
+                            } => {
+                                let local_pid = guard
+                                    .alpha_dir
+                                    .as_deref()
+                                    .and_then(|ad| LocalRepo::read_project_id(ad).ok());
+                                let reply = if local_pid != Some(*project_id) {
+                                    SyncMessage::Error {
+                                        code: WireErrorCode::NotAuthorized,
+                                        detail: "project_id mismatch".to_string(),
                                     }
+                                } else {
+                                    let mut chain = Vec::with_capacity(chain_bytes.len());
+                                    let mut decode_ok = true;
+                                    for cb in chain_bytes {
+                                        match PolicyManifest::from_cbor_bytes(cb) {
+                                            Ok(pm) => chain.push(pm),
+                                            Err(_) => {
+                                                decode_ok = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if !decode_ok {
+                                        SyncMessage::Error {
+                                            code: WireErrorCode::BadRequest,
+                                            detail: "invalid policy manifest in chain".to_string(),
+                                        }
+                                    } else {
+                                        match verify_policy_chain(guard.policy.as_ref(), &chain) {
+                                            Ok(latest) => {
+                                                if let Some(ref ad) = guard.alpha_dir {
+                                                    if let Ok(bytes) = latest.to_cbor_bytes() {
+                                                        let _ = fs::write(
+                                                            ad.join(alpha_store::policy::POLICY_FILE_NAME),
+                                                            bytes,
+                                                        );
+                                                    }
+                                                }
+                                                let mut next_allowed = BTreeSet::new();
+                                                let mut next_authors = Vec::new();
+                                                for m in &latest.members {
+                                                    let clean = m
+                                                        .node_id
+                                                        .strip_prefix("alpha-id:")
+                                                        .unwrap_or(&m.node_id);
+                                                    if let Ok(raw) = hex_decode(clean) {
+                                                        if let Ok(pk) = <[u8; 32]>::try_from(raw) {
+                                                            next_allowed.insert(pk);
+                                                            next_authors.push(pk);
+                                                        }
+                                                    }
+                                                }
+                                                guard.allowed_peers = next_allowed;
+                                                guard.authority.set_trusted_authors(next_authors);
+                                                if let Some(ref ad) = guard.alpha_dir {
+                                                    let _ =
+                                                        save_allowlist(ad, &guard.allowed_peers);
+                                                }
+                                                guard.policy = Some(latest);
+                                                SyncMessage::RefUpdateResult {
+                                                    accepted: true,
+                                                    seq: 0,
+                                                    sequenced_bytes: None,
+                                                    error_code: None,
+                                                }
+                                            }
+                                            Err(e) => SyncMessage::Error {
+                                                code: WireErrorCode::NotAuthorized,
+                                                detail: format!("policy chain rejected: {e}"),
+                                            },
+                                        }
+                                    }
+                                };
+                                SyncEnvelope::new(env.request_id, reply)
+                                    .encode_frame()
+                                    .unwrap_or_default()
+                            }
+                            SyncMessage::ProposeRefUpdate { entry_bytes, .. } => {
+                                let peer_hex = hex_encode(&remote_id);
+                                let is_reader =
+                                    guard.policy.as_ref().and_then(|p| p.role_of(&peer_hex))
+                                        == Some(Role::Reader);
+                                let local_hex = hex_encode(guard.storage_node.node_id());
+                                let local_is_owner = guard
+                                    .policy
+                                    .as_ref()
+                                    .is_none_or(|p| p.role_of(&local_hex) == Some(Role::Owner));
+                                if is_reader || !local_is_owner {
+                                    SyncEnvelope::new(
+                                        env.request_id,
+                                        SyncMessage::Error {
+                                            code: WireErrorCode::NotAuthorized,
+                                            detail: if is_reader {
+                                                "reader cannot propose ref updates".to_string()
+                                            } else {
+                                                "only Owner may sequence ref updates".to_string()
+                                            },
+                                        },
+                                    )
+                                    .encode_frame()
+                                    .unwrap_or_default()
+                                } else {
+                                    let reply = guard.authority.handle_frame(&frame);
+                                    if let Ok(decoded) = SyncEnvelope::decode_frame(&reply) {
+                                        if matches!(
+                                            decoded.message,
+                                            SyncMessage::RefUpdateResult { accepted: true, .. }
+                                        ) {
+                                            if let Some(ref ad) = guard.alpha_dir {
+                                                persist_p2p_entry(ad, entry_bytes);
+                                            }
+                                            guard.pending_incoming.store(true, Ordering::Release);
+                                        }
+                                    }
+                                    reply
                                 }
-                                reply
                             }
                             SyncMessage::DirectoryQuery {
                                 project_id,
                                 chunk_ids,
-                            } if *project_id == [0u8; 16] && chunk_ids == &[[0xFFu8; 32]] => {
+                            } if *project_id == [0u8; 16] && chunk_ids.is_empty() => {
                                 let msg = match guard
                                     .alpha_dir
                                     .as_deref()
                                     .and_then(|ad| LocalRepo::read_project_id(ad).ok())
                                 {
                                     Some(pid) => {
-                                        let env_val = match guard.join_epoch0_envelope {
-                                            Some(ref bytes) => CborValue::Bytes(bytes.clone()),
-                                            None => CborValue::Null,
-                                        };
-                                        let payload = encode_canonical(&CborValue::Array(vec![
-                                            CborValue::Bytes(pid.to_vec()),
-                                            env_val,
-                                        ]))
-                                        .unwrap_or_default();
-                                        SyncMessage::Manifest {
-                                            manifest_bytes: payload,
+                                        let mut padded = [0u8; 32];
+                                        padded[..16].copy_from_slice(&pid);
+                                        SyncMessage::DirectoryAnswer {
+                                            holdings: vec![([0u8; 32], vec![padded])],
                                         }
                                     }
                                     None => SyncMessage::Error {
@@ -626,33 +1127,25 @@ async fn handle_incoming_sync(endpoint: Endpoint, state: Arc<Mutex<PeerServerSta
                                 .encode_frame()
                                 .unwrap_or_default()
                             }
-                            SyncMessage::DirectoryQuery {
-                                project_id,
-                                chunk_ids,
-                            } if *project_id == [0u8; 16] && chunk_ids.is_empty() => {
-                                let msg = match guard
-                                    .alpha_dir
-                                    .as_deref()
-                                    .and_then(|ad| LocalRepo::read_project_id(ad).ok())
+                            SyncMessage::PutChunk { .. } => {
+                                let peer_hex = hex_encode(&remote_id);
+                                if guard.policy.as_ref().and_then(|p| p.role_of(&peer_hex))
+                                    == Some(Role::Reader)
                                 {
-                                    Some(pid) => {
-                                        let mut padded = [0u8; 32];
-                                        padded[..16].copy_from_slice(&pid);
-                                        SyncMessage::DirectoryAnswer {
-                                            holdings: vec![([0u8; 32], vec![padded])],
-                                        }
-                                    }
-                                    None => SyncMessage::Error {
-                                        code: WireErrorCode::NotFound,
-                                        detail: "no repository configured on peer".to_string(),
-                                    },
-                                };
-                                SyncEnvelope::new(env.request_id, msg)
+                                    SyncEnvelope::new(
+                                        env.request_id,
+                                        SyncMessage::Error {
+                                            code: WireErrorCode::NotAuthorized,
+                                            detail: "reader cannot upload chunks".to_string(),
+                                        },
+                                    )
                                     .encode_frame()
                                     .unwrap_or_default()
+                                } else {
+                                    guard.storage_node.handle_frame(&frame)
+                                }
                             }
                             SyncMessage::Hello { .. }
-                            | SyncMessage::PutChunk { .. }
                             | SyncMessage::GetChunks { .. }
                             | SyncMessage::HaveChunks { .. }
                             | SyncMessage::Challenge { .. } => {
@@ -783,20 +1276,86 @@ impl AlphaP2pNode {
     pub fn revoke_peer(&self, node_id: [u8; 32]) {
         if let Ok(mut guard) = self.state.lock() {
             guard.revoked_nodes.insert(node_id);
+            guard.allowed_peers.remove(&node_id);
+            if let Some(ref ad) = guard.alpha_dir {
+                let _ = save_allowlist(ad, &guard.allowed_peers);
+            }
         }
     }
 
-    fn connect_and_handshake(&self, decoded: &DecodedTicket) -> Result<Connection, NetError> {
+    /// Adds `node_id` to the peer allowlist and persists `.alpha/allowlist.cbor`.
+    pub fn allow_peer(&self, node_id: [u8; 32]) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.allowed_peers.insert(node_id);
+            if let Some(ref ad) = guard.alpha_dir {
+                let _ = save_allowlist(ad, &guard.allowed_peers);
+            }
+        }
+    }
+
+    /// Removes `node_id` from the peer allowlist and persists `.alpha/allowlist.cbor`.
+    pub fn disallow_peer(&self, node_id: [u8; 32]) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.allowed_peers.remove(&node_id);
+            if let Some(ref ad) = guard.alpha_dir {
+                let _ = save_allowlist(ad, &guard.allowed_peers);
+            }
+        }
+    }
+
+    /// Sets the deny-by-default `trusted_authors` list on the node's authority.
+    pub fn set_trusted_authors(&self, authors: Vec<[u8; 32]>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.authority.set_trusted_authors(authors);
+        }
+    }
+
+    /// Updates the node's pinned [`PolicyManifest`] and derives `allowed_peers` + `trusted_authors`.
+    pub fn set_policy(&self, policy: PolicyManifest) {
+        if let Ok(mut guard) = self.state.lock() {
+            let mut next_allowed = BTreeSet::new();
+            let mut next_authors = Vec::new();
+            for m in &policy.members {
+                let clean = m.node_id.strip_prefix("alpha-id:").unwrap_or(&m.node_id);
+                if let Ok(raw) = hex_decode(clean) {
+                    if let Ok(pk) = <[u8; 32]>::try_from(raw) {
+                        next_allowed.insert(pk);
+                        next_authors.push(pk);
+                    }
+                }
+            }
+            guard.allowed_peers = next_allowed;
+            guard.authority.set_trusted_authors(next_authors);
+            if let Some(ref ad) = guard.alpha_dir {
+                let _ = save_allowlist(ad, &guard.allowed_peers);
+            }
+            guard.policy = Some(policy);
+        }
+    }
+
+    /// Caches repository epoch secrets in memory for sealing one-time invites.
+    pub fn set_invite_epochs(&self, epochs: BTreeMap<u64, EpochSecret>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.invite_epochs = epochs;
+        }
+    }
+
+    fn connect_and_handshake(
+        &self,
+        decoded: &DecodedTicket,
+    ) -> Result<(Connection, SignedObject<NodeCert>), NetError> {
         let now_ms = WallClock.now_ms();
         let revoked = self
             .state
             .lock()
             .map(|g| g.revoked_nodes.clone())
             .unwrap_or_default();
-        validate_node_cert(&decoded.node_cert, Some(&decoded.node_id), now_ms, &revoked)?;
+        if let Some(ref cert) = decoded.node_cert {
+            validate_node_cert(cert, Some(&decoded.node_id), now_ms, &revoked)?;
+        }
         let local_cert_bytes = encode_canonical(&self.node_cert.to_cbor())?;
         let peer_id = decoded.node_id;
-        let conn = self.runtime.block_on(async {
+        let (conn, peer_cert) = self.runtime.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(8), async {
                 let conn = self
                     .endpoint
@@ -816,12 +1375,12 @@ impl AlphaP2pNode {
                     conn.close(1u32.into(), b"ALPHA-E-NET-102: unauthorized NodeCert");
                     return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
                 }
-                Ok(conn)
+                Ok((conn, peer_cert))
             })
             .await
             .map_err(|_| NetError::TransportFailed)?
         })?;
-        Ok(conn)
+        Ok((conn, peer_cert))
     }
 
     #[must_use]
@@ -848,10 +1407,6 @@ impl AlphaP2pNode {
     /// so peers can pull local-only commits without requiring a prior remote push.
     pub fn seed_from_repo(&self, repo: &LocalRepo) -> Result<(), NetError> {
         let project_id = *repo.project_id();
-        let local_entries = repo.list_reflog_bytes()?;
-        if local_entries.is_empty() {
-            return Ok(());
-        }
         let ek = repo
             .active_epoch_keys()
             .map_err(|_| NetError::TransportFailed)?;
@@ -861,6 +1416,32 @@ impl AlphaP2pNode {
             .map_err(|_| NetError::TransportFailed)?;
 
         let mut guard = self.state.lock().map_err(|_| NetError::TransportFailed)?;
+        // Cache repo epoch secrets in memory for sealing one-time invites.
+        if let Ok(cur_ep) = repo.current_epoch() {
+            for ep in 0..=cur_ep {
+                if let Ok(sec) = repo.keystore().get_epoch_secret(ep) {
+                    guard.invite_epochs.insert(ep, sec);
+                }
+            }
+        }
+        // Ensure local repo owner is a trusted author on its own authority.
+        let mut authors: Vec<[u8; 32]> = vec![id_keys.signing_public, self.node_id];
+        if let Some(ref pol) = guard.policy {
+            for m in &pol.members {
+                let clean = m.node_id.strip_prefix("alpha-id:").unwrap_or(&m.node_id);
+                if let Ok(raw) = hex_decode(clean) {
+                    if let Ok(pk) = <[u8; 32]>::try_from(raw) {
+                        authors.push(pk);
+                    }
+                }
+            }
+        }
+        guard.authority.add_trusted_authors(authors);
+
+        let local_entries = repo.list_reflog_bytes()?;
+        if local_entries.is_empty() {
+            return Ok(());
+        }
         let existing = guard
             .authority
             .get_reflog_entries(&project_id, 0, usize::MAX);
@@ -1012,7 +1593,7 @@ impl AlphaP2pNode {
         new_snapshot_id: alpha_format::ObjectId,
     ) -> Result<PushReport, NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.connect_and_handshake(&decoded)?;
+        let (conn, peer_cert) = self.connect_and_handshake(&decoded)?;
         let mut transport = IrohSyncTransport::new(
             self.runtime.clone(),
             conn,
@@ -1170,7 +1751,7 @@ impl AlphaP2pNode {
         }
 
         let mut certs = BTreeMap::new();
-        certs.insert(decoded.node_id, decoded.node_cert);
+        certs.insert(decoded.node_id, peer_cert);
         let mut rng = OsRng;
         push_snapshot_to_network(
             &mut transport,
@@ -1286,7 +1867,7 @@ impl AlphaP2pNode {
         project_id: [u8; 16],
     ) -> Result<(), NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.connect_and_handshake(&decoded)?;
+        let (conn, _) = self.connect_and_handshake(&decoded)?;
         let mut transport = IrohSyncTransport::new(
             self.runtime.clone(),
             conn,
@@ -1312,7 +1893,7 @@ impl AlphaP2pNode {
         ticket: &str,
     ) -> Result<PullReport, NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.connect_and_handshake(&decoded)?;
+        let (conn, _) = self.connect_and_handshake(&decoded)?;
         let mut transport = IrohSyncTransport::new(
             self.runtime.clone(),
             conn,
@@ -1337,67 +1918,168 @@ impl AlphaP2pNode {
         )
     }
 
-    /// Stores the passphrase-sealed epoch 0 keystore envelope (containing no private identity keys)
-    /// so peers joining with the shared passphrase can derive the exact same `EpochKeys`.
-    pub fn set_join_epoch0_envelope(&self, envelope: Vec<u8>) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.join_epoch0_envelope = Some(envelope);
+    /// Creates a random, single-use, expiring invite bound to `bound_joiner_node_id`,
+    /// persisting only its BLAKE3 hash (`invite_hash`) to `.alpha/invites.cbor`.
+    pub fn create_invite(
+        &self,
+        project_id: [u8; 16],
+        bound_joiner_node_id: [u8; 32],
+        role: Role,
+        include_history: bool,
+        ttl_ms: u64,
+    ) -> Result<String, NetError> {
+        let mut invite_secret = [0u8; 32];
+        OsRng.fill(&mut invite_secret);
+        let invite_hash = blake3_hash(&invite_secret);
+        let now_ms = WallClock.now_ms();
+        let expires_at_ms = now_ms.saturating_add(ttl_ms);
+
+        let rec = StoredInviteRecord {
+            invite_hash,
+            bound_joiner_node_id,
+            role,
+            include_history,
+            expires_at_ms,
+            used: false,
+            used_by: None,
+        };
+        {
+            let mut guard = self.state.lock().map_err(|_| NetError::TransportFailed)?;
+            guard.invites.push(rec);
+            if let Some(ref ad) = guard.alpha_dir {
+                save_invites(ad, &guard.invites)?;
+            }
         }
+        let inv = AlphaInviteV1 {
+            project_id,
+            inviter_node_id: self.node_id,
+            inviter_addr: self.endpoint.addr(),
+            invite_secret,
+            bound_joiner_node_id,
+            role,
+            include_history,
+            expires_at_ms,
+        };
+        encode_invite_v1(&inv)
     }
 
-    /// Queries a remote peer's `project_id` and optional passphrase-sealed epoch 0 envelope.
-    pub fn query_peer_join_info(
+    /// Redeems a one-time expiring `alpha-invite-v1:` token with mutual authentication.
+    /// Joiner verifies the connected peer is `invite.inviter_node_id` before sending `invite_secret`.
+    pub fn redeem_invite(
         &self,
-        ticket: &str,
-    ) -> Result<([u8; 16], Option<Vec<u8>>), NetError> {
-        let decoded = decode_peer_target(ticket)?;
-        let conn = self.connect_and_handshake(&decoded)?;
+        invite_str: &str,
+        joiner_identity: &IdentityKeys,
+    ) -> Result<RedeemedInvite, NetError> {
+        let inv = decode_invite_v1(invite_str)?;
+        if WallClock.now_ms() > inv.expires_at_ms {
+            return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+        }
+        if inv.bound_joiner_node_id != joiner_identity.signing_public {
+            return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+        }
+        let decoded = DecodedTicket {
+            endpoint_addr: inv.inviter_addr.clone(),
+            node_id: inv.inviter_node_id,
+            auth_pk: inv.inviter_node_id,
+            node_cert: None,
+        };
+        // Mutual auth step 1: verify connected peer is inviter_node_id with valid NodeCert.
+        let (conn, peer_cert) = self.connect_and_handshake(&decoded)?;
+        if *conn.remote_id().as_bytes() != inv.inviter_node_id
+            || peer_cert.body.node_id != inv.inviter_node_id
+        {
+            return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
+        }
+
+        let invite_hash = blake3_hash(&inv.invite_secret);
+        let aad = invite_aad(
+            &inv.project_id,
+            &invite_hash,
+            &joiner_identity.signing_public,
+            &joiner_identity.agreement_public,
+        );
+        let bind_sig = ed25519_sign_domain(
+            SUITE_ID_V1,
+            DOMAIN_JOIN_BIND,
+            &joiner_identity.signing_secret,
+            &aad,
+        )
+        .map_err(|_| NetError::TransportFailed)?;
+
+        let payload = encode_canonical(&CborValue::Array(vec![
+            CborValue::Bytes(inv.invite_secret.to_vec()),
+            CborValue::Bytes(joiner_identity.signing_public.to_vec()),
+            CborValue::Bytes(joiner_identity.agreement_public.to_vec()),
+            CborValue::Bytes(bind_sig.to_vec()),
+        ]))?;
+
         let mut transport = IrohSyncTransport::new(
             self.runtime.clone(),
             conn,
             self.node_id,
-            decoded.node_id,
+            inv.inviter_node_id,
             self.relay_urls.clone(),
         );
         let req = SyncEnvelope::new(
             1,
-            SyncMessage::DirectoryQuery {
-                project_id: [0u8; 16],
-                chunk_ids: vec![[0xFFu8; 32]],
+            SyncMessage::RedeemInvite {
+                project_id: inv.project_id,
+                payload,
             },
         )
         .encode_frame()?;
         let resp_bytes = transport.send_to_authority(&req)?;
         let resp = SyncEnvelope::decode_frame(&resp_bytes)?;
         match resp.message {
-            SyncMessage::Manifest { manifest_bytes } => {
-                let CborValue::Array(items) = decode_canonical(&manifest_bytes)? else {
-                    return Err(NetError::TransportFailed);
-                };
-                let Some(CborValue::Bytes(pid_bytes)) = items.first() else {
-                    return Err(NetError::TransportFailed);
-                };
-                if pid_bytes.len() != 16 {
-                    return Err(NetError::TransportFailed);
+            SyncMessage::InviteAccepted {
+                project_id,
+                payload,
+            } => {
+                if project_id != inv.project_id {
+                    return Err(NetError::RemoteRejected(WireErrorCode::NotAuthorized));
                 }
-                let mut pid = [0u8; 16];
-                pid.copy_from_slice(pid_bytes);
-                let sealed = match items.get(1) {
-                    Some(CborValue::Bytes(b)) => Some(b.clone()),
-                    Some(CborValue::Null) | None => None,
-                    _ => return Err(NetError::TransportFailed),
+                let CborValue::Array(items) = decode_canonical(&payload)? else {
+                    return Err(NetError::TransportFailed);
                 };
-                Ok((pid, sealed))
+                let Some(CborValue::Bytes(sealed_epochs)) = items.first() else {
+                    return Err(NetError::TransportFailed);
+                };
+                let Some(CborValue::Bytes(auth_pk_bytes)) = items.get(1) else {
+                    return Err(NetError::TransportFailed);
+                };
+                let authority_pk: [u8; 32] = auth_pk_bytes
+                    .clone()
+                    .try_into()
+                    .map_err(|_| NetError::TransportFailed)?;
+                let policy = match items.get(2) {
+                    Some(CborValue::Bytes(pb)) => Some(
+                        PolicyManifest::from_cbor_bytes(pb)
+                            .map_err(|_| NetError::RemoteRejected(WireErrorCode::NotAuthorized))?,
+                    ),
+                    _ => None,
+                };
+                let epochs =
+                    UnlockedKeyStore::open_epochs_from_invite(joiner_identity, sealed_epochs, &aad)
+                        .map_err(|_| NetError::RemoteRejected(WireErrorCode::NotAuthorized))?;
+                let inviter_ticket = encode_ticket(&inv.inviter_addr, &authority_pk, &peer_cert)?;
+                Ok(RedeemedInvite {
+                    project_id,
+                    inviter_node_id: inv.inviter_node_id,
+                    inviter_ticket,
+                    authority_pk,
+                    epochs,
+                    policy,
+                })
             }
             SyncMessage::Error { code, .. } => Err(NetError::RemoteRejected(code)),
             _ => Err(NetError::TransportFailed),
         }
     }
 
-    /// Queries a remote peer's `project_id` over `iroh` before initializing a local clone.
+    /// Queries a remote peer's `project_id` over `iroh` (requires peer to be in `allowed_peers`).
     pub fn query_peer_project_id(&self, ticket: &str) -> Result<[u8; 16], NetError> {
         let decoded = decode_peer_target(ticket)?;
-        let conn = self.connect_and_handshake(&decoded)?;
+        let (conn, _) = self.connect_and_handshake(&decoded)?;
         let mut transport = IrohSyncTransport::new(
             self.runtime.clone(),
             conn,
@@ -1648,6 +2330,189 @@ pub fn sync_pull_from_ticket(
     let res = node.pull_repo_from_ticket(&mut repo, ticket);
     node.shutdown();
     res
+}
+
+fn handle_redeem_invite(
+    guard: &mut PeerServerState,
+    remote_id: &[u8; 32],
+    project_id: &[u8; 16],
+    payload: &[u8],
+    now_ms: u64,
+) -> SyncMessage {
+    let local_pid = guard
+        .alpha_dir
+        .as_deref()
+        .and_then(|ad| LocalRepo::read_project_id(ad).ok());
+    if local_pid != Some(*project_id) {
+        return SyncMessage::Error {
+            code: WireErrorCode::NotAuthorized,
+            detail: "project_id mismatch".to_string(),
+        };
+    }
+    let Ok(CborValue::Array(items)) = decode_canonical(payload) else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "invalid invite payload".to_string(),
+        };
+    };
+    let (
+        Some(CborValue::Bytes(sec_b)),
+        Some(CborValue::Bytes(ed_b)),
+        Some(CborValue::Bytes(x_b)),
+        Some(CborValue::Bytes(sig_b)),
+    ) = (items.first(), items.get(1), items.get(2), items.get(3))
+    else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "malformed invite fields".to_string(),
+        };
+    };
+    let Ok(invite_secret) = <[u8; 32]>::try_from(sec_b.clone()) else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "bad invite_secret".to_string(),
+        };
+    };
+    let Ok(joiner_ed_pk) = <[u8; 32]>::try_from(ed_b.clone()) else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "bad joiner ed25519 key".to_string(),
+        };
+    };
+    let Ok(joiner_x_pk) = <[u8; 32]>::try_from(x_b.clone()) else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "bad joiner x25519 key".to_string(),
+        };
+    };
+    let Ok(bind_sig) = <[u8; 64]>::try_from(sig_b.clone()) else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "bad bind signature".to_string(),
+        };
+    };
+
+    if remote_id != &joiner_ed_pk {
+        return SyncMessage::Error {
+            code: WireErrorCode::NotAuthorized,
+            detail: "connection node_id does not match joiner signing key".to_string(),
+        };
+    }
+
+    let invite_hash = blake3_hash(&invite_secret);
+    let aad = invite_aad(project_id, &invite_hash, &joiner_ed_pk, &joiner_x_pk);
+    if ed25519_verify_domain_strict(
+        SUITE_ID_V1,
+        DOMAIN_JOIN_BIND,
+        &joiner_ed_pk,
+        &aad,
+        &bind_sig,
+    )
+    .is_err()
+    {
+        return SyncMessage::Error {
+            code: WireErrorCode::NotAuthorized,
+            detail: "invalid joiner key-binding signature".to_string(),
+        };
+    }
+
+    let Some(idx) = guard
+        .invites
+        .iter()
+        .position(|r| r.invite_hash == invite_hash)
+    else {
+        return SyncMessage::Error {
+            code: WireErrorCode::NotAuthorized,
+            detail: "unknown invite".to_string(),
+        };
+    };
+    let (include_history, expired, used, bound_ok) = {
+        let rec = &guard.invites[idx];
+        (
+            rec.include_history,
+            now_ms > rec.expires_at_ms,
+            rec.used,
+            rec.bound_joiner_node_id == joiner_ed_pk,
+        )
+    };
+    if used || expired || !bound_ok {
+        return SyncMessage::Error {
+            code: WireErrorCode::NotAuthorized,
+            detail: if used {
+                "invite already used".to_string()
+            } else if expired {
+                "invite expired".to_string()
+            } else {
+                "invite bound to a different node_id".to_string()
+            },
+        };
+    }
+
+    if guard.invite_epochs.is_empty() {
+        return SyncMessage::Error {
+            code: WireErrorCode::NotFound,
+            detail: "inviter has no unlocked epochs to share".to_string(),
+        };
+    }
+    let mut ks = UnlockedKeyStore::new();
+    for (&ep, sec) in &guard.invite_epochs {
+        if ks.put_epoch_secret(ep, sec.duplicate()).is_err() {
+            return SyncMessage::Error {
+                code: WireErrorCode::BadRequest,
+                detail: "failed to prepare epoch bundle".to_string(),
+            };
+        }
+    }
+    let Ok(sealed_epochs) = ks.seal_epochs_for_invite(
+        &mut OsRng,
+        &joiner_ed_pk,
+        &joiner_x_pk,
+        &aad,
+        include_history,
+    ) else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "failed to seal epoch bundle".to_string(),
+        };
+    };
+
+    // Atomically mark used and flush to disk BEFORE returning InviteAccepted.
+    guard.invites[idx].used = true;
+    guard.invites[idx].used_by = Some(joiner_ed_pk);
+    if let Some(ref ad) = guard.alpha_dir {
+        if save_invites(ad, &guard.invites).is_err() {
+            guard.invites[idx].used = false;
+            guard.invites[idx].used_by = None;
+            return SyncMessage::Error {
+                code: WireErrorCode::BadRequest,
+                detail: "failed to persist invite state".to_string(),
+            };
+        }
+    }
+    guard.allowed_peers.insert(joiner_ed_pk);
+    if let Some(ref ad) = guard.alpha_dir {
+        let _ = save_allowlist(ad, &guard.allowed_peers);
+    }
+
+    let mut items = vec![
+        CborValue::Bytes(sealed_epochs),
+        CborValue::Bytes(guard.storage_node.node_id().to_vec()),
+    ];
+    if let Some(ref pol) = guard.policy {
+        if let Ok(pb) = pol.to_cbor_bytes() {
+            items.push(CborValue::Bytes(pb));
+        }
+    }
+    let Ok(resp_payload) = encode_canonical(&CborValue::Array(items)) else {
+        return SyncMessage::Error {
+            code: WireErrorCode::BadRequest,
+            detail: "failed to encode invite acceptance".to_string(),
+        };
+    };
+    SyncMessage::InviteAccepted {
+        project_id: *project_id,
+        payload: resp_payload,
+    }
 }
 
 #[allow(dead_code)]

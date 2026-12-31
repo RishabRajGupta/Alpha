@@ -332,6 +332,12 @@ impl SequencedRefLogEntry {
         }
     }
 
+    /// Returns the `policy_version` committed inside the signed `RefLogEntry`.
+    #[must_use]
+    pub const fn policy_version(&self) -> u64 {
+        self.entry.body.policy_version
+    }
+
     fn seq_payload(&self) -> Result<Vec<u8>, FormatError> {
         let canonical_body = self.entry.canonical_body_bytes()?;
         let mut payload = Vec::with_capacity(canonical_body.len().saturating_add(64));
@@ -437,5 +443,60 @@ impl SequencedRefLogEntry {
         };
         sequenced.verify_all()?;
         Ok(sequenced)
+    }
+}
+
+#[cfg(test)]
+mod sequenced_policy_version_tests {
+    use super::*;
+    use crate::{ObjectId, RefClass, RefUpdate};
+    use alpha_crypto::{ed25519_generate, Rng, SUITE_ID_V1};
+
+    struct TestRng(u64);
+    impl Rng for TestRng {
+        fn fill(&mut self, dest: &mut [u8]) {
+            for b in dest {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                *b = (self.0 & 0xFF) as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn policy_version_is_signed_and_tamper_rejected() {
+        let mut rng = TestRng(0x4242);
+        let (author_sk, _) = ed25519_generate(&mut rng);
+        let (owner_sk, _) = ed25519_generate(&mut rng);
+        let entry = SignedObject::sign(
+            SUITE_ID_V1,
+            &author_sk,
+            RefLogEntry {
+                project_id: [1u8; 16],
+                seq: 1,
+                prev_hash: [0u8; 32],
+                updates: vec![RefUpdate {
+                    ref_id: [2u8; 16],
+                    ref_class: RefClass::Main,
+                    old_target: None,
+                    new_target: Some(ObjectId([3u8; 32])),
+                }],
+                policy_version: 7,
+                epoch: 0,
+                approvals: vec![],
+                timestamp: 1000,
+                manifest_chunk_ids: vec![],
+                manifest_ptr_ct: vec![],
+                replica_receipts_digest: [0u8; 32],
+                ancestry_attestation: None,
+            },
+        )
+        .expect("sign entry");
+        let mut seq = SequencedRefLogEntry::new(entry, None);
+        seq.add_authority_sig(&owner_sk).expect("auth sig");
+        let encoded = seq.encode().expect("encode");
+        let decoded = SequencedRefLogEntry::decode_and_verify(&encoded).expect("decode");
+        assert_eq!(decoded.policy_version(), 7);
     }
 }

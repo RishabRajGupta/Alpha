@@ -206,6 +206,9 @@ pub enum AuthorityCommand {
         node_id: [u8; 32],
         digest: [u8; 32],
     },
+    SetTrustedAuthors {
+        authors: Vec<[u8; 32]>,
+    },
     MlsSubmitCommit {
         project_id: [u8; 16],
         source_epoch: u64,
@@ -284,6 +287,15 @@ impl AuthorityCommand {
                                 CborValue::Bytes(wb.clone()),
                             ])
                         })
+                        .collect(),
+                ),
+            ]),
+            Self::SetTrustedAuthors { authors } => CborValue::Array(vec![
+                CborValue::Unsigned(9),
+                CborValue::Array(
+                    authors
+                        .iter()
+                        .map(|pk| CborValue::Bytes(pk.to_vec()))
                         .collect(),
                 ),
             ]),
@@ -439,6 +451,23 @@ impl AuthorityCommand {
                     welcomes,
                 })
             }
+            9 => {
+                let Some(CborValue::Array(pks)) = arr.get(1) else {
+                    return Err(AuthorityError::BadRequest);
+                };
+                let mut authors = Vec::with_capacity(pks.len());
+                for item in pks {
+                    let CborValue::Bytes(b) = item else {
+                        return Err(AuthorityError::BadRequest);
+                    };
+                    let pk: [u8; 32] = b
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| AuthorityError::BadRequest)?;
+                    authors.push(pk);
+                }
+                Ok(Self::SetTrustedAuthors { authors })
+            }
             _ => Err(AuthorityError::BadRequest),
         }
     }
@@ -529,10 +558,9 @@ impl<C: Clock> AuthorityGroup<C> {
         &mut self,
         candidate: SequencedRefLogEntry,
     ) -> Result<SequencedRefLogEntry, AuthorityError> {
-        if !self.trusted_authors.is_empty()
-            && !self
-                .trusted_authors
-                .contains(&candidate.entry.signer_public_key)
+        if !self
+            .trusted_authors
+            .contains(&candidate.entry.signer_public_key)
         {
             return Err(AuthorityError::NotAuthorized);
         }
@@ -609,6 +637,10 @@ impl<C: Clock> AuthorityGroup<C> {
             }
             AuthorityCommand::RevokeNode { node_id } => {
                 self.revoke_node(&node_id);
+                Ok(AuthorityResponse::Ok)
+            }
+            AuthorityCommand::SetTrustedAuthors { authors } => {
+                self.set_trusted_authors(authors);
                 Ok(AuthorityResponse::Ok)
             }
             AuthorityCommand::SetPolicyVersion {
@@ -865,9 +897,14 @@ impl<C: Clock> AuthorityGroup<C> {
         self.raft_index
     }
 
-    /// Configures authorized author public keys (`empty` allows any valid Ed25519 author signature).
+    /// Configures authorized author public keys (empty rejects all authors; deny-by-default).
     pub fn set_trusted_authors(&mut self, authors: Vec<[u8; 32]>) {
         self.trusted_authors = authors.into_iter().collect();
+    }
+
+    /// Appends authorized author public keys without removing existing trusted authors.
+    pub fn add_trusted_authors(&mut self, authors: Vec<[u8; 32]>) {
+        self.trusted_authors.extend(authors);
     }
 
     /// Verifies and registers a `NodeCert` signed by `authority_root_pk`.
@@ -935,9 +972,7 @@ impl<C: Clock> AuthorityGroup<C> {
         let signed = SignedObject::<RefLogEntry>::decode_and_verify(entry_bytes)
             .map_err(|_| AuthorityError::BadRequest)?;
 
-        if !self.trusted_authors.is_empty()
-            && !self.trusted_authors.contains(&signed.signer_public_key)
-        {
+        if !self.trusted_authors.contains(&signed.signer_public_key) {
             return Err(AuthorityError::NotAuthorized);
         }
 

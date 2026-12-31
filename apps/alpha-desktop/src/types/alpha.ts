@@ -1,4 +1,10 @@
-export type TabId = "explorer" | "workspace" | "replicas" | "inbox" | "governance" | "dependencies";
+export type TabId =
+  | "workspace"
+  | "replicas"
+  | "inbox"
+  | "governance"
+  | "dependencies"
+  | "extensions";
 
 export interface ApiError {
   code: string;
@@ -34,6 +40,8 @@ export interface RepoStatus {
   lastVerifiedOk: boolean | null;
   lastVerifiedMs: number | null;
   myRole: string;
+  canCommitActiveBranch: boolean;
+  commitBlockReason?: string | null;
 }
 
 export interface MemberItem {
@@ -75,6 +83,7 @@ export interface SnapshotItem {
   timestampMs: number;
   parents: string[];
   authorShort: string;
+  pending?: boolean;
 }
 
 export interface BranchItem {
@@ -229,13 +238,245 @@ export interface ProjectIndexItem {
 }
 
 export interface SyncStatusEvent {
-  state: "synced" | "pulling" | "pushing" | "committing" | "update_available" | "offline";
+  state: "synced" | "pulling" | "pushing" | "committing" | "verifying" | "update_available" | "offline";
   phase: string;
   progressPct: number;
   lastSyncedAt: number | null;
   behindCount: number;
   updated: boolean;
   error?: string | null;
+}
+
+export interface TrashItem {
+  id: string;
+  originalPath: string;
+  name: string;
+  isDir: boolean;
+  sizeBytes: number;
+  deletedAtMs: number;
+}
+
+export interface MacAuthStatus {
+  biometryAvailable: boolean;
+  deviceAuthAvailable: boolean;
+  keychainUserPresenceEnforced: boolean;
+  label: string;
+  note: string;
+}
+
+export interface IdentityReplaceRepoStatus {
+  path: string;
+  name: string;
+  status: string;
+  error?: string | null;
+}
+
+export interface IdentityReplaceReport {
+  oldId: string;
+  oldNodeId: string;
+  newId: string;
+  newNodeId: string;
+  newMnemonic: string;
+  repos: IdentityReplaceRepoStatus[];
+  canRetireOld: boolean;
+  warning: string;
+}
+
+export interface SearchMatch {
+  path: string;
+  line: number;
+  column: number;
+  matchLen?: number;
+  preview: string;
+}
+
+export interface FuzzyFileMatch {
+  path: string;
+  score: number;
+  indices: number[];
+}
+
+export interface BinaryFileData {
+  path: string;
+  mimeType: string;
+  sizeBytes: number;
+  bytes: number[];
+  isExecutableOrScript: boolean;
+}
+
+export interface ExtensionThemeRef {
+  id: string;
+  label: string;
+  path: string;
+  uiTheme: string | null;
+}
+
+export interface ExtensionSnippetRef {
+  language: string;
+  path: string;
+}
+
+export interface ExtensionCommandContrib {
+  id: string;
+  title: string;
+  action: string;
+}
+
+export interface ExtensionKeybindingContrib {
+  command: string;
+  key: string;
+}
+
+export interface NormalizedExtensionManifest {
+  format: "nativealpha" | "vsix";
+  id: string;
+  version: string;
+  displayName: string;
+  description: string;
+  license: string;
+  runtime: string;
+  permissions: string[];
+  themes: ExtensionThemeRef[];
+  snippets: ExtensionSnippetRef[];
+  commands: ExtensionCommandContrib[];
+  keybindings: ExtensionKeybindingContrib[];
+  warnings: string[];
+  skippedContributions: string[];
+}
+
+export interface InstalledExtension {
+  id: string;
+  version: string;
+  displayName: string;
+  description: string;
+  license: string;
+  enabled: boolean;
+  pinned: boolean;
+  source: string;
+  commitSha: string | null;
+  sha256Hex: string;
+  checksumVerified: boolean;
+  installedAtMs: number;
+  installOrder: number;
+  manifest: NormalizedExtensionManifest;
+}
+
+export interface ExtensionPreview {
+  token: string;
+  id: string;
+  version: string;
+  displayName: string;
+  description: string;
+  license: string;
+  source: string;
+  commitSha: string | null;
+  sha256Hex: string;
+  checksumStatus: string;
+  permissions: string[];
+  themesCount: number;
+  snippetsCount: number;
+  commandsCount: number;
+  keybindingsCount: number;
+  warnings: string[];
+  skippedContributions: string[];
+}
+
+export interface RegistrySearchItem {
+  id: string;
+  version: string;
+  displayName: string;
+  publisher: string;
+  description: string;
+  source: string;
+  compatibility: string;
+}
+
+export interface RegistrySearchResult {
+  totalSize: number;
+  offset: number;
+  items: RegistrySearchItem[];
+}
+
+export interface RegistryDetail {
+  id: string;
+  version: string;
+  displayName: string;
+  publisher: string;
+  description: string;
+  license: string;
+  source: string;
+  downloadUrl: string;
+  sha256: string | null;
+  sha256Url: string | null;
+  compatibility: string;
+}
+
+export interface ExtensionUpdateCheck {
+  id: string;
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  source: string;
+}
+
+export interface ParsedTokenRule {
+  tags: string[];
+  color: string | null;
+  fontStyle: string | null;
+}
+
+export interface ParsedExtensionTheme {
+  id: string;
+  label: string;
+  appearance: string;
+  colors: Record<string, string>;
+  tokenRules: ParsedTokenRule[];
+  unmappedScopes: string[];
+}
+
+export interface ParsedExtensionSnippet {
+  name: string;
+  prefix: string;
+  template: string;
+  description: string;
+}
+
+export interface ActiveExtensionTheme {
+  extensionId: string;
+  theme: ParsedExtensionTheme;
+}
+
+export interface ActiveExtensionCommand {
+  extensionId: string;
+  command: ExtensionCommandContrib;
+}
+
+export interface ActiveExtensionKeybinding {
+  extensionId: string;
+  binding: ExtensionKeybindingContrib;
+}
+
+export interface KeybindingConflict {
+  key: string;
+  winnerExtensionId: string;
+  winnerCommand: string;
+  loserExtensionId: string;
+  loserCommand: string;
+  reason: string;
+}
+
+export interface ActiveContributions {
+  themes: ActiveExtensionTheme[];
+  snippets: Record<string, ParsedExtensionSnippet[]>;
+  commands: ActiveExtensionCommand[];
+  keybindings: ActiveExtensionKeybinding[];
+  conflicts: KeybindingConflict[];
+}
+
+export interface MacAppInfo {
+  name: string;
+  bundlePath: string;
+  isDefault: boolean;
 }
 
 export interface SnapshotDiffFile {
@@ -315,4 +556,90 @@ export interface DependencyGraph {
   nodes: DepNode[];
   edges: DepEdge[];
   cycleCount: number;
+}
+
+export interface TerminalSessionInfo {
+  id: string;
+  title: string;
+  running: boolean;
+}
+
+export interface CustomAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args?: string[];
+}
+
+export interface AgentStatusInfo {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  installed: boolean;
+  resolvedPath: string | null;
+  installHint: string;
+  builtin: boolean;
+}
+
+export interface RepoRemoveReport {
+  removedFromIndex: boolean;
+  removedFromPolicy: boolean;
+  vaultDeleted: boolean;
+  note?: string | null;
+}
+
+export type RunnerPresetId = "rust-test" | "rust-run" | "node" | "python";
+
+export interface RunnerPreset {
+  id: RunnerPresetId;
+  label: string;
+  program: string;
+  requiresFile: boolean;
+  description: string;
+}
+
+export interface RunnerStartResult {
+  runId: string;
+  presetId: RunnerPresetId;
+}
+
+export interface RunnerOutputEvent {
+  runId: string;
+  stream: "stdout" | "stderr" | "system";
+  text: string;
+  truncated: boolean;
+}
+
+export interface RunnerExitEvent {
+  runId: string;
+  status: "completed" | "failed" | "timed_out" | "cancelled";
+  exitCode: number | null;
+  elapsedMs: number;
+  truncated: boolean;
+}
+
+export interface BackupTopologyNode {
+  nodeId: string;
+  label: string;
+  roleGroup: "authority" | "replication" | "storage" | "degraded" | "unknown";
+  failureDomain: string;
+  health: "healthy" | "degraded" | "offline" | "unknown" | "stale";
+  heartbeatState: "live" | "stale" | "unknown";
+  lastSeenMs: number | null;
+  usedBytes: number | null;
+  capacityBytes: number | null;
+  coveragePct: number | null;
+  pinned: boolean;
+  hasUrl: boolean;
+}
+
+export interface BackupTopologyStatus {
+  generatedMs: number;
+  durability: DurabilityInfo;
+  localVaultBytes: number;
+  snapshotCount: number;
+  objectCount: number;
+  chunkCount: number;
+  nodes: BackupTopologyNode[];
 }

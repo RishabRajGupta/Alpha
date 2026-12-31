@@ -139,6 +139,12 @@ async fn f2_1_three_node_cluster_elects_replicates_snapshots_and_restarts() {
 
     // F2-2: Propose ref update with 2-of-3 independent AuthoritySigners (node 3 offline/not signing).
     let author_sk = SecretKey::from_bytes([0x55u8; 32]);
+    leader
+        .propose_command(AuthorityCommand::SetTrustedAuthors {
+            authors: vec![ed25519_public_key(&author_sk)],
+        })
+        .await
+        .unwrap();
     let entry = SignedObject::sign(
         SUITE_ID_V1,
         &author_sk,

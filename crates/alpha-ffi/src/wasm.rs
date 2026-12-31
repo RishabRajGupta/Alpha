@@ -570,6 +570,21 @@ pub fn wasm_sync_session_create(
     })
 }
 
+pub fn wasm_sync_session_allow_author(
+    handle: &WasmSyncSessionId,
+    author_pk: &[u8; 32],
+) -> Result<(), FfiError> {
+    REGISTRY.with(|reg| {
+        let mut r = reg.borrow_mut();
+        let auth = r
+            .sync_sessions
+            .get_mut(&handle.0)
+            .ok_or(FfiError::NullPointer)?;
+        auth.add_trusted_authors(vec![*author_pk]);
+        Ok(())
+    })
+}
+
 pub fn wasm_sync_propose_update(
     handle: &WasmSyncSessionId,
     signed_entry_cbor: &[u8],

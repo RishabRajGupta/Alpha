@@ -1,0 +1,28 @@
+[package]
+name = "alpha-macos"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSWorkspace",
+    "NSOpenGL",
+    "NSRunningApplication",
+    "NSPasteboard",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+] }
+objc2-local-authentication = { version = "0.3", features = [
+    "LAContext",
+    "LAPublicDefines",
+] }

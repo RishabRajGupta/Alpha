@@ -1,8 +1,8 @@
 [package]
 name = "alpha-desktop"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "1.0.0"
+description = "Alpha Desktop — end-to-end encrypted P2P version control"
+authors = ["Alpha Contributors"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -24,7 +24,19 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.4"
+similar = "2"
+semver = "1.0"
+sha2 = "0.11"
+ureq = "3.6"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+ignore = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+nucleo-matcher = "0.3"
+notify = "8"
+portable-pty = "0.9"
 zeroize = { version = "1.9", features = ["alloc", "derive"] }
+alpha-macos = { path = "../alpha-macos" }
 
 alpha-crypto = { path = "../../../crates/alpha-crypto" }
 alpha-format = { path = "../../../crates/alpha-format" }

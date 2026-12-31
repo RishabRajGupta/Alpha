@@ -494,6 +494,17 @@ impl UnlockedKeyStore {
         rng: &mut R,
         recipient: &IdentityKeys,
     ) -> Result<Vec<u8>, StoreError> {
+        self.seal_to_identity_with_aad(rng, recipient, &[])
+    }
+
+    /// Seals identity and epoch secrets using X25519 ECIES to `recipient.agreement_public`
+    /// with additional authenticated data `aad_extra`.
+    pub fn seal_to_identity_with_aad<R: Rng>(
+        &self,
+        rng: &mut R,
+        recipient: &IdentityKeys,
+        aad_extra: &[u8],
+    ) -> Result<Vec<u8>, StoreError> {
         let mut epoch_items = Vec::with_capacity(self.epochs.len());
         for (ep, sec) in &self.epochs {
             let mut raw = sec.expose_secret().to_vec();
@@ -548,11 +559,15 @@ impl UnlockedKeyStore {
         header[37..69].copy_from_slice(&eph_pk);
         header[69..KEYSTORE_V2_HEADER_LEN].copy_from_slice(&nonce);
 
+        let mut full_aad = Vec::with_capacity(KEYSTORE_V2_HEADER_LEN + aad_extra.len());
+        full_aad.extend_from_slice(&header);
+        full_aad.extend_from_slice(aad_extra);
+
         let ct = aead_encrypt(
             SUITE_ID_V1,
             wrapping_key.expose_secret(),
             &nonce,
-            &header,
+            &full_aad,
             &pt,
         )?;
         wrapping_key.zeroize();
@@ -563,8 +578,56 @@ impl UnlockedKeyStore {
         Ok(out)
     }
 
+    /// Seals repository epoch secrets (without private identity keys) to a joiner's public keys
+    /// using `seal_to_identity_with_aad` and binding context `aad`.
+    pub fn seal_epochs_for_invite<R: Rng>(
+        &self,
+        rng: &mut R,
+        recipient_signing_pk: &[u8; 32],
+        recipient_agreement_pk: &[u8; 32],
+        aad: &[u8],
+        include_history: bool,
+    ) -> Result<Vec<u8>, StoreError> {
+        let current = self.current_epoch()?;
+        let mut tmp = Self::new();
+        if include_history {
+            for (&ep, sec) in &self.epochs {
+                tmp.put_epoch_secret(ep, sec.duplicate())?;
+            }
+        } else {
+            let cur_sec = self.get_epoch_secret(current)?;
+            tmp.put_epoch_secret(current, cur_sec)?;
+        }
+        let recipient_pub = IdentityKeys {
+            signing_secret: SecretKey::from_bytes([0u8; 32]),
+            signing_public: *recipient_signing_pk,
+            agreement_secret: SecretKey::from_bytes([0u8; 32]),
+            agreement_public: *recipient_agreement_pk,
+        };
+        tmp.seal_to_identity_with_aad(rng, &recipient_pub, aad)
+    }
+
     /// Unlocks an identity-wrapped (`ALPK` v2) keystore envelope using `identity`.
     pub fn open_with_identity(identity: &IdentityKeys, sealed: &[u8]) -> Result<Self, StoreError> {
+        Self::open_with_identity_with_aad(identity, sealed, &[])
+    }
+
+    /// Unwraps epoch secrets from an invite envelope bound to `aad`.
+    pub fn open_epochs_from_invite(
+        identity: &IdentityKeys,
+        sealed: &[u8],
+        aad: &[u8],
+    ) -> Result<BTreeMap<u64, EpochSecret>, StoreError> {
+        let ks = Self::open_with_identity_with_aad(identity, sealed, aad)?;
+        Ok(ks.epochs)
+    }
+
+    /// Unlocks an identity-wrapped (`ALPK` v2) keystore envelope using `identity` and `aad_extra`.
+    pub fn open_with_identity_with_aad(
+        identity: &IdentityKeys,
+        sealed: &[u8],
+        aad_extra: &[u8],
+    ) -> Result<Self, StoreError> {
         if sealed.len() < KEYSTORE_V2_HEADER_LEN || &sealed[0..4] != KEYSTORE_MAGIC {
             return Err(StoreError::CorruptStoreEntry);
         }
@@ -588,11 +651,15 @@ impl UnlockedKeyStore {
         )
         .map_err(|_| StoreError::KeyStoreAuthFailed)?;
 
+        let mut full_aad = Vec::with_capacity(KEYSTORE_V2_HEADER_LEN + aad_extra.len());
+        full_aad.extend_from_slice(&sealed[..KEYSTORE_V2_HEADER_LEN]);
+        full_aad.extend_from_slice(aad_extra);
+
         let pt = aead_decrypt(
             SUITE_ID_V1,
             wrapping_key.expose_secret(),
             &nonce,
-            &sealed[..KEYSTORE_V2_HEADER_LEN],
+            &full_aad,
             &sealed[KEYSTORE_V2_HEADER_LEN..],
         )
         .map_err(|_| {
@@ -969,6 +1036,24 @@ impl LocalRepo {
             .unwrap_or(false)
     }
 
+    /// Re-wraps this repository's `.alpha/keystore.bin` to `new_identity` atomically.
+    pub fn rewrap_to_identity<R: Rng>(
+        &mut self,
+        rng: &mut R,
+        new_identity: &IdentityKeys,
+    ) -> Result<(), StoreError> {
+        self.keystore.put_identity_keys(new_identity.duplicate())?;
+        let sealed_ks = self.keystore.seal_to_identity(rng, new_identity)?;
+        let alpha_dir = self.root.join(REPO_DIR_NAME);
+        atomic_write(
+            &alpha_dir,
+            &alpha_dir.join("keystore.bin"),
+            &mut self.write_seq,
+            &sealed_ks,
+        )?;
+        Ok(())
+    }
+
     /// Opens an identity-wrapped `.alpha/` repository using `identity` (no passphrase).
     pub fn open_with_identity<R: Rng>(
         worktree_root: &Path,
@@ -1104,11 +1189,51 @@ impl LocalRepo {
         (obj, chk)
     }
 
+    /// Returns the keystore's current active epoch number.
+    pub fn current_epoch(&self) -> Result<u64, StoreError> {
+        Ok(self.keystore.current_epoch()?)
+    }
+
+    /// Derives [`EpochKeys`] for `epoch`.
+    pub fn epoch_keys(&self, epoch: u64) -> Result<EpochKeys, StoreError> {
+        let es = self.keystore.get_epoch_secret(epoch)?;
+        Ok(derive_epoch_keys(SUITE_ID_V1, &es, &self.project_id)?)
+    }
+
     /// Derives [`EpochKeys`] for the keystore's current active epoch.
     pub fn active_epoch_keys(&self) -> Result<EpochKeys, StoreError> {
         let ep = self.keystore.current_epoch()?;
-        let es = self.keystore.get_epoch_secret(ep)?;
-        Ok(derive_epoch_keys(SUITE_ID_V1, &es, &self.project_id)?)
+        self.epoch_keys(ep)
+    }
+
+    /// Rotates the repository's epoch secret to `current_epoch + 1` and re-seals `.alpha/keystore.bin`.
+    pub fn rotate_epoch<R: Rng>(
+        &mut self,
+        rng: &mut R,
+        identity_opt: Option<&IdentityKeys>,
+        passphrase_opt: Option<(&[u8], Argon2idParams)>,
+    ) -> Result<u64, StoreError> {
+        let next_epoch = self.keystore.current_epoch()?.saturating_add(1);
+        let mut raw = [0u8; 32];
+        rng.fill(&mut raw);
+        let sec = EpochSecret::from_bytes(raw);
+        raw.zeroize();
+        self.keystore.put_epoch_secret(next_epoch, sec)?;
+
+        let sealed = if let Some(id) = identity_opt {
+            self.keystore.seal_to_identity(rng, id)?
+        } else if let Some((pw, params)) = passphrase_opt {
+            if pw.is_empty() {
+                return Err(StoreError::KeyStoreAuthFailed);
+            }
+            self.keystore.seal_to_bytes(rng, pw, params)?
+        } else {
+            return Err(StoreError::KeyStoreAuthFailed);
+        };
+        let ks_path = self.alpha_dir().join("keystore.bin");
+        let alpha_dir = self.alpha_dir();
+        atomic_write(&alpha_dir, &ks_path, &mut self.write_seq, &sealed)?;
+        Ok(next_epoch)
     }
 
     fn persist_config(&mut self) -> Result<(), StoreError> {

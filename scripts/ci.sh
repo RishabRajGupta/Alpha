@@ -43,6 +43,7 @@ case "${1:-all}" in
   wasm-test) cargo test --target "$WASM_TARGET" -p alpha-crypto -p alpha-vcs -p alpha-refs -p alpha-proto -p alpha-mls -p alpha-authority -p alpha-collab -p alpha-gov -p alpha-ffi ;;
   desktop)
     npm --prefix apps/alpha-desktop run build
+    npm --prefix apps/alpha-desktop test
     cargo fmt --manifest-path apps/alpha-desktop/src-tauri/Cargo.toml --check
     cargo check --manifest-path apps/alpha-desktop/src-tauri/Cargo.toml
     cargo clippy --manifest-path apps/alpha-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings

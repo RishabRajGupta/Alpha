@@ -9,7 +9,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use alpha_crypto::{ed25519_sign_domain, ed25519_verify_domain_strict, SecretKey, SUITE_ID_V1};
+use alpha_crypto::{
+    blake3_hash, ed25519_sign_domain, ed25519_verify_domain_strict, SecretKey, SUITE_ID_V1,
+};
 use alpha_format::{decode_canonical, encode_canonical, CborValue};
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +102,7 @@ pub struct BranchRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyManifest {
     pub version: u64,
+    pub prev_hash: [u8; 32],
     pub members: Vec<MemberRecord>,
     pub teams: Vec<TeamRecord>,
     pub branch_rules: Vec<BranchRule>,
@@ -113,6 +116,7 @@ impl PolicyManifest {
     pub fn new_with_owner(owner_node_id: String, display_name: String, now_ms: u64) -> Self {
         Self {
             version: 1,
+            prev_hash: [0u8; 32],
             members: vec![MemberRecord {
                 node_id: owner_node_id.clone(),
                 display_name,
@@ -387,7 +391,7 @@ impl PolicyManifest {
             })
             .collect();
 
-        encode_canonical(&CborValue::Map(vec![
+        let mut entries = vec![
             (CborValue::Unsigned(0), CborValue::Unsigned(self.version)),
             (CborValue::Unsigned(1), CborValue::Array(members_cbor)),
             (CborValue::Unsigned(2), CborValue::Array(teams_cbor)),
@@ -396,8 +400,19 @@ impl PolicyManifest {
                 CborValue::Unsigned(4),
                 CborValue::Text(self.signer_node_id.clone()),
             ),
-        ]))
-        .map_err(StoreError::Format)
+        ];
+        if self.version > 1 || self.prev_hash != [0u8; 32] {
+            entries.push((
+                CborValue::Unsigned(5),
+                CborValue::Bytes(self.prev_hash.to_vec()),
+            ));
+        }
+        encode_canonical(&CborValue::Map(entries)).map_err(StoreError::Format)
+    }
+
+    /// Returns the BLAKE3 hash of this manifest's canonical signed bytes.
+    pub fn policy_hash(&self) -> Result<[u8; 32], StoreError> {
+        Ok(blake3_hash(&self.to_cbor_bytes()?))
     }
 
     /// Signs the manifest with `sk` and sets `signer_node_id` and `signature`.
@@ -473,6 +488,7 @@ impl PolicyManifest {
         };
 
         let mut version = 0u64;
+        let mut prev_hash = [0u8; 32];
         let mut members = Vec::new();
         let mut teams = Vec::new();
         let mut branch_rules = Vec::new();
@@ -497,12 +513,21 @@ impl PolicyManifest {
                     }
                 }
                 (CborValue::Unsigned(4), CborValue::Text(s)) => signer_node_id = s,
+                (CborValue::Unsigned(5), CborValue::Bytes(b)) => {
+                    if b.len() != 32 {
+                        return Err(StoreError::InvalidPolicy(
+                            "invalid policy prev_hash length".into(),
+                        ));
+                    }
+                    prev_hash.copy_from_slice(&b);
+                }
                 _ => {}
             }
         }
 
         let manifest = Self {
             version,
+            prev_hash,
             members,
             teams,
             branch_rules,
@@ -724,7 +749,7 @@ pub fn load_or_init_policy(
     Ok(manifest)
 }
 
-/// Signs and atomically persists `PolicyManifest` to `.alpha/policy.cbor`, enforcing monotonic `version`.
+/// Signs and atomically persists `PolicyManifest` to `.alpha/policy.cbor`, enforcing monotonic `version` and `prev_hash`.
 pub fn save_policy(
     alpha_dir: &Path,
     manifest: &mut PolicyManifest,
@@ -738,6 +763,14 @@ pub fn save_policy(
                 manifest.version, existing.version
             )));
         }
+        if existing.role_of(signer_node_id) != Some(Role::Owner) {
+            return Err(StoreError::InvalidPolicy(
+                "signer is not an Owner in the current pinned policy".into(),
+            ));
+        }
+        manifest.prev_hash = existing.policy_hash()?;
+    } else {
+        manifest.prev_hash = [0u8; 32];
     }
     manifest.sign(signer_node_id.to_string(), signer_sk)?;
     let bytes = manifest.to_cbor_bytes()?;
@@ -750,6 +783,50 @@ pub fn save_policy(
     }
     fs::rename(&tmp, &target).map_err(|_| StoreError::Io)?;
     Ok(())
+}
+
+/// Verifies a chain of `PolicyManifest` updates one step at a time from `pinned_current`
+/// (or from `version == 1` if `pinned_current` is `None`).
+pub fn verify_policy_chain(
+    pinned_current: Option<&PolicyManifest>,
+    chain: &[PolicyManifest],
+) -> Result<PolicyManifest, StoreError> {
+    if chain.is_empty() {
+        return Err(StoreError::InvalidPolicy("empty policy chain".into()));
+    }
+    let mut prev_opt = pinned_current.cloned();
+    if let Some(ref p) = prev_opt {
+        p.verify()?;
+    }
+    for next in chain {
+        next.verify()?;
+        if let Some(ref prev) = prev_opt {
+            if next.version != prev.version + 1 {
+                return Err(StoreError::InvalidPolicy(format!(
+                    "policy version jump or rollback: expected {}, got {}",
+                    prev.version + 1,
+                    next.version
+                )));
+            }
+            if prev.role_of(&next.signer_node_id) != Some(Role::Owner) {
+                return Err(StoreError::InvalidPolicy(
+                    "next policy signer was not an Owner in previous policy".into(),
+                ));
+            }
+            let expected_prev = prev.policy_hash()?;
+            if next.prev_hash != expected_prev {
+                return Err(StoreError::InvalidPolicy(
+                    "policy prev_hash chain mismatch".into(),
+                ));
+            }
+        } else if next.version != 1 || next.prev_hash != [0u8; 32] {
+            return Err(StoreError::InvalidPolicy(
+                "initial policy must be version 1 with zero prev_hash".into(),
+            ));
+        }
+        prev_opt = Some(next.clone());
+    }
+    prev_opt.ok_or_else(|| StoreError::InvalidPolicy("empty policy chain".into()))
 }
 
 #[cfg(test)]
@@ -900,5 +977,75 @@ mod tests {
         save_policy(dir.path(), &mut p1, &owner_id, &owner_sk).unwrap();
         let loaded = load_policy(dir.path()).unwrap().unwrap();
         assert_eq!(loaded.version, 2);
+    }
+
+    #[test]
+    fn verify_policy_chain_rejects_rollback_forged_signer_and_broken_prev_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = TestRng(0xABCD);
+        let (owner_sk, owner_pk) = ed25519_generate(&mut rng);
+        let (writer_sk, writer_pk) = ed25519_generate(&mut rng);
+        let (rogue_sk, rogue_pk) = ed25519_generate(&mut rng);
+        let owner_id = hex32(&owner_pk);
+        let writer_id = hex32(&writer_pk);
+        let rogue_id = hex32(&rogue_pk);
+
+        let p1 = load_or_init_policy(dir.path(), &owner_id, &owner_sk, 1000).unwrap();
+
+        let mut p2 = p1.clone();
+        p2.version = 2;
+        p2.members.push(MemberRecord {
+            node_id: writer_id.clone(),
+            display_name: "Writer".into(),
+            role: Role::Writer,
+            teams: vec![],
+            branch_scopes: vec!["*".into()],
+            added_by: owner_id.clone(),
+            added_at_ms: 2000,
+        });
+        save_policy(dir.path(), &mut p2, &owner_id, &owner_sk).unwrap();
+
+        // v3 removes writer
+        let mut p3 = p2.clone();
+        p3.version = 3;
+        p3.members.retain(|m| m.node_id != writer_id);
+        save_policy(dir.path(), &mut p3, &owner_id, &owner_sk).unwrap();
+
+        // Peer at v1 verifies [p2, p3] step-by-step
+        let verified = verify_policy_chain(Some(&p1), &[p2.clone(), p3.clone()]).unwrap();
+        assert_eq!(verified.version, 3);
+        assert_eq!(verified.role_of(&writer_id), None);
+
+        // Replaying old policy p2 over p3 must fail
+        assert!(verify_policy_chain(Some(&p3), &[p2.clone()]).is_err());
+
+        // Forged p4 signed by a newly added self-owner (not an Owner in p3) must fail
+        let mut forged = p3.clone();
+        forged.version = 4;
+        forged.prev_hash = p3.policy_hash().unwrap();
+        forged.members.push(MemberRecord {
+            node_id: rogue_id.clone(),
+            display_name: "Rogue".into(),
+            role: Role::Owner,
+            teams: vec![],
+            branch_scopes: vec!["*".into()],
+            added_by: rogue_id.clone(),
+            added_at_ms: 4000,
+        });
+        forged.sign(rogue_id, &rogue_sk).unwrap();
+        assert!(verify_policy_chain(Some(&p3), &[forged]).is_err());
+
+        // Forged p4 signed by writer (not an Owner) must fail
+        let mut writer_forged = p3.clone();
+        writer_forged.version = 4;
+        writer_forged.prev_hash = p3.policy_hash().unwrap();
+        assert!(writer_forged.sign(writer_id, &writer_sk).is_err());
+
+        // Broken prev_hash must fail
+        let mut bad_hash = p3.clone();
+        bad_hash.version = 4;
+        bad_hash.prev_hash = [0x55u8; 32];
+        bad_hash.sign(owner_id, &owner_sk).unwrap();
+        assert!(verify_policy_chain(Some(&p3), &[bad_hash]).is_err());
     }
 }

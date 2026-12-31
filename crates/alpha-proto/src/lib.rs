@@ -111,6 +111,9 @@ pub enum MessageType {
     GetWelcome = 24,
     Welcome = 25,
     SubmitProposal = 26,
+    RedeemInvite = 27,
+    InviteAccepted = 28,
+    PolicyUpdate = 29,
     Error = 255,
 }
 
@@ -144,6 +147,9 @@ impl MessageType {
             24 => Ok(Self::GetWelcome),
             25 => Ok(Self::Welcome),
             26 => Ok(Self::SubmitProposal),
+            27 => Ok(Self::RedeemInvite),
+            28 => Ok(Self::InviteAccepted),
+            29 => Ok(Self::PolicyUpdate),
             255 => Ok(Self::Error),
             other => Err(ProtoError::UnknownMessageType(other)),
         }
@@ -297,6 +303,18 @@ pub enum SyncMessage {
         epoch: u64,
         proposal_bytes: Vec<u8>,
     },
+    RedeemInvite {
+        project_id: [u8; 16],
+        payload: Vec<u8>,
+    },
+    InviteAccepted {
+        project_id: [u8; 16],
+        payload: Vec<u8>,
+    },
+    PolicyUpdate {
+        project_id: [u8; 16],
+        chain_bytes: Vec<Vec<u8>>,
+    },
     Error {
         code: WireErrorCode,
         detail: String,
@@ -381,6 +399,9 @@ impl SyncMessage {
             Self::GetWelcome { .. } => MessageType::GetWelcome,
             Self::Welcome { .. } => MessageType::Welcome,
             Self::SubmitProposal { .. } => MessageType::SubmitProposal,
+            Self::RedeemInvite { .. } => MessageType::RedeemInvite,
+            Self::InviteAccepted { .. } => MessageType::InviteAccepted,
+            Self::PolicyUpdate { .. } => MessageType::PolicyUpdate,
             Self::Error { .. } => MessageType::Error,
         }
     }
@@ -578,6 +599,30 @@ impl SyncMessage {
                     CborValue::Unsigned(12),
                     CborValue::Bytes(proposal_bytes.clone()),
                 ),
+            ]),
+            Self::RedeemInvite {
+                project_id,
+                payload,
+            }
+            | Self::InviteAccepted {
+                project_id,
+                payload,
+            } => CborValue::Map(vec![
+                (
+                    CborValue::Unsigned(10),
+                    CborValue::Bytes(project_id.to_vec()),
+                ),
+                (CborValue::Unsigned(11), CborValue::Bytes(payload.clone())),
+            ]),
+            Self::PolicyUpdate {
+                project_id,
+                chain_bytes,
+            } => CborValue::Map(vec![
+                (
+                    CborValue::Unsigned(10),
+                    CborValue::Bytes(project_id.to_vec()),
+                ),
+                (CborValue::Unsigned(11), cbor_bytes_list(chain_bytes)),
             ]),
             Self::Error { code, detail } => CborValue::Map(vec![
                 (CborValue::Unsigned(10), CborValue::from(*code as u16)),
@@ -791,6 +836,27 @@ impl SyncMessage {
                     project_id: m.req_bytes_fixed::<16>(10)?,
                     epoch: m.req_u64(11)?,
                     proposal_bytes: m.req_bytes(12)?,
+                })
+            }
+            MessageType::RedeemInvite => {
+                let mut m = IntMap::from_cbor(value, &[10, 11])?;
+                Ok(Self::RedeemInvite {
+                    project_id: m.req_bytes_fixed::<16>(10)?,
+                    payload: m.req_bytes(11)?,
+                })
+            }
+            MessageType::InviteAccepted => {
+                let mut m = IntMap::from_cbor(value, &[10, 11])?;
+                Ok(Self::InviteAccepted {
+                    project_id: m.req_bytes_fixed::<16>(10)?,
+                    payload: m.req_bytes(11)?,
+                })
+            }
+            MessageType::PolicyUpdate => {
+                let mut m = IntMap::from_cbor(value, &[10, 11])?;
+                Ok(Self::PolicyUpdate {
+                    project_id: m.req_bytes_fixed::<16>(10)?,
+                    chain_bytes: parse_bytes_list(m.req_value(11)?)?,
                 })
             }
             MessageType::Error => {

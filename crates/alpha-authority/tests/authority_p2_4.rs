@@ -499,6 +499,17 @@ fn check_f2_1_and_f2_2_state_machine_and_signers() {
     let s2 = LocalAuthoritySigner::new(sk2);
     let rogue = LocalAuthoritySigner::new(rogue_sk);
 
+    // 0. Empty trusted_authors must reject everyone (deny-by-default)
+    let mut c_untrusted = SequencedRefLogEntry::new(entry.clone(), None);
+    c_untrusted
+        .seq_sigs
+        .push(s1.sign_reflog_seq(&entry, None).unwrap());
+    assert_eq!(
+        group.apply_quorum_sequenced_entry(c_untrusted),
+        Err(AuthorityError::NotAuthorized)
+    );
+    group.set_trusted_authors(vec![alpha_crypto::ed25519_public_key(&author_sk)]);
+
     // 1. Below quorum (1 of 2) fails
     let mut c_below = SequencedRefLogEntry::new(entry.clone(), None);
     c_below

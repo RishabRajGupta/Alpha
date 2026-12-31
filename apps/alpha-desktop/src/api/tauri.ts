@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AgentStatusInfo,
   ApiError,
   AuditReport,
+  BackupTopologyStatus,
   BranchItem,
   CrItem,
   CrMergeCheck,
+  CustomAgentConfig,
   DecryptedInbox,
   DependencyGraph,
   DurabilityInfo,
@@ -21,11 +24,16 @@ import type {
   P2pTicketInfo,
   PolicyInfo,
   ProjectIndexItem,
+  RepoRemoveReport,
   RepoStatus,
+  RunnerPreset,
+  RunnerPresetId,
+  RunnerStartResult,
   SnapshotInspect,
   SnapshotItem,
   StorageNodeItem,
   SyncResult,
+  TerminalSessionInfo,
   VerifyReport,
   WorkingDiff,
 } from "../types/alpha";
@@ -57,8 +65,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export const alphaApi = {
   repoInit: (path: string, passphrase: string, rMin: number, acceptSingleCopy: boolean) =>
     call<RepoStatus>("repo_init", { path, passphrase, rMin, acceptSingleCopy }),
-  repoUnlock: (path: string, passphrase: string) =>
-    call<RepoStatus>("repo_unlock", { path, passphrase }),
+  repoUnlock: (path: string, passphrase: string, useTouchId = true) =>
+    call<RepoStatus>("repo_unlock", { path, passphrase, useTouchId }),
   repoLock: () => call<void>("repo_lock"),
   repoStatus: () => call<RepoStatus>("repo_status"),
   repoSnapshot: (message: string) => call<SnapshotItem>("repo_snapshot", { message }),
@@ -98,7 +106,11 @@ export const alphaApi = {
     call<IdentityCreated>("create_or_import_identity", {
       optionalKeyHex: optionalKeyHex || null,
     }),
-  exportIdentityKey: () => call<string>("export_identity_key"),
+  exportIdentityKey: (confirm = true, reauthPassphrase?: string) =>
+    call<string>("export_identity_key", {
+      confirm,
+      reauthPassphrase: reauthPassphrase ?? null,
+    }),
 
   getP2pTicket: () => call<P2pTicketInfo>("get_p2p_ticket"),
   joinRepoByTicket: (ticket: string, targetDir: string, passphrase: string) =>
@@ -111,11 +123,25 @@ export const alphaApi = {
   identitySwitch: (target: string) => call<IdentityShow>("identity_switch", { target }),
   identityInit: (label?: string) =>
     call<IdentityInit>("identity_init_labeled", { label: label || null }),
-  identityExport: (confirm: boolean, format: "mnemonic" | "hex" = "mnemonic") =>
-    call<IdentityExport>("identity_export_format", { confirm, format }),
+  identityExport: (confirm: boolean, format: "mnemonic" | "hex" = "mnemonic", useTouchId = true) =>
+    call<IdentityExport>("identity_export_format", { confirm, format, useTouchId }),
+  identityReplace: (label?: string, extraPaths?: string[]) =>
+    call<import("../types/alpha").IdentityReplaceReport>("identity_replace", {
+      label: label || null,
+      extraPaths: extraPaths ?? null,
+    }),
+  identityRetire: (id: string) => call<boolean>("identity_retire", { id }),
+  macAuthStatus: () => call<import("../types/alpha").MacAuthStatus>("mac_auth_status"),
+  macAuthenticate: (reason: string) => call<void>("mac_authenticate", { reason }),
+  clipboardClearIfMatches: (expected: string) =>
+    call<boolean>("clipboard_clear_if_matches", { expected }),
   identityImport: (input: string, label?: string) =>
     call<IdentityShow>("identity_import_labeled", { input, label: label || null }),
   projectsList: () => call<ProjectIndexItem[]>("projects_list"),
+  projectsRemove: (target: string, deleteVault?: boolean) =>
+    call<RepoRemoveReport>("projects_remove", { target, deleteVault }),
+  repoLeaveAndRemove: (removeFromProject: boolean, deleteVault: boolean) =>
+    call<RepoRemoveReport>("repo_leave_and_remove", { removeFromProject, deleteVault }),
   repoIsIdentityWrapped: (path: string) =>
     call<boolean>("repo_is_identity_wrapped", { path }),
   repoApplyRemoteUpdate: () => call<RepoStatus>("repo_apply_remote_update"),
@@ -124,13 +150,40 @@ export const alphaApi = {
   repoOpenFile: (relPath: string) => call<OpenFileResult>("repo_open_file", { relPath }),
   repoCreateFile: (relPath: string, isDir: boolean) =>
     call<void>("repo_create_file", { relPath, isDir }),
-  repoDeleteFile: (relPath: string) => call<void>("repo_delete_file", { relPath }),
+  repoDeleteFile: (relPath: string) => call<import("../types/alpha").TrashItem>("repo_delete_file", { relPath }),
+  repoRenamePath: (oldRel: string, newRel: string) =>
+    call<void>("repo_rename_path", { oldRel, newRel }),
+  repoCopyPath: (srcRel: string, destRel: string) =>
+    call<void>("repo_copy_path", { srcRel, destRel }),
+  repoSearchFiles: (query: string, caseSensitive = false, requestId?: number) =>
+    call<import("../types/alpha").SearchMatch[]>("repo_search_files", {
+      query,
+      caseSensitive,
+      requestId,
+    }),
+  repoFuzzyFiles: (query: string, requestId?: number) =>
+    call<import("../types/alpha").FuzzyFileMatch[]>("repo_fuzzy_files", {
+      query,
+      requestId,
+    }),
+  repoReadFileBytes: (relPath: string) =>
+    call<import("../types/alpha").BinaryFileData>("repo_read_file_bytes", { relPath }),
+  repoListAppsForFile: (relPath: string) =>
+    call<import("../types/alpha").MacAppInfo[]>("repo_list_apps_for_file", { relPath }),
+  repoOpenWithApp: (relPath: string, appBundlePath: string) =>
+    call<void>("repo_open_with_app", { relPath, appBundlePath }),
+  repoTrashList: () => call<import("../types/alpha").TrashItem[]>("repo_trash_list"),
+  repoTrashRestore: (trashId: string) => call<string>("repo_trash_restore", { trashId }),
+  repoTrashPurge: (trashId?: string) => call<number>("repo_trash_purge", { trashId: trashId ?? null }),
   repoReadFile: (relPath: string) => call<string>("repo_read_file", { relPath }),
   repoWriteFile: (relPath: string, content: string) =>
     call<void>("repo_write_file", { relPath, content }),
   repoWorkingDiff: () => call<WorkingDiff>("repo_working_diff"),
   repoRevealFile: (relPath: string) => call<OpenFileResult>("repo_reveal_file", { relPath }),
-  repoDependencyGraph: () => call<DependencyGraph>("repo_dependency_graph"),
+  repoDependencyGraph: (includeDotFolders?: boolean) =>
+    call<DependencyGraph>("repo_dependency_graph", { includeDotFolders }),
+  repoSetFolderIconEnabled: (enabled: boolean, recentPaths?: string[]) =>
+    call<void>("repo_set_folder_icon_enabled", { enabled, recentPaths }),
   policyGet: () => call<PolicyInfo>("policy_get"),
   policyAddMember: (
     nodeId: string,
@@ -156,4 +209,81 @@ export const alphaApi = {
       minApprovals,
       allowedTeams,
     }),
+
+  // Declarative Extension Manager (v1)
+  registrySearch: (source: string, query: string, offset: number, size: number) =>
+    call<import("../types/alpha").RegistrySearchResult>("registry_search", {
+      source,
+      query,
+      offset,
+      size,
+    }),
+  registryGet: (source: string, id: string, version?: string) =>
+    call<import("../types/alpha").RegistryDetail>("registry_get", {
+      source,
+      id,
+      version,
+    }),
+  prepareRegistryExtension: (source: string, id: string, version: string) =>
+    call<import("../types/alpha").ExtensionPreview>("prepare_registry_extension", {
+      source,
+      id,
+      version,
+    }),
+  importGithubExtension: (url: string, gitRef?: string, asset?: string) =>
+    call<import("../types/alpha").ExtensionPreview>("import_github_extension", {
+      url,
+      gitRef,
+      asset,
+    }),
+  confirmExtensionInstall: (token: string) =>
+    call<import("../types/alpha").InstalledExtension>("confirm_extension_install", { token }),
+  cancelExtensionInstall: (token: string) =>
+    call<void>("cancel_extension_install", { token }),
+  listInstalledExtensions: () =>
+    call<import("../types/alpha").InstalledExtension[]>("list_installed_extensions"),
+  setExtensionEnabled: (id: string, enabled: boolean) =>
+    call<void>("set_extension_enabled", { id, enabled }),
+  setExtensionPinned: (id: string, pinned: boolean) =>
+    call<void>("set_extension_pinned", { id, pinned }),
+  uninstallExtension: (id: string) =>
+    call<void>("uninstall_extension", { id }),
+  checkExtensionUpdates: (id: string) =>
+    call<import("../types/alpha").ExtensionUpdateCheck>("check_extension_updates", { id }),
+  getActiveContributions: (builtinKeys?: string[]) =>
+    call<import("../types/alpha").ActiveContributions>("get_active_contributions", {
+      builtinKeys,
+    }),
+  getCatalogUrl: () => call<string | null>("get_catalog_url"),
+  setCatalogUrl: (url?: string | null) =>
+    call<void>("set_catalog_url", { url: url ?? null }),
+
+  // Integrated PTY Terminal
+  terminalCreate: (
+    cols: number,
+    rows: number,
+    title?: string,
+    command?: string,
+    args?: string[]
+  ) => call<TerminalSessionInfo>("terminal_create", { cols, rows, title, command, args }),
+  terminalWrite: (sessionId: string, data: number[]) =>
+    call<void>("terminal_write", { sessionId, data }),
+  terminalResize: (sessionId: string, cols: number, rows: number) =>
+    call<void>("terminal_resize", { sessionId, cols, rows }),
+  terminalAck: (sessionId: string, bytes: number) =>
+    call<void>("terminal_ack", { sessionId, bytes }),
+  terminalClose: (sessionId: string) => call<void>("terminal_close", { sessionId }),
+  terminalListRunning: () => call<TerminalSessionInfo[]>("terminal_list_running"),
+  terminalCloseAll: () => call<void>("terminal_close_all"),
+  terminalOpenSystem: (command?: string, args?: string[]) =>
+    call<void>("terminal_open_system", { command, args }),
+  runnerListPresets: () => call<RunnerPreset[]>("runner_list_presets"),
+  runnerStart: (presetId: RunnerPresetId, relFile?: string, timeoutSecs?: number) =>
+    call<RunnerStartResult>("runner_start", { presetId, relFile, timeoutSecs }),
+  runnerCancel: (runId: string) => call<boolean>("runner_cancel", { runId }),
+  backupTopologyStatus: () => call<BackupTopologyStatus>("backup_topology_status"),
+
+  // Coding Agents
+  agentsDetect: (customCommands?: CustomAgentConfig[]) =>
+    call<AgentStatusInfo[]>("agents_detect", { customCommands }),
 };

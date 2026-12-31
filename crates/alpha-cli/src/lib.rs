@@ -1496,12 +1496,39 @@ struct LoadedNetwork {
     certs: BTreeMap<[u8; 32], SignedObject<NodeCert>>,
 }
 
+fn repo_trusted_authors(repo: &LocalRepo) -> Result<Vec<[u8; 32]>, CliFailure> {
+    let id_keys = repo.keystore().get_identity_keys()?;
+    let mut authors = vec![id_keys.signing_public];
+    if let Ok(Some(pol)) = alpha_store::policy::load_policy(&repo.alpha_dir()) {
+        for m in &pol.members {
+            let clean = m.node_id.strip_prefix("alpha-id:").unwrap_or(&m.node_id);
+            if clean.len() == 64 {
+                let mut pk = [0u8; 32];
+                let mut ok = true;
+                for (i, slot) in pk.iter_mut().enumerate() {
+                    if let Ok(b) = u8::from_str_radix(&clean[i * 2..i * 2 + 2], 16) {
+                        *slot = b;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok && !authors.contains(&pk) {
+                    authors.push(pk);
+                }
+            }
+        }
+    }
+    Ok(authors)
+}
+
 fn load_network_cluster(
     net_rec: &NetworkRecord,
     nodes_rec: &[StorageNodeRecord],
     _project_id: [u8; 16],
     now_ms: u64,
     rng: &mut dyn Rng,
+    trusted_authors: Vec<[u8; 32]>,
 ) -> Result<LoadedNetwork, CliFailure> {
     let net_dir = Path::new(&net_rec.dir);
     let path = net_dir.join(AUTHORITY_STATE_FILE);
@@ -1563,6 +1590,7 @@ fn load_network_cluster(
     let auth_pk = ed25519_public_key(&auth_sk);
     let mut authority =
         AuthorityGroup::new(FixedNow(now_ms), root_pk, vec![auth_sk.duplicate()], 1)?;
+    authority.set_trusted_authors(trusted_authors);
     let net_hash = blake3_hash(net_rec.name.as_bytes());
     let mut network_id = [0u8; 16];
     network_id.copy_from_slice(&net_hash[..16]);
@@ -2079,7 +2107,14 @@ fn cmd_push(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
 
     let mut cluster = {
         let mut rng = DynRng(&mut *env.rng);
-        load_network_cluster(&net_rec, &nodes_rec, *repo.project_id(), now_ms, &mut rng)?
+        load_network_cluster(
+            &net_rec,
+            &nodes_rec,
+            *repo.project_id(),
+            now_ms,
+            &mut rng,
+            repo_trusted_authors(&repo)?,
+        )?
     };
 
     let report = push_current_branch(
@@ -2165,7 +2200,14 @@ fn cmd_pull(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
     let net_rec = load_network_record(&repo)?;
     let mut cluster = {
         let mut rng = DynRng(&mut *env.rng);
-        load_network_cluster(&net_rec, &nodes_rec, *repo.project_id(), now_ms, &mut rng)?
+        load_network_cluster(
+            &net_rec,
+            &nodes_rec,
+            *repo.project_id(),
+            now_ms,
+            &mut rng,
+            repo_trusted_authors(&repo)?,
+        )?
     };
     let report = pull_current_branch(&mut repo, env, &mut cluster, branch_ref_id)?;
     let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;
@@ -2215,7 +2257,14 @@ fn cmd_sync(args: &[String], env: &mut CliEnv) -> Result<i32, CliFailure> {
 
     let mut cluster = {
         let mut rng = DynRng(&mut *env.rng);
-        load_network_cluster(&net_rec, &nodes_rec, *repo.project_id(), now_ms, &mut rng)?
+        load_network_cluster(
+            &net_rec,
+            &nodes_rec,
+            *repo.project_id(),
+            now_ms,
+            &mut rng,
+            repo_trusted_authors(&repo)?,
+        )?
     };
 
     let sm = RefLogStateMachine::replay_signed_store(*repo.project_id(), &repo)?;

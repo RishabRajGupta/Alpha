@@ -62,7 +62,7 @@ impl AlphaIgnore {
             return false;
         }
         let segments: Vec<&str> = clean.split('/').collect();
-        if segments.contains(&".alpha") {
+        if segments.contains(&".alpha") || segments.contains(&".DS_Store") {
             return true;
         }
 
@@ -152,4 +152,18 @@ fn glob_match_segment(pat: &[u8], text: &[u8]) -> bool {
         pi += 1;
     }
     pi == pat.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AlphaIgnore;
+
+    #[test]
+    fn ds_store_is_ignored_by_default() {
+        let ig = AlphaIgnore::default();
+        assert!(ig.is_ignored(".DS_Store", false));
+        assert!(ig.is_ignored("src/.DS_Store", false));
+        assert!(ig.is_ignored("a/b/c/.DS_Store", false));
+        assert!(!ig.is_ignored("src/main.rs", false));
+    }
 }
